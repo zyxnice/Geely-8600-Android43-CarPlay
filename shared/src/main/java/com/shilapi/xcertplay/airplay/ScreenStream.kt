@@ -128,17 +128,20 @@ class ScreenStream(
         val stats = StreamReceiveStats("video", onDiagnostic, cryptoDetails = { crypto.snapshot().toString() })
         try {
             val input = sock.getInputStream()
+            val buffers = if (performance.stage == "B") ScreenPacketBuffers() else null
             while (!closed.get()) {
                 stats.reading()
                 val readBeginNs = if (performance.stage == "B") System.nanoTime() else 0L
-                val header = readFully(input, HEADER_LEN) ?: break
+                val header = buffers?.header ?: ByteArray(HEADER_LEN)
+                if (!readInto(input, header, HEADER_LEN)) break
                 val headerDoneNs = if (readBeginNs != 0L) System.nanoTime() else 0L
                 val bodySize = readU32Le(header, 0)
-                if (bodySize > MAX_BODY) break
-                val body = readFully(input, bodySize) ?: break
+                if (bodySize < 0 || bodySize > MAX_BODY) break
+                val body = buffers?.bodyFor(bodySize) ?: ByteArray(bodySize)
+                if (!readInto(input, body, bodySize)) break
                 val bodyDoneNs = if (readBeginNs != 0L) System.nanoTime() else 0L
                 stats.received(HEADER_LEN + bodySize)
-                onMessage(header, body, stats, readBeginNs, headerDoneNs, bodyDoneNs)
+                onMessage(header, body, stats, readBeginNs, headerDoneNs, bodyDoneNs, bodySize)
                 stats.processed()
             }
         } catch (error: Exception) {
@@ -152,27 +155,27 @@ class ScreenStream(
     }
 
     private fun onMessage(header: ByteArray, body: ByteArray, stats: StreamReceiveStats,
-        readBeginNs: Long = 0, headerDoneNs: Long = 0, bodyDoneNs: Long = 0) {
+        readBeginNs: Long = 0, headerDoneNs: Long = 0, bodyDoneNs: Long = 0, bodyLength: Int = body.size) {
         when (header[OPCODE_OFFSET].toInt() and 0xff) {
             OP_VIDEO_FRAME -> {
                 val decryptBeginNs = if (readBeginNs != 0L) System.nanoTime() else 0L
-                val payload = if (body.size >= ScreenCodec.TAG_SIZE) {
+                val payload = if (bodyLength >= ScreenCodec.TAG_SIZE) {
                     val started = System.nanoTime()
                     try {
-                        crypto.open(key, AirPlayCrypto.nonce64(frameCounter.get()), body, header)
+                        crypto.open(key, AirPlayCrypto.nonce64(frameCounter.get()), body, header, bodyLength)
                             .also { frameCounter.incrementAndGet() }
                     } finally {
                         stats.decrypted(System.nanoTime() - started)
                     }
                 } else {
-                    body
+                    body.copyOf(bodyLength)
                 }
                 val trace = if (readBeginNs != 0L) VideoFrameTrace(traceStreamId, ++traceSequence,
-                    body.size, readBeginNs, headerDoneNs, bodyDoneNs, decryptBeginNs, System.nanoTime()) else null
+                    bodyLength, readBeginNs, headerDoneNs, bodyDoneNs, decryptBeginNs, System.nanoTime()) else null
                 if (firstFrameLogged.compareAndSet(false, true)) {
                     Log.i(
                         TAG,
-                        "video first decrypted frame sealed=${body.size} plain=${payload.size} " +
+                        "video first decrypted frame sealed=$bodyLength plain=${payload.size} " +
                         "head=${payload.hexPrefix(16)}",
                     )
                 }
@@ -182,8 +185,9 @@ class ScreenStream(
                 }
             }
             OP_VIDEO_CONFIG -> {
-                val (codec, codecData) = ScreenCodec.detectConfig(body)
-                Log.i(TAG, "video codec config codec=$codec body=${body.size} data=${codecData.size}")
+                // Config parsing may return its input; callbacks must never retain reusable storage.
+                val (codec, codecData) = ScreenCodec.detectConfig(body.copyOf(bodyLength))
+                Log.i(TAG, "video codec config codec=$codec body=$bodyLength data=${codecData.size}")
                 deliver { listener.onCodec(codec) }
                 deliver { listener.onConfig(codecData) }
             }
@@ -294,13 +298,17 @@ class ScreenStream(
     private fun readFully(input: InputStream, length: Int): ByteArray? {
         if (length < 0) return null
         val output = ByteArray(length)
+        return if (readInto(input, output, length)) output else null
+    }
+
+    private fun readInto(input: InputStream, output: ByteArray, length: Int): Boolean {
         var offset = 0
         while (offset < length) {
             val read = input.read(output, offset, length - offset)
-            if (read < 0) return null
+            if (read < 0) return false
             offset += read
         }
-        return output
+        return true
     }
 
     private companion object {

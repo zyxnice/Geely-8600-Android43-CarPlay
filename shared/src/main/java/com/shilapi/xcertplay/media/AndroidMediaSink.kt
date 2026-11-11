@@ -628,14 +628,14 @@ class AndroidMediaSink(
 
 /** Serial MediaCodec video decoder: one worker owns configure and frame feeding. */
 private class VideoDecoder(
-    streamType: Int,
+    private val streamType: Int,
     surface: Surface?,
     private val width: Int,
     private val height: Int,
     private val preferSoftwareHevcDecoder: Boolean,
     private val requestKeyFrame: () -> Unit,
     private val report: (String) -> Unit,
-    statsLabel: String? = null,
+    private val statsLabel: String? = null,
     private val performance: com.shilapi.xcertplay.compat.GeelyMediaOptions,
     traceDirectory: File? = null,
 ) : Closeable {
@@ -659,6 +659,7 @@ private class VideoDecoder(
     private var outputSurface: Surface? = surface
     private var lastConfig: VideoJob.Config? = null
     private var renderedFrameLogged = false
+    private var firstMainPictureSubmitted = false
     private var submittedFrameLogged = false
     private var duplicateConfigLogged = false
     private val referenceChain = VideoReferenceChain()
@@ -673,6 +674,8 @@ private class VideoDecoder(
     private val pipeline = VideoPipelineStats(report = { report(it) })
     // Output selection remains scoped to the B hardware candidate.
     private val latestDecodedOutput = performance.stage == "B"
+    // Only the carplay-video worker drains the codec; reuse its output metadata across polls.
+    private val outputInfo = MediaCodec.BufferInfo()
     private val thread = Thread(::run, "carplay-video").apply { isDaemon = true; start() }
 
     fun configure(codec: VideoCodec, codecData: ByteArray) {
@@ -810,6 +813,7 @@ private class VideoDecoder(
         }
         decoder = next
         renderedFrameLogged = false
+        firstMainPictureSubmitted = false
         submittedFrameLogged = false
         if (next != null) {
             report("decoder=${next.name} mime=$mime size=${width}x$height")
@@ -1004,7 +1008,7 @@ private class VideoDecoder(
     }
 
     private fun drainOutput(codec: MediaCodec) {
-        val info = MediaCodec.BufferInfo()
+        val info = outputInfo
         val batch = if (latestDecodedOutput) VideoOutputBatch { index, pts, flags, bytes, render ->
             releaseVideoOutput(codec, index, pts, flags, render, bytes)
         } else null
@@ -1075,6 +1079,10 @@ private class VideoDecoder(
         val picture = flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
             !(flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 && bytes == 0)
         if (picture) {
+            if (render && !firstMainPictureSubmitted && streamType == 110 && statsLabel == null) {
+                firstMainPictureSubmitted = true
+                Log.i("DiPlayUsbTiming", "event=first_main_picture_submitted elapsedNs=${android.os.SystemClock.elapsedRealtimeNanos()}")
+            }
             traceIndex?.release(presentationTimeUs, render, submittedNs,
                 if (requested) "output_rejected" else "not_requested")
             pipeline.output(render)

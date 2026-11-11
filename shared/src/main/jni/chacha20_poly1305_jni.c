@@ -14,11 +14,10 @@
 JNIEXPORT jint JNICALL
 Java_com_shilapi_xcertplay_airplay_NativeChaCha_nativeOpen(
         JNIEnv *env, jobject self, jbyteArray key_array, jbyteArray nonce_array,
-        jbyteArray aad_array, jbyteArray sealed_array, jbyteArray output_array) {
+        jbyteArray aad_array, jbyteArray sealed_array, jbyteArray output_array, jint sealed_length) {
     unsigned char key[CPP_KEY_SIZE];
     unsigned char nonce[CPP_NONCE_SIZE];
     unsigned char aad[MAX_AAD_SIZE];
-    jsize sealed_length;
     jsize plaintext_length;
     jsize aad_length;
     jbyte *sealed;
@@ -30,8 +29,8 @@ Java_com_shilapi_xcertplay_airplay_NativeChaCha_nativeOpen(
             sealed_array == NULL || output_array == NULL) return RESULT_UNAVAILABLE;
     if ((*env)->GetArrayLength(env, key_array) != CPP_KEY_SIZE ||
             (*env)->GetArrayLength(env, nonce_array) != CPP_NONCE_SIZE) return RESULT_UNAVAILABLE;
-    sealed_length = (*env)->GetArrayLength(env, sealed_array);
-    if (sealed_length < CPP_TAG_SIZE) return RESULT_UNAVAILABLE;
+    if (sealed_length < CPP_TAG_SIZE ||
+            sealed_length > (*env)->GetArrayLength(env, sealed_array)) return RESULT_UNAVAILABLE;
     plaintext_length = sealed_length - CPP_TAG_SIZE;
     if ((*env)->GetArrayLength(env, output_array) != plaintext_length) return RESULT_UNAVAILABLE;
     if ((*env)->IsSameObject(env, sealed_array, output_array) ||

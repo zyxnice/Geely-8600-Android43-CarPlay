@@ -13,11 +13,13 @@ class MediaFrameCrypto internal constructor(
     private val nativeEnabled: Boolean,
     private val onDiagnostic: (String) -> Unit,
     private val nativeOpen: (ByteArray, ByteArray, ByteArray, ByteArray) -> ByteArray?,
+    private val nativeOpenPrefix: ((ByteArray, ByteArray, ByteArray, ByteArray, Int) -> ByteArray?)? = null,
 ) {
     constructor(nativeEnabled: Boolean, onDiagnostic: (String) -> Unit = {}) : this(
         nativeEnabled,
         onDiagnostic,
         NativeChaCha::open,
+        NativeChaCha::openPrefix,
     )
 
     /** Counts are cumulative per stream; durations cover this decryptor, not socket receive or delivery. */
@@ -41,18 +43,26 @@ class MediaFrameCrypto internal constructor(
     private val reportedNative = AtomicBoolean()
     private val reportedJava = AtomicBoolean()
 
-    /** Authenticate before returning plaintext; rejection is propagated to the existing stream handler. */
+    /** Authenticate only [ciphertextLength] bytes; the output is independently owned. Tail capacity is ignored. */
     fun open(
         key: ByteArray,
         nonce: ByteArray,
         ciphertextAndTag: ByteArray,
         aad: ByteArray = ByteArray(0),
+        ciphertextLength: Int = ciphertextAndTag.size,
     ): ByteArray {
+        require(ciphertextLength in 0..ciphertextAndTag.size)
         // The first native attempt includes one-time loading/self-test; compare warmed-up windows.
         val started = System.nanoTime()
         try {
             if (nativeEnabled) {
-                val nativeResult = nativeOpen(key, nonce, ciphertextAndTag, aad)
+                val nativeResult = if (ciphertextLength == ciphertextAndTag.size) {
+                    nativeOpen(key, nonce, ciphertextAndTag, aad)
+                } else if (nativeOpenPrefix != null) {
+                    nativeOpenPrefix.invoke(key, nonce, ciphertextAndTag, aad, ciphertextLength)
+                } else {
+                    nativeOpen(key, nonce, ciphertextAndTag.copyOf(ciphertextLength), aad)
+                }
                 if (nativeResult != null) {
                     nativeOpens.incrementAndGet()
                     if (reportedNative.compareAndSet(false, true)) report("media crypto path=native selfTest=passed")
@@ -60,7 +70,7 @@ class MediaFrameCrypto internal constructor(
                 }
                 nativeFallbacks.incrementAndGet()
             }
-            val output = AirPlayCrypto.chachaOpen(key, nonce, ciphertextAndTag, aad)
+            val output = AirPlayCrypto.chachaOpen(key, nonce, ciphertextAndTag, aad, ciphertextLength)
             javaOpens.incrementAndGet()
             if (reportedJava.compareAndSet(false, true)) {
                 val reason = if (nativeEnabled) NativeChaCha.failureReason ?: "input not handled by native" else "disabled"

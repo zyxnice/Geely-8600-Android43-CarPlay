@@ -108,7 +108,6 @@ class IphoneUsbHost(
     fun discover(): List<UsbDevice> =
         deviceAccess.discover(usbManager.deviceList.values.toList())
             .filter { matcher.matches(it.vendorId, it.productId) }
-            .also { runtimeRecovery.observedDiscovery(it.isNotEmpty()) }
 
     fun supportsKernelDiscovery(): Boolean = GeelyUsbDeviceAccess.isEnabled(appContext)
     fun usesOemBridge(device: UsbDevice): Boolean = deviceAccess.isRecovered(device)
@@ -414,7 +413,21 @@ class Iap2UsbSession internal constructor(
         if (data.isEmpty()) return@synchronized
         val transferred = if (LegacyUsbTransfer.chunkedWritesRequired) {
             LegacyUsbTransfer.writeAll(
-                LegacyUsbTransfer.endpointWriter(connection, outEndpoint, data, 0),
+                LegacyUsbTransfer.ChunkTransfer { offset, length, budgetMillis ->
+                    val started = SystemClock.elapsedRealtime()
+                    val result = connection.bulkTransfer(outEndpoint, data, offset, length, budgetMillis)
+                    if (result <= 0) {
+                        // A negative bulk result can hide partial device consumption. Preserve it
+                        // before writeAll reduces the result to confirmed bytes; never replay here.
+                        throw failSession(
+                            "USBMUX write failed endpoint=${describeUsbEndpoint(outEndpoint)} " +
+                                "confirmedBytes=$offset requestedBytes=${data.size} chunkBytes=$length " +
+                                "rawResult=$result timeoutMs=$budgetMillis " +
+                                "elapsedMs=${SystemClock.elapsedRealtime() - started} progressUnknown=${result < 0}",
+                        )
+                    }
+                    result
+                },
                 sourceOffset = 0,
                 length = data.size,
                 deadlineNanos = SystemClock.elapsedRealtime() * 1_000_000L + timeoutMillis * 1_000_000L,
@@ -423,7 +436,9 @@ class Iap2UsbSession internal constructor(
             connection.bulkTransfer(outEndpoint, data, data.size, timeoutMillis)
         }
         if (transferred != data.size) {
-            throw IphoneUsbException.DeviceUnavailable(
+            // A partial frame cannot be followed by another USBMUX frame on this session.
+            // Keep the existing failure visible to readers and subsequent writers until teardown.
+            throw failSession(
                 "USBMUX write transferred $transferred of ${data.size} bytes",
             )
         }

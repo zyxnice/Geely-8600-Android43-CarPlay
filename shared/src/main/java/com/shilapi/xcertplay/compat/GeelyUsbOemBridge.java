@@ -38,7 +38,7 @@ final class GeelyUsbOemBridge {
                 GeelyUsbRuntimeHelper.ENTRY_POINT, new String[] {Long.toString(deadline), lease.getCanonicalPath(), nonce,
                         operation}));
         java.util.regex.Matcher ok = java.util.regex.Pattern.compile(
-                "GEELY_RUNTIME_OK:(ready|prepared|active-preserved|device-preserved|not-ready|enumeration-restarted|boot-role-recovered)").matcher(result);
+                "GEELY_RUNTIME_OK:(ready|prepared|active-preserved|boot-role-recovered)").matcher(result);
         if (ok.find()) return ok.group(1);
         java.util.regex.Matcher failure = java.util.regex.Pattern.compile("GEELY_RUNTIME_FAILED:([a-z_]{1,64})").matcher(result);
         throw new IOException(failure.find() ? failure.group(1) : "runtime_no_verified_response");

@@ -8,7 +8,11 @@ import java.util.Arrays;
  * Its class and native signature intentionally match the production Kotlin object.
  */
 public final class NativeChaCha {
-    private native int nativeOpen(byte[] key, byte[] nonce, byte[] aad, byte[] sealed, byte[] output);
+    private native int nativeOpen(byte[] key, byte[] nonce, byte[] aad, byte[] sealed, byte[] output, int sealedLength);
+
+    private int nativeOpen(byte[] key, byte[] nonce, byte[] aad, byte[] sealed, byte[] output) {
+        return nativeOpen(key, nonce, aad, sealed, output, sealed.length);
+    }
 
     public static void main(String[] args) throws Exception {
         if (args.length != 1) throw new IllegalArgumentException("Expected absolute native library path");
@@ -30,6 +34,20 @@ public final class NativeChaCha {
         check(crypto.nativeOpen(key, nonce, aad, sealed, output) == expected.length, "RFC open length");
         check(Arrays.equals(expected, output), "RFC plaintext");
         check(Arrays.equals(original, sealed), "source preserved");
+
+        byte[] padded = Arrays.copyOf(sealed, sealed.length + 64);
+        Arrays.fill(padded, sealed.length, padded.length, (byte) 0x55);
+        byte[] paddedOriginal = padded.clone();
+        check(crypto.nativeOpen(key, nonce, aad, padded, output, sealed.length) == expected.length, "prefix length");
+        check(Arrays.equals(expected, output), "prefix plaintext");
+        check(Arrays.equals(paddedOriginal, padded), "prefix input preserved");
+        Arrays.fill(output, (byte) 0x55);
+        padded[sealed.length - 1] ^= 1;
+        check(crypto.nativeOpen(key, nonce, aad, padded, output, sealed.length) == -1, "prefix tag rejected");
+        for (byte value : output) check(value == (byte) 0x55, "prefix rejection preserves output");
+        for (int length : new int[] {-1, 15, padded.length + 1}) {
+            check(crypto.nativeOpen(key, nonce, aad, padded, output, length) == -2, "prefix bounds rejected");
+        }
 
         sealed[sealed.length - 1] ^= 1;
         byte[] rejected = sealed.clone();

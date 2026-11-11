@@ -33,11 +33,17 @@ internal object NativeChaCha {
      * Unlike the reference implementation, ciphertext is unchanged on every path.
      */
     fun open(key: ByteArray, nonce: ByteArray, sealed: ByteArray, aad: ByteArray): ByteArray? {
-        if (!available || key.size != 32 || nonce.size != 12 || sealed.size < TAG_SIZE || aad.size > 1024) {
+        return openPrefix(key, nonce, sealed, aad, sealed.size)
+    }
+
+    /** Only the prefix contains ciphertext and tag; spare capacity is never authenticated. */
+    fun openPrefix(key: ByteArray, nonce: ByteArray, sealed: ByteArray, aad: ByteArray, sealedLength: Int): ByteArray? {
+        require(sealedLength in 0..sealed.size)
+        if (!available || key.size != 32 || nonce.size != 12 || sealedLength < TAG_SIZE || aad.size > 1024) {
             return null
         }
-        val output = ByteArray(sealed.size - TAG_SIZE)
-        val result = nativeOpen(key, nonce, aad, sealed, output)
+        val output = ByteArray(sealedLength - TAG_SIZE)
+        val result = nativeOpen(key, nonce, aad, sealed, output, sealedLength)
         if (result == AUTH_FAILED) throw InvalidCipherTextException("mac check in ChaCha20Poly1305 failed")
         return if (result == output.size) output else null
     }
@@ -58,13 +64,18 @@ internal object NativeChaCha {
             "sunscreen would be it.").toByteArray(Charsets.US_ASCII)
         val original = sealed.copyOf()
         val output = ByteArray(expected.size)
-        if (nativeOpen(key, nonce, aad, sealed, output) != expected.size ||
+        if (nativeOpen(key, nonce, aad, sealed, output, sealed.size) != expected.size ||
             !output.contentEquals(expected) || !sealed.contentEquals(original)
+        ) return false
+        val padded = sealed.copyOf(sealed.size + 64).apply { fill(0x55.toByte(), sealed.size) }
+        val paddedOriginal = padded.copyOf()
+        if (nativeOpen(key, nonce, aad, padded, output, sealed.size) != expected.size ||
+            !output.contentEquals(expected) || !padded.contentEquals(paddedOriginal)
         ) return false
         sealed[sealed.lastIndex] = (sealed.last().toInt() xor 1).toByte()
         val beforeRejected = sealed.copyOf()
         output.fill(0x55.toByte())
-        return nativeOpen(key, nonce, aad, sealed, output) == AUTH_FAILED &&
+        return nativeOpen(key, nonce, aad, sealed, output, sealed.size) == AUTH_FAILED &&
             output.all { it == 0x55.toByte() } && sealed.contentEquals(beforeRejected)
     }
 
@@ -74,6 +85,7 @@ internal object NativeChaCha {
         aad: ByteArray,
         sealed: ByteArray,
         output: ByteArray,
+        sealedLength: Int,
     ): Int
 
     private fun hex(value: String): ByteArray = ByteArray(value.length / 2) {

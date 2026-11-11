@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
@@ -79,6 +80,7 @@ class DiPlayActivity : ComponentActivity() {
     private var setupError: String? = null
     private var setupComplete = false
     private var pendingConnection: Boolean? = null
+    private var pendingUsbClickNs = 0L
     private var pendingAutoConnect = false
     private val setupExecutor = Executors.newSingleThreadExecutor { Thread(it, "diplay-setup") }
     private var status: TextView? = null
@@ -150,6 +152,7 @@ class DiPlayActivity : ComponentActivity() {
             hide(WindowInsetsCompat.Type.statusBars())
         }
         pendingConnection = savedInstanceState?.takeIf { it.containsKey("pending_connection") }?.getBoolean("pending_connection")
+        pendingUsbClickNs = savedInstanceState?.getLong(UsbConnectionTiming.EXTRA_CLICK_NS) ?: 0L
         pendingAutoConnect = savedInstanceState?.getBoolean("pending_auto_connect") ?: false
         pendingCarHotspotSetup = savedInstanceState?.getBoolean("pending_car_hotspot") ?: false
         page = savedInstanceState?.getString("page") ?: intent.getStringExtra("page") ?: "home"
@@ -190,6 +193,7 @@ class DiPlayActivity : ComponentActivity() {
         }
         if (setupError != null) {
             pendingConnection = null
+            pendingUsbClickNs = 0L
             pendingAutoConnect = false
             render()
         } else {
@@ -201,10 +205,12 @@ class DiPlayActivity : ComponentActivity() {
     private fun resumePendingConnection() {
         if (!activityResumed || !setupComplete || setupError != null) return
         val wireless = pendingConnection
+        val clickNs = pendingUsbClickNs
         pendingConnection = null
+        pendingUsbClickNs = 0L
         if (wireless != null) {
             pendingAutoConnect = false
-            connect(wireless)
+            connect(wireless, clickNs)
         } else if (pendingAutoConnect) {
             pendingAutoConnect = false
             if (DiPlayPreferences.autoConnect(this) && !CarPlayBackgroundSession.hasSession() &&
@@ -223,6 +229,7 @@ class DiPlayActivity : ComponentActivity() {
         outState.putString("page", page)
         outState.putBoolean("pending_car_hotspot", pendingCarHotspotSetup)
         pendingConnection?.let { outState.putBoolean("pending_connection", it) }
+        outState.putLong(UsbConnectionTiming.EXTRA_CLICK_NS, pendingUsbClickNs)
         outState.putBoolean("pending_auto_connect", pendingAutoConnect)
         super.onSaveInstanceState(outState)
     }
@@ -362,7 +369,7 @@ class DiPlayActivity : ComponentActivity() {
             gravity = Gravity.CENTER
             addView(logo, LinearLayout.LayoutParams(dp(96), dp(96)))
         }
-        right.addView(button(getString(R.string.connect_with_usb), false) { connect(false) }, matchButton())
+        right.addView(button(getString(R.string.connect_with_usb), false, ::connectUsbFromButton), matchButton())
         right.addView(label(getString(R.string.plug_your_iphone_into_a_usb_data_port_allow_carplay_when_y), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(dp(8), dp(10), dp(8), dp(24)) })
         right.addView(button(getString(R.string.settings), false) { page = "settings"; render() }, matchButton())
         right.addView(label(getString(R.string.make_diplay_feel_right_for_your_car), 14, MUTED).apply { gravity = Gravity.CENTER; setPadding(0, dp(10), 0, dp(24)) })
@@ -913,7 +920,7 @@ class DiPlayActivity : ComponentActivity() {
         }
         section(content, getString(R.string.prefer_a_cable)) { card ->
             card.addView(label(getString(R.string.use_a_usb_data_cable_and_the_car_s_usb_data_port_unlock_yo), 16, MUTED))
-            card.addView(button(getString(R.string.connect_with_usb), false) { connect(false) }, matchButton(12, 60))
+            card.addView(button(getString(R.string.connect_with_usb), false, ::connectUsbFromButton), matchButton(12, 60))
         }
     }
 
@@ -1323,10 +1330,18 @@ class DiPlayActivity : ComponentActivity() {
         })
     }
 
-    private fun connect(wireless: Boolean) {
+    private fun connectUsbFromButton() {
+        val clickNs = SystemClock.elapsedRealtimeNanos()
+        UsbConnectionTiming.record("usb_button_clicked", clickNs)
+        connect(wireless = false, usbClickNs = clickNs)
+    }
+
+    private fun connect(wireless: Boolean, usbClickNs: Long = 0L) {
         pendingAutoConnect = false
         if (!setupComplete) {
             pendingConnection = wireless
+            pendingUsbClickNs = usbClickNs
+            if (usbClickNs != 0L) UsbConnectionTiming.record("waiting_for_setup", usbClickNs)
             refreshStatus()
             return
         }
@@ -1354,15 +1369,20 @@ class DiPlayActivity : ComponentActivity() {
         }
         val open = {
             AirPlayPersistence.saveWirelessEnabled(this, wireless)
-            openProjection(wireless)
+            openProjection(wireless, usbClickNs)
         }
         if (CarPlayBackgroundSession.hasSession()) CarPlayBackgroundSession.stop { runOnUiThread { open() } }
         else open()
     }
-    private fun openProjection(wireless: Boolean = AirPlayPersistence.loadWirelessEnabled(this)) {
+    private fun openProjection(
+        wireless: Boolean = AirPlayPersistence.loadWirelessEnabled(this),
+        usbClickNs: Long = 0L,
+    ) {
+        if (usbClickNs != 0L) UsbConnectionTiming.record("opening_projection", usbClickNs)
         startActivity(
             Intent(this, CarPlayHostActivity::class.java)
                 .putExtra(EXTRA_TRANSPORT_WIRELESS, wireless)
+                .apply { if (usbClickNs != 0L) putExtra(UsbConnectionTiming.EXTRA_CLICK_NS, usbClickNs) }
                 .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT),
         )
     }

@@ -19,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.hardware.usb.UsbManager
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -299,6 +300,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private var sink: AndroidMediaSink? = null
     private var controller: CarPlayController? = null
     private var currentSurface: Surface? = null
+    private var usbClickNs = 0L
     private var currentSurfaceTexture: SurfaceTexture? = null
     private var clusterPresentation: ClusterMapPresentation? = null
     private var clusterSurface: Surface? = null
@@ -471,6 +473,8 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        usbClickNs = savedInstanceState?.getLong(UsbConnectionTiming.EXTRA_CLICK_NS) ?: 0L
+        recordUsbEntry(intent, newEntry = savedInstanceState == null)
         NavigationWidgetUpdater.attach(applicationContext)
         CenterMapOverlay.requestShow = ::showCenterMap
         MapMirrors.sink = mirrorSink
@@ -688,6 +692,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        recordUsbEntry(intent)
         setIntent(intent)
         if (intent.action == "android.hardware.usb.action.USB_DEVICE_ATTACHED" && wirelessEnabled) {
             switchingTransport = true
@@ -703,6 +708,29 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         syncTransport()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putLong(UsbConnectionTiming.EXTRA_CLICK_NS, usbClickNs)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun recordUsbEntry(intent: Intent, newEntry: Boolean = true) {
+        val clickNs = intent.getLongExtra(UsbConnectionTiming.EXTRA_CLICK_NS, 0L)
+        intent.removeExtra(UsbConnectionTiming.EXTRA_CLICK_NS)
+        if (clickNs != 0L) {
+            usbClickNs = clickNs
+            UsbConnectionTiming.record("projection_intent_received", clickNs, restartGeneration)
+        }
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            // A new attachment has no manual click origin; recreation and retries keep theirs.
+            if (newEntry && clickNs == 0L) usbClickNs = 0L
+            UsbConnectionTiming.record("usb_attach_intent_received", generation = restartGeneration)
+        }
+    }
+
+    private fun recordUsbTiming(event: String) {
+        if (!wirelessEnabled) UsbConnectionTiming.record(event, usbClickNs, restartGeneration)
     }
 
     override fun onStart() {
@@ -3524,6 +3552,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         return@runOnUiThread
                     }
                     activeAirPlaySession = session
+                    recordUsbTiming("airplay_active_on_ui")
                     CarPlayBackgroundSession.active = true
                     if (hostUiDestroyed) return@runOnUiThread
                     reconnectAttempts = 0
@@ -3692,6 +3721,7 @@ class CarPlayHostActivity : ComponentActivity() {
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) return
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress || controller != null) return
         val controllerGeneration = restartGeneration
+        recordUsbTiming("preparing_controller")
         val prepared = try {
             createRuntimeConfig() to createAirPlayConfig(size).copy(
                 mediaPerformance = com.shilapi.xcertplay.compat.GeelyMediaPerformance.load(this),
@@ -3787,6 +3817,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         try {
             startForegroundServiceCompat(Intent(this, DiPlaySessionService::class.java))
+            recordUsbTiming("controller_start")
             next.start()
         } catch (error: RuntimeException) {
             appendLog("Connection could not start: ${error.javaClass.simpleName}")
@@ -4474,9 +4505,14 @@ class CarPlayHostActivity : ComponentActivity() {
         val wide = isWideConnectionSurface()
         val mainVideoActive = SCREEN_TYPE_MAIN in activeScreenStreamTypes
         val logsWereVisible = statusScrollView?.visibility == View.VISIBLE
+        val panel = if (wide) wideConnectionPanel else connectionPanel
+        val panelWasVisible = panel?.visibility == View.VISIBLE
         connectionPanel?.visibility =
             if (!wide && activeScreenStreamTypes.isEmpty()) View.VISIBLE else View.GONE
         wideConnectionPanel?.visibility = if (wide && !mainVideoActive) View.VISIBLE else View.GONE
+        if (panelWasVisible && panel?.visibility == View.GONE && mainVideoActive) {
+            recordUsbTiming("main_connection_panel_hidden")
+        }
         statusScrollView?.visibility = if (wide && !mainVideoActive) View.VISIBLE else View.GONE
         // Hidden panels retain their model/file history without rebuilding text layouts.
         // Refresh once on reveal so a disconnect immediately shows current diagnostics.

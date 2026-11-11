@@ -7,6 +7,30 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class NcmStartupWriteTest {
+    @Test fun startupAttemptCapResubmitsSoonerWhenAnAlreadyPendingWriteTimesOut() {
+        fun firstSuccess(attemptLimit: Int?): Long {
+            var now = 0L
+            val writer = NcmStartupWrite(512, { now }, { now += it },
+                startupAttemptLimitMillis = attemptLimit)
+            val blockBytes = 90
+            val transferred = writer.write(blockBytes, 2_000, {}, { _, _ -> }) { timeout ->
+                // In this model the endpoint only accepts requests submitted after it is ready.
+                if (now >= 800) blockBytes else {
+                    now += timeout
+                    -1
+                }
+            }
+            assertEquals(blockBytes, transferred)
+            writer.write(blockBytes, 2_000, { fail("Already ready") }, { _, _ -> fail("Already ready") }) {
+                assertEquals(2_000, it)
+                blockBytes
+            }
+            return now
+        }
+        assertEquals(2_020L, firstSuccess(null))
+        assertEquals(1_040L, firstSuccess(500))
+    }
+
     @Test fun retainsStartupBlockAcrossEndpointNotReadyAndDoesNotExtendNormalWrites() {
         var now = 0L
         var waits = 0
@@ -42,10 +66,11 @@ class NcmStartupWriteTest {
 
     @Test fun permanentlyUnreadyEndpointHasAnOverallDeadline() {
         var now = 0L
-        val writer = NcmStartupWrite(512, { now }, { now += it }, 150)
+        val writer = NcmStartupWrite(512, { now }, { now += it }, 150,
+            startupAttemptLimitMillis = 60)
         try {
             writer.write(114, 100, {}, { _, _ -> fail("Not ready") }) { timeout ->
-                assertTrue(timeout in 1..100)
+                assertTrue(timeout in 1..60)
                 now += timeout
                 0
             }
@@ -77,9 +102,11 @@ class NcmStartupWriteTest {
     @Test fun opaqueErrorsNeverReplayMultiPacketOrExactBoundaryNtb() {
         for (blockBytes in listOf(512, 513, 16_384, 20_000)) {
             var calls = 0
-            val writer = NcmStartupWrite(512, { 0L }, { fail("Unsafe replay") })
+            val writer = NcmStartupWrite(512, { 0L }, { fail("Unsafe replay") },
+                startupAttemptLimitMillis = 500)
             assertEquals(-1, writer.write(blockBytes, 2_000, {}, { _, _ -> fail("Not complete") }) {
                 calls++
+                assertEquals(2_000, it)
                 -1
             })
             assertEquals(1, calls)

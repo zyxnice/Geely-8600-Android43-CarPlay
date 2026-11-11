@@ -40,10 +40,10 @@ class UsbReadChunkPoolTest {
 
     @Test fun retainedChunksAreBoundedAndEndpointPoolsAreIndependent() {
         val pool = UsbReadChunkPool()
-        val chunks = List(10) { pool.copyFrom(ByteBuffer.wrap(byteArrayOf(it.toByte())), 1) }
+        val chunks = List(66) { pool.copyFrom(ByteBuffer.wrap(byteArrayOf(it.toByte())), 1) }
         chunks.forEach(pool::release)
-        val reused = List(10) { pool.copyFrom(ByteBuffer.wrap(byteArrayOf(42)), 1) }
-        assertEquals(8, reused.count { next -> chunks.any { it === next } })
+        val reused = List(66) { pool.copyFrom(ByteBuffer.wrap(byteArrayOf(42)), 1) }
+        assertEquals(64, reused.count { next -> chunks.any { it === next } })
         val other = UsbReadChunkPool().copyFrom(ByteBuffer.wrap(byteArrayOf(42)), 1)
         assertFalse(chunks.any { it === other })
     }
@@ -51,5 +51,16 @@ class UsbReadChunkPoolTest {
     @Test(expected = IllegalArgumentException::class)
     fun invalidRequestLengthFailsBeforeReading() {
         UsbReadChunkPool().copyFrom(ByteBuffer.wrap(byteArrayOf(1)), 2)
+    }
+
+    @Test fun repeatedFullQueueBurstReusesAllCompletedPayloadArrays() {
+        val pool = UsbReadChunkPool()
+        val source = ByteBuffer.wrap(ByteArray(16384) { 7 })
+        val first = List(64) { source.rewind(); pool.copyFrom(source, 16384) }
+        val arrays = first.map { it.bytes }
+        first.forEach(pool::release)
+        val second = List(64) { source.rewind(); pool.copyFrom(source, 16384) }
+        assertEquals(64, second.count { chunk -> arrays.any { it === chunk.bytes } })
+        second.forEach { assertEquals(16384, it.length); assertEquals(7.toByte(), it.bytes.last()) }
     }
 }

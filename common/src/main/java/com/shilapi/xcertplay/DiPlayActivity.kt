@@ -66,11 +66,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
-private enum class DiPlaySettingsCategory(val title: Int) {
-    CONNECTION(R.string.diplay_connection_startup),
-    DISPLAY_AUDIO(R.string.diplay_display_audio),
-    NAVIGATION(R.string.diplay_hud_navigation),
-    ADVANCED(R.string.diplay_advanced_diagnostics),
+// Keep the IDs previously saved as ordinals when inserting a new menu category.
+private enum class DiPlaySettingsCategory(val title: Int, val savedId: Int) {
+    CONNECTION(R.string.diplay_connection_startup, 0),
+    DISPLAY(R.string.diplay_display, 1),
+    AUDIO(R.string.diplay_sound, 4),
+    NAVIGATION(R.string.diplay_hud_navigation, 2),
+    ADVANCED(R.string.diplay_advanced_diagnostics, 3),
 }
 
 private enum class CarHotspotAction { READ_CONFIGURATION, ENABLE, READ_STATE }
@@ -169,9 +171,9 @@ class DiPlayActivity : ComponentActivity() {
         pendingAutoConnect = savedInstanceState?.getBoolean("pending_auto_connect") ?: false
         pendingCarHotspotSetup = savedInstanceState?.getBoolean("pending_car_hotspot") ?: false
         page = savedInstanceState?.getString("page") ?: intent.getStringExtra("page") ?: "home"
-        settingsCategory = DiPlaySettingsCategory.entries.getOrElse(
-            savedInstanceState?.getInt("settings_category") ?: 0,
-        ) { DiPlaySettingsCategory.CONNECTION }
+        val savedCategory = savedInstanceState?.getInt("settings_category")
+        settingsCategory = DiPlaySettingsCategory.entries.firstOrNull { it.savedId == savedCategory }
+            ?: DiPlaySettingsCategory.CONNECTION
         render()
         handleWirelessRecovery()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -240,7 +242,7 @@ class DiPlayActivity : ComponentActivity() {
     }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("page", page)
-        outState.putInt("settings_category", settingsCategory.ordinal)
+        outState.putInt("settings_category", settingsCategory.savedId)
         outState.putBoolean("pending_car_hotspot", pendingCarHotspotSetup)
         pendingConnection?.let { outState.putBoolean("pending_connection", it) }
         outState.putBoolean("pending_auto_connect", pendingAutoConnect)
@@ -410,7 +412,7 @@ class DiPlayActivity : ComponentActivity() {
         val wide = diPlayLayoutWidth() >= 820
         val configuration = resources.configuration
         // A short viewport must be able to scroll past the categories even with enlarged text.
-        val pinCategories = wide || configuration.screenHeightDp / configuration.fontScale.coerceAtLeast(1f) >= 420
+        val pinCategories = wide || configuration.screenHeightDp / configuration.fontScale.coerceAtLeast(1f) >= 480
         val content = pageContent()
         val controls = if (pinCategories) column() else content
         val categories = DiPlaySettingsCategory.entries
@@ -442,7 +444,8 @@ class DiPlayActivity : ComponentActivity() {
         if (!pinCategories) content.addView(space(8))
         when (settingsCategory) {
             DiPlaySettingsCategory.CONNECTION -> connectionSettings(content)
-            DiPlaySettingsCategory.DISPLAY_AUDIO -> displayAndAudioSettings(content)
+            DiPlaySettingsCategory.DISPLAY -> displaySettings(content)
+            DiPlaySettingsCategory.AUDIO -> audioSettings(content)
             DiPlaySettingsCategory.NAVIGATION -> navigationSettings(content)
             DiPlaySettingsCategory.ADVANCED -> advancedSettings(content)
         }
@@ -494,8 +497,8 @@ class DiPlayActivity : ComponentActivity() {
         }
     }
 
-    private fun displayAndAudioSettings(content: LinearLayout) {
-        content.addView(label(getString(R.string.apply_reconnects_carplay_for_size_resolution_music_buffer),
+    private fun displaySettings(content: LinearLayout) {
+        content.addView(label(getString(R.string.diplay_display_reconnect_hint),
             15, MUTED).apply { setPadding(0, 0, 0, dp(12)) })
         section(content, getString(R.string.display_and_performance), R.drawable.ic_dp_display) { card ->
             toggle(
@@ -507,11 +510,6 @@ class DiPlayActivity : ComponentActivity() {
             ) { AirPlayPersistence.saveShowFps(this, it) }
             carPlaySizeControl(card)
             choice(card, getString(R.string.resolution), listOf(getString(R.string.resolution_native), getString(R.string.s_80_lighter_load), getString(R.string.s_60_lightest_load)), listOf(10, 8, 6).indexOf(AirPlayPersistence.loadDisplayScaleTenths(this)).coerceAtLeast(0)) { AirPlayPersistence.saveDisplayScaleTenths(this, listOf(10, 8, 6)[it]) }
-            val bufferPresets = com.shilapi.xcertplay.media.MediaAudioBuffer.presets
-            choice(card, getString(R.string.music_buffer), listOf(getString(R.string.s_300_ms_default), getString(R.string.s_500_ms), getString(R.string.s_1000_ms_most_stable)),
-                bufferPresets.indexOf(AirPlayPersistence.loadMediaBufferMillis(this)).coerceAtLeast(0)) {
-                AirPlayPersistence.saveMediaBufferMillis(this, bufferPresets[it])
-            }
             choice(card, getString(R.string.frame_rate), listOf(getString(R.string.s_30_fps_lighter_load), getString(R.string.s_60_fps_smoother_motion)), if (AirPlayPersistence.loadFps(this) == 60) 1 else 0) { AirPlayPersistence.saveFps(this, if (it == 1) 60 else 30) }
             toggle(card, getString(R.string.efficient_video), getString(R.string.use_hevc_leave_off_for_the_widest_head_unit_compatibility), AirPlayPersistence.loadHevcEnabled(this)) { AirPlayPersistence.saveHevcEnabled(this, it) }
             toggle(card, getString(R.string.right_hand_drive), getString(R.string.place_carplay_s_controls_closer_to_the_driver), AirPlayPersistence.loadRightHandDrive(this)) { AirPlayPersistence.saveRightHandDrive(this, it) }
@@ -519,6 +517,9 @@ class DiPlayActivity : ComponentActivity() {
                 AirPlayPersistence.saveHideTopBar(this, it); AirPlayPersistence.saveHideBottomBar(this, it)
             }
         }
+    }
+
+    private fun audioSettings(content: LinearLayout) {
         section(content, getString(R.string.audio_routing)) { card ->
             geelyAudioControl(card)
             if (!AirPlayPersistence.loadGeelyAudioRouting(this) || com.shilapi.xcertplay.media.GeelyAudioCapabilities.detect() == null) {
@@ -533,6 +534,11 @@ class DiPlayActivity : ComponentActivity() {
             }
             mediaChannelControl(card)
             navigationChannelControl(card)
+            val bufferPresets = com.shilapi.xcertplay.media.MediaAudioBuffer.presets
+            choice(card, getString(R.string.music_buffer), listOf(getString(R.string.s_300_ms_default), getString(R.string.s_500_ms), getString(R.string.s_1000_ms_most_stable)),
+                bufferPresets.indexOf(AirPlayPersistence.loadMediaBufferMillis(this)).coerceAtLeast(0)) {
+                AirPlayPersistence.saveMediaBufferMillis(this, bufferPresets[it])
+            }
         }
     }
 

@@ -36,7 +36,8 @@
     <string name="diplay_via_usb">通过 USB 连接</string>
     <string name="diplay_via_wifi">通过 Wi-Fi 连接</string>
     <string name="diplay_connection_startup">连接与启动</string>
-    <string name="diplay_display_audio">画面与声音</string>
+    <string name="diplay_display">画面</string>
+    <string name="diplay_sound">声音</string>
     <string name="diplay_hud_navigation">HUD 导航</string>
     <string name="diplay_advanced_diagnostics">高级与诊断</string>
     <string name="diplay_use_paired_car_phones">使用车机蓝牙中已配对的手机。</string>
@@ -136,7 +137,7 @@
     <string name="app_permissions">应用权限</string>
     <string name="app_settings">应用设置</string>
     <string name="apply_and_reconnect">应用并重新连接</string>
-    <string name="apply_reconnects_carplay_for_size_resolution_music_buffer">应用尺寸、分辨率、音乐缓冲和帧率设置时会重新连接 CarPlay。其他改动将在下次连接时生效。</string>
+    <string name="diplay_display_reconnect_hint">更改 CarPlay 画面尺寸、分辨率或帧率后会重新连接。</string>
     <string name="audio">音频</string>
     <string name="audio_routing">音频路由</string>
     <string name="auto">自动</string>

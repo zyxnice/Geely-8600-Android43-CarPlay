@@ -101,7 +101,7 @@
     <string name="app_permissions">App permissions</string>
     <string name="app_settings">App settings</string>
     <string name="apply_and_reconnect">Apply and reconnect</string>
-    <string name="apply_reconnects_carplay_for_size_resolution_music_buffer">Apply reconnects CarPlay for size, resolution, music buffer and frame rate. Other changes apply to your next connection.</string>
+    <string name="diplay_display_reconnect_hint">Changing the CarPlay screen size, resolution or frame rate reconnects CarPlay.</string>
     <string name="audio">Audio</string>
     <string name="audio_routing">Audio routing</string>
     <string name="auto">Auto</string>
@@ -155,7 +155,8 @@
     <string name="diplay_via_usb">Connected via USB</string>
     <string name="diplay_via_wifi">Connected via Wi-Fi</string>
     <string name="diplay_connection_startup">Connection &amp; startup</string>
-    <string name="diplay_display_audio">Display &amp; audio</string>
+    <string name="diplay_display">Display</string>
+    <string name="diplay_sound">Sound</string>
     <string name="diplay_hud_navigation">HUD &amp; navigation</string>
     <string name="diplay_advanced_diagnostics">Advanced &amp; diagnostics</string>
     <string name="diplay_use_paired_car_phones">Use phones paired in the car’s Bluetooth settings.</string>

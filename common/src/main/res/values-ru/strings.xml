@@ -97,7 +97,9 @@
     <string name="app_permissions">Разрешения приложения</string>
     <string name="app_settings">Настройки приложения</string>
     <string name="apply_and_reconnect">Применить и переподключиться</string>
-    <string name="apply_reconnects_carplay_for_size_resolution_music_buffer">Применение переподключает CarPlay для размера, разрешения, буфера музыки и частоты кадров. Остальные изменения применяются при следующем подключении.</string>
+    <string name="diplay_display_reconnect_hint">Изменение размера экрана, разрешения или частоты кадров переподключает CarPlay.</string>
+    <string name="diplay_display">Экран</string>
+    <string name="diplay_sound">Звук</string>
     <string name="audio">Звук</string>
     <string name="audio_routing">Маршрутизация звука</string>
     <string name="auto">Авто</string>

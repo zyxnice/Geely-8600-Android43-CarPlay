@@ -97,7 +97,9 @@
     <string name="app_permissions">Permisos de la aplicación</string>
     <string name="app_settings">Ajustes de la aplicación</string>
     <string name="apply_and_reconnect">Aplicar y reconectar</string>
-    <string name="apply_reconnects_carplay_for_size_resolution_music_buffer">Aplicar reconecta CarPlay para el tamaño, la resolución, el búfer de música y la frecuencia de imágenes. Los demás cambios se aplican en tu próxima conexión.</string>
+    <string name="diplay_display_reconnect_hint">Cambiar el tamaño de la pantalla, la resolución o la frecuencia de imágenes vuelve a conectar CarPlay.</string>
+    <string name="diplay_display">Pantalla</string>
+    <string name="diplay_sound">Sonido</string>
     <string name="audio">Audio</string>
     <string name="audio_routing">Enrutamiento de audio</string>
     <string name="auto">Auto</string>

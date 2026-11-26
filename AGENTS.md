@@ -9,6 +9,7 @@
 - 专用包 com.shihab.diplay.repair1.geely8600，API18/C3ALFUS/06.03.08600.H53.00060；构建使用 Gradle wrapper 和 -PgeelyPerformanceStage=B，认证资产必须显式输入。
 - HUD 生命周期参照 shared/src/main/java/com/shilapi/xcertplay/hud/GeelyHudTrialPolicy.kt 与 GeelyHudTrialOutput.kt；保持同一 owner、代次失效及清屏顺序。
 - 固定特权桥参照 compat/GeelyUsbOemBridge.java、GeelyVpnConsentHelper.java；HUD独占控制已于2026-11-04撤销，不新增原车应用启用状态操作。
+- 2026-11-26 USB 五分钟掉线的固件侧修复候选参照 scripts/usb-charge-cdp/README.md、build_cdp_odex.py 和 test_cdp_odex.py。维护模式参照 scripts/iflytek-button-only/build_button_only_odex.py，复用其 DEX 表读取器；候选将原厂外接 OTG 自动 DCP 入口转交已有 CDP 实现，普通充电也使用 CDP，原厂另一 host 端口及过流处理保留。当前仅离线验证，Dalvik 加载与实车验收待完成；原厂产物继续存放仓库外。
 - 2026-11-08 main已合入画面流畅里程碑与APP运行时Host＋CDP准备：用户态NCM（GEELY_KERNEL_NCM=false），GEELY_USB_RUNTIME_RECOVERY=true。实装c0628c96dede对应源码3c6cc29，用户确认验证后无明显大问题，见 docs/USB-HOST-CDP-ACCEPTANCE-20261108.md；不扩写首次成功率、冷启动和长期稳定性验收。准备入口与规则参照 compat/GeelyUsbRuntimeRecovery.java、GeelyUsbRuntimePolicy.java、GeelyUsbRuntimeHelper.java；已就绪不调用helper，空发现不再自动断电。
 - 内核NCM备用代码的网卡事实归 transport/GeelyKernelNcmLink.kt，受限启用归 compat/GeelyKernelNcmPreparation.java、GeelyKernelNcmUpPolicy.java、GeelyKernelNcmUpHelper.java；复用现有固定桥/租约/API18编译方式，调用方参照 orchestration/CarPlayController.kt。该功能仅内核路径启用，当前用户态路径不启动内核网卡；不DOWN、不设IP/路由/DNS、不改默认/persist/ADB设置。见 docs/BUILD.md、ADR-0012与 docs/aegis/work/2026-11-08-smooth-usb-integration/20-checkpoint.md。
 - 设置 UI 参照 common/src/main/java/com/shilapi/xcertplay/DiPlayActivity.kt；启动参照 BootReceiver.kt。

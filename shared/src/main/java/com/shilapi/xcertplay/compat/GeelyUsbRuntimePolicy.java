@@ -93,10 +93,99 @@ public final class GeelyUsbRuntimePolicy {
         }
     }
 
+    /** One caller-budgeted pulse after sustained empty initial discovery, never while a device is active. */
+    static String recoverEmptyDiscovery(Port port) throws Exception {
+        State before = port.read();
+        if (before.busOccupied || before.activeApple) return "device-preserved";
+        prepare(port);
+        port.awaitRoleObservation();
+        State current = port.read();
+        if (!emptyRecoveryReady(current)) return "device-preserved";
+        boolean chargingChanged = false;
+        boolean powerChanged = false;
+        try {
+            chargingChanged = true;
+            port.charging("sdp");
+            State sdp = port.read();
+            requireEmptyRecoveryState(sdp, true, "sdp");
+            if (sdp.busOccupied || sdp.activeApple) {
+                finishEmptyRecovery(port);
+                return "enumeration-reset";
+            }
+            powerChanged = true;
+            port.power("off");
+            if (port.readPowered()) throw new IOException("empty_recovery_power_off");
+            port.awaitPowerOff();
+            requireEmptyRecoveryState(port.read(), false, "sdp");
+            port.power("on");
+            // Our off interval has ended. A later off belongs to a newer event,
+            // and must not be undone by this attempt's rollback.
+            powerChanged = false;
+            // Preserve a newly established configuration 6. Initial discovery is
+            // otherwise single-flight until this operation restores CDP and returns.
+            State observed = port.read();
+            requireEmptyRecoveryState(observed, true, "sdp");
+            for (int poll = 0; poll < 10 && !observed.busOccupied; poll++) {
+                port.awaitRoleObservation();
+                observed = port.read();
+                requireEmptyRecoveryState(observed, true, "sdp");
+            }
+            finishEmptyRecovery(port);
+            return "enumeration-reset";
+        } catch (Exception failure) {
+            port.beginRollback();
+            try {
+                State state = port.read();
+                // Do not override a new owner/configuration, mode change or hardware
+                // fault merely to roll back. In particular a faulted port stays off.
+                if (emptyRecoveryOwned(state)) {
+                    if (powerChanged && !state.powered() && !state.busOccupied && !state.activeApple) {
+                        port.power("on");
+                        state = port.read();
+                    }
+                    if (chargingChanged && emptyRecoveryOwned(state) && state.powered() && !state.activeApple) {
+                        port.charging(TARGET_CHARGING_MODE);
+                        requireEmptyRecoveryState(port.read(), true, TARGET_CHARGING_MODE);
+                    }
+                }
+            } catch (Exception rollback) { throw new IOException("empty_recovery_restore_failed", rollback); }
+            throw failure;
+        }
+    }
+
+    private static boolean emptyRecoveryReady(State state) {
+        return state.ready() && HOST_CONFIG.equals(state.config) && HOST_CONFIG.equals(state.appliedConfig)
+                && !state.busOccupied && !state.activeApple;
+    }
+
+    private static boolean emptyRecoveryOwned(State state) {
+        return "0".equals(state.role) && HOST_CONFIG.equals(state.config)
+                && HOST_CONFIG.equals(state.appliedConfig) && isHealthy(state.fault) && "sdp".equals(state.charging);
+    }
+
+    private static void requireEmptyRecoveryState(State state, boolean powered, String charging) throws IOException {
+        if (!"0".equals(state.role) || !HOST_CONFIG.equals(state.config) || !HOST_CONFIG.equals(state.appliedConfig)
+                || !isHealthy(state.fault) || (powered ? !state.powered() : !isPowerOff(state.power))
+                || !charging.equals(state.charging))
+            throw new IOException("empty_recovery_state_changed");
+    }
+
+    private static void finishEmptyRecovery(Port port) throws Exception {
+        State state = port.read();
+        requireEmptyRecoveryState(state, true, "sdp");
+        if (state.activeApple) return;
+        port.charging(TARGET_CHARGING_MODE);
+        requireEmptyRecoveryState(port.read(), true, TARGET_CHARGING_MODE);
+    }
+
     // H53 sysfs readback is descriptive text, not necessarily the value accepted by writes.
     // Keep exact matches: substring matching could accept a fault message containing "on".
     static boolean isPowered(String value) {
         return "on".equals(value) || "normal/on".equals(value) || "normal, power on".equals(value);
+    }
+
+    static boolean isPowerOff(String value) {
+        return "off".equals(value) || "normal/off".equals(value) || "normal, power off".equals(value);
     }
 
     static boolean isHealthy(String value) {
@@ -157,7 +246,7 @@ public final class GeelyUsbRuntimePolicy {
         if (!"0".equals(state.role) && !"1".equals(state.role)) throw new IOException("unexpected_usb_role");
         if (!"sdp".equals(state.charging) && !"cdp".equals(state.charging) && !"dcp".equals(state.charging))
             throw new IOException("unexpected_charging_mode");
-        if (!state.powered() && !"off".equals(state.power) && !"normal/off".equals(state.power))
+        if (!state.powered() && !isPowerOff(state.power))
             throw new IOException("unexpected_power_state");
         if (!isHealthy(state.fault)) throw new IOException("otg_power_fault");
     }

@@ -524,6 +524,9 @@ class CarPlayController(
             {
                 var resourcesClosed = true
                 try {
+                    if (config.transport == CarPlayTransport.WIRED) {
+                        resourcesClosed = iphoneHost.awaitChargeGuardReleased() && resourcesClosed
+                    }
                     if (config.transport == CarPlayTransport.WIRELESS) {
                         resourcesClosed = closeBestEffort("wireless stack") { closeWirelessStack(service) } && resourcesClosed
                     } else {
@@ -1536,7 +1539,9 @@ class CarPlayController(
                     // Only initial discovery owns role/charging preparation. Never reset during
                     // Apple re-enumeration or after USBMUX/NCM has claimed the device.
                     if (expectedPhase == Phase.IPHONE && !iphoneHost.prepareWiredDiscovery()) null
-                    else iphoneHost.discover().firstOrNull()
+                    else iphoneHost.discover().firstOrNull().also { device ->
+                        if (expectedPhase == Phase.IPHONE) iphoneHost.initialDiscoveryResult(device != null)
+                    }
                 }
                 mainHandler.post {
                     if (closed || phase != expectedPhase || generation != availabilityPollGeneration.get()) return@post
@@ -1748,6 +1753,20 @@ class CarPlayController(
             when (result) {
                 is IphoneUsbHost.Iap2SessionResult.Connected -> {
                     try {
+                        if (closed || phase != Phase.DATAPATHS) {
+                            result.session.close()
+                            return@openIap2UsbSessionAsync
+                        }
+                        // USBMUX has now selected configuration 6. Protect that exact
+                        // enumeration before NCM opens, without blocking configuration selection.
+                        iphoneHost.protectWiredSession(device) { error ->
+                            mainHandler.post { if (!closed) fail(error) }
+                        }
+                        if (closed) {
+                            iphoneHost.stopRuntimeRecovery()
+                            result.session.close()
+                            return@openIap2UsbSessionAsync
+                        }
                         val ncm = openNcm(device)
                         runStack(result.session, ncm)
                     } catch (error: Throwable) {
@@ -2395,6 +2414,7 @@ class CarPlayController(
 
     private fun fail(error: Throwable) {
         if (closed) return
+        if (config.transport == CarPlayTransport.WIRED) iphoneHost.stopChargeGuard()
         onStatus(CarPlayStatus.Failed(error.message ?: error.javaClass.simpleName,
             generateSequence(error) { it.cause }.any { it is com.shilapi.xcertplay.network.P2pResetRequiredException }))
     }

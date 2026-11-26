@@ -115,6 +115,20 @@ public final class GeelyUsbFdProtocolTest {
         } catch (IOException expected) { assertEquals("oem_command_limit", expected.getMessage()); }
     }
 
+    @Test public void chargeLauncherDetachesAllStandardFdsAndIncludesOnlyFixedDeadline() throws Exception {
+        String command = GeelyUsbOemBridge.buildChargeGuardCommand(
+                new File("/data/data/com.shihab.diplay.repair1.geely8600/files/geely-usb/helper.dex"),
+                new File("/data/data/com.shihab.diplay.repair1.geely8600/files/geely-usb/runtime"), request(0), 123456789L);
+        assertTrue(command.contains(GeelyUsbChargeHelper.ENTRY_POINT));
+        assertTrue(command.contains("'123456789' 2>/dev/null </dev/null >/dev/null & echo GEELY_CHARGE_LAUNCHED"));
+        assertTrue(command.getBytes(GeelyUsbFdHelper.UTF8).length + 1 <= 900);
+        try {
+            GeelyUsbOemBridge.buildChargeGuardCommand(new File("/data/geely-usb/helper.dex"),
+                    new File("/data/geely-usb/runtime"), request(5), 1);
+            fail();
+        } catch (IOException expected) { assertEquals("charge_launcher_arguments", expected.getMessage()); }
+    }
+
     private static GeelyUsbFdHelper.Request request(int configuration) {
         byte[] raw = descriptors();
         return new GeelyUsbFdHelper.Request("geely_usb_" + HEX, HEX, 10123,

@@ -30,7 +30,6 @@ public final class GeelyUsbRuntimeHelper implements GeelyUsbRuntimePolicy.Port {
             }
         }, "geely-runtime-deadline");
         watchdog.setDaemon(true);
-        watchdog.start();
         try {
             if (arguments.length != 4 || !arguments[0].matches("[0-9]{1,16}")
                     || !arguments[2].matches("[a-f0-9]{32}")
@@ -46,6 +45,15 @@ public final class GeelyUsbRuntimeHelper implements GeelyUsbRuntimePolicy.Port {
             if (Process.myUid() != 0 || !GeelyUsbRuntimePolicy.matches(Build.VERSION.SDK_INT, Build.BOARD, Build.DISPLAY, true))
                 throw new IOException("runtime_platform_guard");
             GeelyUsbRuntimeHelper port = new GeelyUsbRuntimeHelper(deadline, lease, arguments[2]);
+            port.checkDeadline();
+            // A crashed older helper may have left this application's mode cover.
+            // The singleton/ownership checks refuse to disturb any live or foreign guard.
+            // Do not halt while cleanup owns a child: a delayed umount must be
+            // reaped before its singleton can disappear. The original lease's
+            // deadline still applies after cleanup; no new write budget is granted.
+            GeelyUsbChargeHelper.cleanupIdle();
+            port.checkDeadline();
+            watchdog.start();
             if ("recover-boot-role".equals(arguments[3])) {
                 GeelyUsbRuntimePolicy.State initial = port.read();
                 android.util.Log.i("GeelyUsbRuntime", "Boot recovery start role=" + initial.role
@@ -55,6 +63,7 @@ public final class GeelyUsbRuntimeHelper implements GeelyUsbRuntimePolicy.Port {
             }
             String result;
             if ("recover-boot-role".equals(arguments[3])) result = GeelyUsbRuntimePolicy.recoverBootRole(port);
+            else if ("recover-empty".equals(arguments[3])) result = GeelyUsbRuntimePolicy.recoverEmptyDiscovery(port);
             else result = GeelyUsbRuntimePolicy.prepare(port);
             System.out.println("GEELY_RUNTIME_OK:" + result);
             android.util.Log.i("GeelyUsbRuntime", "Runtime operation=" + arguments[3] + " result=" + result);
@@ -67,7 +76,7 @@ public final class GeelyUsbRuntimeHelper implements GeelyUsbRuntimePolicy.Port {
     }
 
     static boolean validOperation(String operation) {
-        return "prepare".equals(operation) || "recover-boot-role".equals(operation);
+        return "prepare".equals(operation) || "recover-boot-role".equals(operation) || "recover-empty".equals(operation);
     }
 
     private void checkDeadline() throws IOException {

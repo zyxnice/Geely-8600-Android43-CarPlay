@@ -75,7 +75,7 @@ android {
             manifestPlaceholders["geelyWifiTrial"] = geelyWifiTrial
             if (geelyWifiQuiet) proguardFiles("wifi-quiet.pro")
             manifestPlaceholders["geelyTestLabel"] = when {
-                geelyWifiQuiet -> "DiPlay1.2"
+                geelyWifiQuiet -> "DiPlay 1.2 USB修复测试"
                 geelyWifiTrial -> "DiPlay 8600 1.1"
                 else -> "@string/geely_usb_app_name"
             }
@@ -98,8 +98,8 @@ androidComponents {
     onVariants(selector().withBuildType("geelyUsb")) { variant ->
         if (geelyWifiQuiet) {
             variant.outputs.forEach {
-                it.versionCode.set(32)
-                it.versionName.set("1.2")
+                it.versionCode.set(33)
+                it.versionName.set("1.2.1-USB-TEST")
             }
             // Remove only the packaged data for the unused Picnic implementation.
             variant.packaging.resources.excludes.addAll(

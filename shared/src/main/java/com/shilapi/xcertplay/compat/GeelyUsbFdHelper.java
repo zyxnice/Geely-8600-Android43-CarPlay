@@ -104,7 +104,7 @@ public final class GeelyUsbFdHelper {
         } finally { socket.close(); }
     }
 
-    private static File verifySysfs(GeelyUsbIdentity identity) throws IOException {
+    static File verifySysfs(GeelyUsbIdentity identity) throws IOException {
         if (identity.vendorId != 0x05ac) throw new IOException("not_apple");
         File directory = new File("/sys/bus/usb/devices", identity.sysfsName).getCanonicalFile();
         if (!directory.getPath().startsWith("/sys/devices/") || !directory.isDirectory()) throw new IOException("sysfs_path");

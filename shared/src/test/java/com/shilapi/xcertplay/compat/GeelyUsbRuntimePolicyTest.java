@@ -142,6 +142,21 @@ public final class GeelyUsbRuntimePolicyTest {
         assertEquals("[charge:cdp]", port.calls.toString());
         assertTrue(port.read().ready());
     }
+    @Test public void phoneArrivingDuringHostPreparationKeepsItsSdpMode() throws Exception {
+        Fake port = new Fake();
+        port.charge = "sdp"; port.power = "on"; port.attachDuringHost = true;
+        assertEquals("device-preserved", GeelyUsbRuntimePolicy.prepare(port));
+        assertEquals("[config:accessory,ncm, host]", port.calls.toString());
+        assertEquals("sdp", port.charge);
+    }
+    @Test public void rollbackDoesNotRestoreDcpOverANewlyArrivedSdpDevice() throws Exception {
+        Fake port = readyPort();
+        port.charge = "dcp"; port.ignoreCdp = true; port.attachDuringCharge = true;
+        try { GeelyUsbRuntimePolicy.prepare(port); fail(); }
+        catch (IOException expected) { assertEquals("runtime_rollback_device_preserved", expected.getMessage()); }
+        assertEquals("[charge:cdp]", port.calls.toString());
+        assertEquals("sdp", port.charge);
+    }
     @Test public void failedCdpReadbackRestoresOriginalSdpWithoutChangingRoleOrPower() throws Exception {
         Fake port = readyPort(); port.charge = "sdp"; port.ignoreCdp = true;
         try { GeelyUsbRuntimePolicy.prepare(port); fail(); }
@@ -249,6 +264,7 @@ public final class GeelyUsbRuntimePolicyTest {
         String config = "accessory,ncm,adb", role = "1", charge = "dcp", power = "off", fault = "working fine";
         boolean active, hostFails, ignoreCdp, cancelDuringWait, cancelled, rollback, failChargeRollback, ignoreRoleRestore;
         boolean occupied, cancelDuringDischarge, ignorePowerOff, failPowerOn;
+        boolean attachDuringHost, attachDuringCharge;
         boolean roleStaysBusy;
         boolean topologyDisappearsOnPowerOff;
         String bootDevice, appliedOverride;
@@ -287,10 +303,12 @@ public final class GeelyUsbRuntimePolicyTest {
             calls.add("charge:" + value);
             if (rollback && failChargeRollback) throw new IOException("restore_charge_failed");
             if (!ignoreCdp || !value.equals("cdp")) charge = value;
+            if (!rollback && attachDuringCharge) { occupied = true; charge = "sdp"; }
         }
         public void awaitHost() throws IOException {
             calls.add("host"); if (hostFails) throw new IOException("host_timeout"); role = "0";
             if (cancelDuringWait) cancelled = true;
+            if (attachDuringHost) occupied = true;
         }
         public void beginRollback() { rollback = true; }
         public void awaitRestored(GeelyUsbRuntimePolicy.State original) {

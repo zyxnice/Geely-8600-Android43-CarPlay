@@ -208,7 +208,7 @@ public final class GeelyUsbRuntimeHelper implements GeelyUsbRuntimePolicy.Port {
         return false;
     }
 
-    private static boolean busOccupied() throws IOException {
+    static boolean busOccupied() throws IOException {
         File[] paths = new File("/sys/bus/usb/devices").listFiles();
         if (paths == null) throw new IOException("runtime_usb_listing");
         for (File path : paths) {

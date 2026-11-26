@@ -4,13 +4,13 @@
 
 ## 8600 车测变体
 
-本分支当前为 DiPlay 1.2.1 USB 修复测试候选，沿用 H53 CAP520 NOLOG 变体。使用以下命令构建：
+本分支当前为 DiPlay 1.2.2 USB 修复测试候选，沿用 H53 CAP520 NOLOG 变体。使用以下命令构建：
 
 ```powershell
 .\gradlew.bat :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=true'
 ```
 
-输出为 `mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`，车机应用名为 `DiPlay 1.2 USB修复测试`，versionName 为 `1.2.1-USB-TEST`，versionCode 为 `33`，可覆盖同签名的 1.2 / 32。此包不含认证资产，需覆盖安装并保留已有认证数据。该变体裁剪常规日志和三个未使用的 Bouncy Castle Picnic 数据文件，保留最近 500 条 Wi-Fi 断连记录。
+输出为 `mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`，车机应用名为 `DiPlay 1.2 USB修复测试`，versionName 为 `1.2.2-USB-TEST`，versionCode 为 `34`，可覆盖同签名的 1.2 / 32 和 1.2.1 / 33。此包不含认证资产，需覆盖安装并保留已有认证数据。该变体裁剪常规日志和三个未使用的 Bouncy Castle Picnic 数据文件，保留最近 500 条 Wi-Fi 断连记录。
 
 应用侧 USB 候选的行为与实车限制见 [USB 修复说明](USB-APP-CHARGE-GUARD-20261126.md)。使用 `scripts/verify-geely-usb-charge-apk.py APK --baseline 已安装1.2.apk --report 校验结果.json` 检查版本、同签名升级、API18、独立 helper DEX035、用户态 NCM、原生媒体库一致、无认证/固件载荷及主 APK 日志裁剪。此前的 1.2 / 32 和 `verify-geely-usb-apk.ps1` 中旧 USB1/USB3 命名规则均按历史产物保留。
 

@@ -23,6 +23,16 @@ import static org.junit.Assert.*;
                 GeelyUsbRuntimeRecoveryReadyTest.ReadyOtg.class,
                 GeelyUsbRuntimeRecoveryReadyTest.NoHelperLaunch.class})
 public class GeelyUsbRuntimeRecoveryReadyTest {
+    @Test public void enumeratedSdpPhoneDoesNotLaunchPreparationThatWouldChangeItsMode() throws Exception {
+        ReadyOtg.charging = "sdp";
+        try {
+            GeelyUsbRuntimeRecovery recovery = new GeelyUsbRuntimeRecovery(RuntimeEnvironment.getApplication());
+            FutureTask<Boolean> preparation = new FutureTask<>(recovery::prepare);
+            new Thread(preparation, "usb-sdp-enumeration-regression").start();
+            assertTrue(preparation.get(2, TimeUnit.SECONDS));
+            assertEquals("ready", recovery.summary());
+        } finally { ReadyOtg.charging = "cdp"; }
+    }
     @Test public void readyHostCdpDoesNotLaunchHelperAfterRepeatedEmptyDiscoveryWaits() throws Exception {
         GeelyUsbRuntimeRecovery recovery = new GeelyUsbRuntimeRecovery(RuntimeEnvironment.getApplication());
         // Repeated initial-discovery polls must stay read-only beyond the former 2s reset timer
@@ -45,9 +55,11 @@ public class GeelyUsbRuntimeRecoveryReadyTest {
 
     @Implements(value = GeelyUsbRuntimeHelper.class, isInAndroidSdk = false)
     public static class ReadyOtg {
+        static String charging = "cdp";
+        @Implementation protected static boolean busOccupied() { return true; }
         @Implementation protected static String text(String path) throws IOException {
             if ("/proc/driver/usbroleswitch/0/mode".equals(path)) return "0";
-            if ("/sys/class/otg_peripheral/charging_mode".equals(path)) return "cdp";
+            if ("/sys/class/otg_peripheral/charging_mode".equals(path)) return charging;
             if ("/sys/class/otg_peripheral/power".equals(path)) return "normal, power on";
             if ("/sys/class/otg_peripheral/pin_fault/status".equals(path)) return "working fine.";
             throw new IOException("unexpected_read:" + path);

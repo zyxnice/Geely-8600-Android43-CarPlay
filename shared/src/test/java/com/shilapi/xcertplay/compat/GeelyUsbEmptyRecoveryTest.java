@@ -8,11 +8,11 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class GeelyUsbEmptyRecoveryTest {
-    @Test public void emptyHealthyHostUsesSdpPulseAndRestoresCdp() throws Exception {
+    @Test public void newlyEnumeratedPhoneKeepsSdpUntilCarPlaySelectsItsConfiguration() throws Exception {
         Fake port = new Fake();
         assertEquals("enumeration-reset", GeelyUsbRuntimePolicy.recoverEmptyDiscovery(port));
-        assertEquals(Arrays.asList("sdp", "off", "settle", "on", "cdp"), port.writes);
-        assertEquals("cdp", port.charging);
+        assertEquals(Arrays.asList("sdp", "off", "settle", "on"), port.writes);
+        assertEquals("sdp", port.charging);
         assertTrue(port.powered);
         assertTrue(port.device);
     }
@@ -25,6 +25,15 @@ public class GeelyUsbEmptyRecoveryTest {
             assertEquals("device-preserved", GeelyUsbRuntimePolicy.recoverEmptyDiscovery(port));
             assertTrue(port.writes.isEmpty());
         }
+    }
+
+    @Test public void laterPreparationPreservesAnEnumeratedPhoneStillInSdp() throws Exception {
+        Fake port = new Fake();
+        port.device = true;
+        port.charging = "sdp";
+        assertEquals("device-preserved", GeelyUsbRuntimePolicy.prepare(port));
+        assertTrue(port.writes.isEmpty());
+        assertEquals("sdp", port.charging);
     }
 
     @Test public void deviceAppearingDuringSecondObservationPreventsPulse() throws Exception {
@@ -90,6 +99,7 @@ public class GeelyUsbEmptyRecoveryTest {
 
     @Test public void failedFinalCdpReadbackIsNotReportedAsRecoverySuccess() throws Exception {
         Fake port = new Fake();
+        port.arrivalAtObservation = Integer.MAX_VALUE;
         port.rejectCdp = true;
         rejectsChangedState(port);
     }

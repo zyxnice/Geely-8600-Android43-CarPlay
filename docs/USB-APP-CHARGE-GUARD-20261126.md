@@ -1,8 +1,8 @@
 # DiPlay 应用侧 USB 连接修复候选
 
-当前候选是 `1.2.1-USB-TEST` / versionCode `33`，包名沿用 `com.shihab.diplay.repair1.geely8600`。用户授权将修复放在 DiPlay 内，并允许修改原厂运行配置。此候选不包含原厂 APK/ODEX 补丁。公开分发包不含认证资产，必须覆盖安装、保留已有数据；不要卸载或清数据后安装。
+当前候选是 `1.2.2-USB-TEST` / versionCode `34`，包名沿用 `com.shihab.diplay.repair1.geely8600`。用户授权将修复放在 DiPlay 内，并允许修改原厂运行配置及装车测试。此候选不包含原厂 APK/ODEX 补丁。公开分发包不含认证资产，必须覆盖安装、保留已有数据；不要卸载或清数据后安装。
 
-[下载测试APK](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-USB-app-fix-1.2.1-20261126-807087316042.apk)，大小2,808,353字节，SHA-256为`807087316042f46432e98fdc878d8ff31c131ad9be9b5524757df17cd52d82b9`。OSS上传与匿名完整下载均返回200，下载hash与本地相同；核验收据在`D:/geely/output/app-usb-charge-20261126/oss-upload-receipt.json`。未安装到车机。
+[下载1.2.2测试APK](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-USB-app-fix-1.2.2-20261126-7f9819185a52.apk)，大小2,808,596字节，SHA-256为`7f9819185a525fb8a09ab5fe39d08b0049e247f99028aaa276fd1ad7a9a11502`。OSS上传与匿名完整下载均返回200，下载hash与本地相同；核验收据在`D:/geely/output/usb-vehicle-test-20261126/oss-upload-receipt.json`。ADB在后续安装前离线，34尚未装车。33历史包为807087316042，已于20:16从车机直接OSS下载覆盖安装，初始连接验收未通过。
 
 ## 现场原因
 
@@ -12,7 +12,7 @@
 
 ## 应用行为
 
-连接前仍由既有准备逻辑先切Host、再设置CDP。实际空发现持续两秒后，仅在目标总线无任何下游设备、健康供电且配置明确时，允许每个恢复实例一次SDP与500ms供电重接。预算在启动前消耗，失败不循环断电；状态变化停止处理，恢复只操作本次拥有的改动。新进入配置6的数据会话保留当前SDP/CDP。
+连接前仍由既有准备逻辑先切Host、再设置CDP。实际空发现持续两秒后，仅在目标总线无任何下游设备、健康供电且配置明确时，允许每个恢复实例一次SDP与500ms供电重接。预算在启动前消耗；状态变化停止处理。34在任何下游枚举出现后保留SDP，包括配置2；只有总线仍为空才恢复CDP。后续prepare、Host准备期间的再次快照及回滚同样不覆盖后来到达设备的数据模式。角色/配置/供电已被新枚举接管时，回滚显式报告device-preserved，保留实际状态。已枚举SDP可直接继续发现，不为强制CDP再启动特权准备。
 
 USBMUX选定配置6后、NCM打开前，DiPlay为这一枚举身份获取充电模式保护。独立root helper在覆盖前打开真实sysfs FD；以seek0重新读取驱动状态，并核验Host、供电、故障、总线号/设备号/VID/PID/完整描述符hash。使用只读bind覆盖固定的`charging_mode`写入口，拦住原厂通过该路径切DCP。父挂载必须保持可写，App、helper和system_server须看到同一只读覆盖。绝不把覆盖文件的内容当作真实硬件读回。
 
@@ -24,6 +24,10 @@ USBMUX选定配置6后、NCM打开前，DiPlay为这一枚举身份获取充电�
 
 回归覆盖活动模式变化、枚举替换、故障/角色/配置/供电变化、挂载归属和逃逸、启动取消及handoff竞争、迟到READY、真实子进程超时与输出异常回收、空发现有界恢复及故障时不上电。helper使用实际Android18 stubs编译并打包DEX035；完整相关测试、Lint、APK身份/签名/单DEX/ARMv7/载荷校验应按构建产物记录。
 
-最终构建命令为`:shared:testDebugUnitTest :common:testDebugUnitTest :mobile:assembleGeelyUsb :mobile:lintGeelyUsb -PgeelyPerformanceStage=B -PgeelyWifiQuiet=true`。shared846项（3跳过）及common189项均零失败；Lint零Error/Fatal、6警告。APK产物验证通过同签名v1升级、API18、单DEX035与helper DEX035、用户态NCM、原生媒体库与已装1.2逐字节一致、无认证/固件载荷及主APK日志裁剪。完整结果在output同目录的`final-build.log`、`test-summary.json`、`apk-verification.json`。
+最终构建命令为`:shared:testDebugUnitTest :common:testDebugUnitTest :mobile:assembleGeelyUsb :mobile:lintGeelyUsb -PgeelyPerformanceStage=B -PgeelyWifiQuiet=true`。34的shared850项（3跳过）及common189项均零失败；Lint零Error/Fatal、6警告。四项新增状态回归均先记录RED，修正后GREEN。APK产物验证通过同签名v1升级、API18、单DEX035与helper DEX035、用户态NCM、原生媒体库与已装1.2逐字节一致、无认证/固件载荷及主APK日志裁剪。34完整结果在`output/usb-vehicle-test-20261126/`的`build-1.2.2-final.log`、`test-summary-v34.json`、`apk-verification.json`。
 
-今天用户无法配合，未安装新候选。尚待实车验证原始FD seek/show、挂载传播与卸载、原厂服务对EROFS的实际反应、App与helper异常结束，以及至少超过十分钟并多次重连的稳定性。当前只能交付修复候选，不能声称已经解决实际五分钟掉线。
+20:16安装33后，App完成Host/CDP及SDP恢复，但初始重新枚举未进入配置6，guard没有启动。20:20现场顺序是Apple配置2出现→恢复写CDP→App vendor请求关闭→设备移除→原厂DCP，第一次移除早于DCP，不能反向归因。33的guard在配置6后才启动，因此初始转换窗口仍是未验证边界。
+
+短时独立探针确认只读覆盖可拒绝原厂DCP写入、覆盖前FD仍可读取真实SDP，并验证了已知source的卸载。随后20:30出现独立pin_fault过流事件、observer0和power off，再移除设备；因此该对照不能证明SDP→CDP是唯一原因，也不能替代APK helper生命周期验收。20:34另有过流事件。停止App重试并清理探针挂载后，用户拔线，空口在严格守卫下一次恢复供电；20:39后复查为正常供电、健康fault、未充电。未绕过或禁用过流保护。
+
+34已补修Runtime枚举所有权并构建上传，后因ADB离线未安装。尚待实车验证保留SDP后的初始连接、是否再报过流、真正guard的FD seek/show/namespace/卸载及App/helper异常结束，以及至少超过十分钟和多次重连。当前不能声称已经解决实际五分钟掉线。

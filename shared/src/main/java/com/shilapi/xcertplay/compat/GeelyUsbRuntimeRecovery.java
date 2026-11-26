@@ -155,9 +155,10 @@ public final class GeelyUsbRuntimeRecovery {
 
     private static boolean locallyReady() {
         try {
+            String charging = GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/charging_mode");
             return "0".equals(GeelyUsbRuntimeHelper.text("/proc/driver/usbroleswitch/0/mode"))
-                    && GeelyUsbRuntimePolicy.TARGET_CHARGING_MODE.equals(
-                            GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/charging_mode"))
+                    && (GeelyUsbRuntimePolicy.TARGET_CHARGING_MODE.equals(charging)
+                            || "sdp".equals(charging) && GeelyUsbRuntimeHelper.busOccupied())
                     && GeelyUsbRuntimePolicy.isPowered(GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/power"))
                     && GeelyUsbRuntimePolicy.isHealthy(GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/pin_fault/status"));
         } catch (IOException unavailable) { return false; }

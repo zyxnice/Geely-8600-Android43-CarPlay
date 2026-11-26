@@ -1,5 +1,7 @@
 # 当前续接状态
 
+后续20:16装车33成功，但初始重新枚举未通过；独立探针另见pin_fault过流关断，已停App、卸载探针并在用户拔线后空口复位一次。34/1.2.2补修Runtime对已枚举SDP设备的保留，1039项零失败（3跳过）、Lint零错误（6警告），APK7f9819185a52已上传并匿名校验。20:42前后ADB离线，34下载安装尚未执行；车上仍33，长测未开始。最新续接载体为D:/geely/output/usb-vehicle-test-20261126/checkpoint.md，旧段落为本轮装车前交付历史。
+
 目标为完成DiPlay应用内USB修复候选、APK与OSS交付。用户允许修改原厂运行配置，无需再次询问；今天不连接/安装车机，不依赖用户配合。基线为release/h53-cap520-nolog、7a9edf4，原始工作区干净。
 
 已完成现场证据归因、应用代码实现及只读独立复核。实际策略见docs/USB-APP-CHARGE-GUARD-20261126.md与ADR-0013。覆盖前原始sysfs FD读真实模式；鉴权socket拥有只读模式覆盖；启动私有lease/绝对deadline/pending socket和handoff互斥；STOPPED需确认卸载；命令超时/输出异常必须先回收child再退singleton；挂载前确定system_server并验证其与App的视图。空发现每实例仅一次SDP+500ms供电恢复，各观察点验证状态，实际power文本包含normal, power off。旧ODEX候选留在output中，不参与APK。

@@ -143,7 +143,8 @@ public final class GeelyUsbRuntimePolicy {
                         port.power("on");
                         state = port.read();
                     }
-                    if (chargingChanged && emptyRecoveryOwned(state) && state.powered() && !state.activeApple) {
+                    if (chargingChanged && emptyRecoveryOwned(state) && state.powered()
+                            && !state.busOccupied && !state.activeApple) {
                         port.charging(TARGET_CHARGING_MODE);
                         requireEmptyRecoveryState(port.read(), true, TARGET_CHARGING_MODE);
                     }
@@ -173,7 +174,10 @@ public final class GeelyUsbRuntimePolicy {
     private static void finishEmptyRecovery(Port port) throws Exception {
         State state = port.read();
         requireEmptyRecoveryState(state, true, "sdp");
-        if (state.activeApple) return;
+        // Configuration 2 is already a live USB enumeration. Changing SDP to
+        // CDP here can remove it before the app sends the CarPlay request.
+        // Leave every newly attached device's data mode intact, not only cfg6.
+        if (state.busOccupied || state.activeApple) return;
         port.charging(TARGET_CHARGING_MODE);
         requireEmptyRecoveryState(port.read(), true, TARGET_CHARGING_MODE);
     }
@@ -201,6 +205,8 @@ public final class GeelyUsbRuntimePolicy {
         // An already selected CarPlay device may belong to a live session: never reset it.
         if (before.activeApple && "0".equals(before.role)) return "active-preserved";
         validate(before);
+        if (before.busOccupied && "0".equals(before.role) && before.powered()
+                && ("sdp".equals(before.charging) || TARGET_CHARGING_MODE.equals(before.charging))) return "device-preserved";
         if (before.ready()) return "ready";
         boolean changedConfig = false, changedPower = false, changedCharging = false;
         try {
@@ -211,6 +217,9 @@ public final class GeelyUsbRuntimePolicy {
             }
             State host = port.read();
             if (!"0".equals(host.role) || !isHealthy(host.fault)) throw new IOException("host_not_ready");
+            if (host.busOccupied && host.powered()
+                    && ("sdp".equals(host.charging) || TARGET_CHARGING_MODE.equals(host.charging)))
+                return "device-preserved";
             if (!host.powered()) { changedPower = true; port.power("on"); }
             if (!TARGET_CHARGING_MODE.equals(host.charging)) {
                 changedCharging = true;
@@ -221,6 +230,13 @@ public final class GeelyUsbRuntimePolicy {
         } catch (Exception failure) {
             // Restore only writes owned by this attempt. A rollback failure remains visible.
             port.beginRollback();
+            State rollbackState;
+            try { rollbackState = port.read(); }
+            catch (Exception unreadable) { throw new IOException("runtime_rollback_failed", unreadable); }
+            // A new enumeration supersedes this attempt's configuration/mode
+            // ownership. Restoring the older role, mode or power could detach it.
+            if (rollbackState.busOccupied || rollbackState.activeApple)
+                throw new IOException("runtime_rollback_device_preserved", failure);
             Exception rollbackFailure = null;
             try { if (changedCharging) port.charging(before.charging); }
             catch (Exception rollback) { rollbackFailure = rollback; }

@@ -1,5 +1,7 @@
 # 吉利 8600 维护仓库
 
+- 2026-11-27 23:25用户反馈原始1.2导航仍过响，23:28已按明确指令切回1.2.3/35（SHA358377f01244），保留数据。查到原厂独立路由false、手动媒体3/导航11，导航不单独请求焦点；用户授权恢复原厂模式后读回true，实际音轨23/11及各自焦点验证通过，用户确认“导航能单独调小，音乐正常”。当前实装35＋原厂独立路由，提示音25/高级映射均false。此前32回退音量正常仅是当时反馈，不再将35判为独有音频回归。见docs/NAVIGATION-VOLUME-ROUTING-20261127.md；本次Wi-Fi音频验证不扩写USB长测。
+
 - 2026-11-27 23:12 用户因1.2.3导航音量非常大要求回退，停车确认后已保留数据降级至原始1.2/version32，已装APK SHA90e6d065abf4与11月21日原包一致，UID10036/认证和设置保留。用户确认“音量已恢复正常”。35装车不能记为通过；当前实装基线为32，原USB修复源码保留，不继续自动试验。见docs/ROLLBACK-1.2-20261127.md；回退前后无guard挂载残留，音量根因及32长期USB稳定性未重新验收。
 
 - 2026-11-27 装车34进入配置6但guard报charge_app_namespace，普通bind后remount只在helper只读、App/system_server仍rw。35/1.2.3改用nonce专属4KiB tmpfs先整体ro再bind目标，保留原sysfs FD、所有namespace/lease/心跳校验，退出目标→source卸载，source-only orphan按精确nonce label/root/device清理，writer单独残留覆盖阻止Runtime写入。先RED2后GREEN，shared856/common189零失败，Lint零错误6警告。最终APK358377f01244已从OSS装车，用户确认画面/触摸/声音正常；本轮超过十分钟只读观察无链路状态变化；用户行驶中，停止/重连/冷启动仍待测。远程接入事实现归D:/qoderworkspace/info/services/geely-adb-relay.md，不从旧临时目录恢复私钥。

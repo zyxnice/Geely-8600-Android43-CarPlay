@@ -3,7 +3,7 @@
 - 状态为 Proposed
 - 日期为 2026-11-26
 - 作者为 Codex
-- 最后修改为 2026-11-26
+- 最后修改为 2026-11-27
 
 ## 上下文
 
@@ -36,3 +36,5 @@ socket 断开、超时、会话关闭、目标枚举改变或硬件状态异常�
 2026-11-26 记录应用侧候选设计、原始FD方案、启动撤销、子进程回收和实车验证边界。
 
 2026-11-26 装车33未进入配置6，暴露配置2期间恢复CDP和guard初始窗口边界。独立探针验证EROFS但也发生pin_fault过流关断，不能声称单根因闭环。34先修Runtime设备模式所有权，构建上传后待装车；本ADR继续为Proposed。
+
+2026-11-27 装车34进入配置6，但保护报charge_app_namespace。实测普通bind再remount只改变helper挂载标志，App与system_server仍为rw。35使用nonce专属4KiB tmpfs，写入当前数据模式后先将该独立文件系统remount只读，再bind固定目标；superblock只读在各namespace共同生效。现场独立探针确认三个视图均只读、写打开均EROFS，清理完成，父/data与/sys保持可写。保护保留原sysfs FD、心跳和全部校验；退出按目标覆盖→私有source顺序卸载，启动时还清理绑定前崩溃留下的精确nonce/label source。旧/data文件覆盖只保留兼容清理。实际APK长测仍待通过，本ADR仍为Proposed。

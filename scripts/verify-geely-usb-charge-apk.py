@@ -27,8 +27,8 @@ def verify(apk, baseline, sdk, java):
     package, code, version = re.search(pattern, badging).groups()
     old_package, old_code, _ = re.search(pattern, old_badging).groups()
     assert package == old_package == "com.shihab.diplay.repair1.geely8600"
-    assert int(code) == 34 and int(code) > int(old_code)
-    assert version == "1.2.2-USB-TEST"
+    assert int(code) == 35 and int(code) > int(old_code)
+    assert version == "1.2.3-USB-TEST"
     assert re.search(r"(?:minSdkVersion|sdkVersion):'18'", badging)
     assert "'armeabi-v7a'" in badging and "DiPlay 1.2 USB修复测试" in badging
 
@@ -55,7 +55,8 @@ def verify(apk, baseline, sdk, java):
                       "GeelyUsbChargeStartup", "GeelyUsbChargeCommand", "GeelyUsbRuntimeHelper"):
             assert ("Lcom/shilapi/xcertplay/compat/" + entry + ";").encode() in helper, entry
         assert b"recover-empty" in helper
-        assert b"remount,bind,ro" in helper
+        assert b"remount,ro,nosuid,nodev,noexec" in helper
+        assert b"geely-usb-charge-" in helper and b"size=4k,mode=755,nosuid,nodev,noexec" in helper
         assert not any(name.endswith((".odex", ".apk")) for name in names)
         assert not any("offline-mfi/" in name or name.endswith((".pk8", ".p7b", ".pem", ".key"))
                        for name in names), "Public overlay package must not contain authentication material"

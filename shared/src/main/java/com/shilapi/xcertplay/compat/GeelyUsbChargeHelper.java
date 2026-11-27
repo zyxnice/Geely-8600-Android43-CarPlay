@@ -31,7 +31,9 @@ public final class GeelyUsbChargeHelper implements GeelyUsbChargePolicy.Port {
     private final File startupLease;
     private FileInputStream actualMode;
     private GeelyUsbChargeMounts.Entry installed;
+    private GeelyUsbChargeMounts.Entry installedSource;
     private boolean mounted;
+    private boolean sourceMounted;
     private boolean createdDirectory;
     private long lastHeartbeat;
     private int writerPid;
@@ -143,15 +145,24 @@ public final class GeelyUsbChargeHelper implements GeelyUsbChargePolicy.Port {
         requireStartup();
         if (directory.exists() || !directory.mkdir()) throw new IOException("charge_directory");
         createdDirectory = true;
+        sourceMounted = true;
+        command("/system/bin/busybox", "mount", "-t", "tmpfs", "-o", "size=4k,mode=755,nosuid,nodev,noexec",
+                "geely-usb-charge-" + request.nonce, directory.getPath());
+        installedSource = mounts(Process.myPid()).privateSource(directory.getPath());
+        if (installedSource == null) throw new IOException("charge_source_mount_absent");
+        requireStartup();
         FileOutputStream file = new FileOutputStream(source);
-        try { file.write((protectedMode + "\n").getBytes("US-ASCII")); file.getFD().sync(); }
+        try { file.write((protectedMode + "\n").getBytes("US-ASCII")); }
         finally { file.close(); }
         if (!source.setReadable(true, false)) throw new IOException("charge_source_permissions");
+        // A bind-remount changes only the helper's mount flags on this kernel.
+        // Make this dedicated 4 KiB filesystem read-only BEFORE propagation;
+        // its shared superblock enforces EROFS in the OEM writer namespace too.
+        command("/system/bin/busybox", "mount", "-o", "remount,ro,nosuid,nodev,noexec",
+                "geely-usb-charge-" + request.nonce, directory.getPath());
+        requireStartup();
         mounted = true;
         command("/system/bin/busybox", "mount", "-o", "bind", source.getPath(), GeelyUsbChargeMounts.TARGET);
-        requireStartup();
-        // MS_BIND must remain present on remount; plain remount-ro could affect /data.
-        command("/system/bin/busybox", "mount", "-o", "remount,bind,ro", source.getPath(), GeelyUsbChargeMounts.TARGET);
         installed = mounts(Process.myPid()).cover();
     }
 
@@ -159,6 +170,10 @@ public final class GeelyUsbChargeHelper implements GeelyUsbChargePolicy.Port {
         if (!armed) requireStartup();
         GeelyUsbChargeMounts own = mounts(Process.myPid());
         GeelyUsbChargeMounts.Entry cover = own.cover();
+        GeelyUsbChargeMounts.Entry backing = own.privateSource(directory.getPath());
+        if (backing == null || !backing.superReadOnly() || installedSource == null
+                || !installedSource.id.equals(backing.id) || !installedSource.device.equals(backing.device))
+            throw new IOException("charge_source_mount_changed");
         if (cover == null || !cover.readOnly() || !source.getPath().equals(own.ownedSource(cover)))
             throw new IOException("charge_cover_readback");
         if (installed != null && !installed.id.equals(cover.id))
@@ -215,6 +230,10 @@ public final class GeelyUsbChargeHelper implements GeelyUsbChargePolicy.Port {
             mounted = false;
             Log.i(TAG, "USB charging guard released mode=" + protectedMode);
         }
+        if (sourceMounted) {
+            releaseSource(directory, installedSource, appPid, writerPid);
+            sourceMounted = false;
+        }
         if (createdDirectory) {
             if (source.exists() && !source.delete()) throw new IOException("charge_source_cleanup");
             if (directory.exists() && !directory.delete()) throw new IOException("charge_directory_cleanup");
@@ -232,15 +251,44 @@ public final class GeelyUsbChargeHelper implements GeelyUsbChargePolicy.Port {
     private static void removeOrphan() throws Exception {
         GeelyUsbChargeMounts table = mounts(Process.myPid());
         GeelyUsbChargeMounts.Entry old = table.cover();
-        if (old == null) return;
-        File oldSource = new File(table.ownedSource(old));
-        if (!oldSource.getCanonicalFile().equals(oldSource)) throw new IOException("charge_orphan_path");
-        command("/system/bin/busybox", "umount", GeelyUsbChargeMounts.TARGET);
-        if (mounts(Process.myPid()).cover() != null) throw new IOException("charge_orphan_remaining");
+        if (old != null) {
+            File oldSource = new File(table.ownedSource(old));
+            if (!oldSource.getCanonicalFile().equals(oldSource)) throw new IOException("charge_orphan_path");
+            command("/system/bin/busybox", "umount", GeelyUsbChargeMounts.TARGET);
+            if (mounts(Process.myPid()).cover() != null) throw new IOException("charge_orphan_remaining");
+            requireUncovered(systemServerPid());
+            releaseSource(oldSource.getParentFile(), null, 0, systemServerPid());
+            if (oldSource.exists() && !oldSource.delete()) Log.w(TAG, "Old guard source retained");
+            if (!oldSource.getParentFile().delete()) Log.w(TAG, "Old guard directory retained");
+            Log.w(TAG, "Removed orphan owned USB charging cover");
+        }
+        // A crash between mounting the private source and binding the target
+        // leaves no target cover. Reclaim only exact nonce/label-owned sources.
+        // A cover confined to the writer namespace is not ours to dismantle,
+        // and must also block RuntimeHelper's subsequent configuration writes.
         requireUncovered(systemServerPid());
-        if (oldSource.exists() && !oldSource.delete()) Log.w(TAG, "Old guard source retained");
-        if (!oldSource.getParentFile().delete()) Log.w(TAG, "Old guard directory retained");
-        Log.w(TAG, "Removed orphan owned USB CDP cover");
+        for (GeelyUsbChargeMounts.Entry orphan : mounts(Process.myPid()).privateSources()) {
+            File oldDirectory = new File(orphan.path);
+            if (!oldDirectory.getCanonicalFile().equals(oldDirectory)) throw new IOException("charge_orphan_path");
+            releaseSource(oldDirectory, orphan, 0, systemServerPid());
+            if (!oldDirectory.delete()) Log.w(TAG, "Old source directory retained");
+        }
+        requireUncovered(systemServerPid());
+    }
+
+    private static void releaseSource(File directory, GeelyUsbChargeMounts.Entry expected,
+            int appPid, int writerPid) throws Exception {
+        GeelyUsbChargeMounts.Entry current = mounts(Process.myPid()).privateSource(directory.getPath());
+        if (current != null) {
+            if (expected != null && (!expected.id.equals(current.id) || !expected.device.equals(current.device)))
+                throw new IOException("charge_source_cleanup_ownership");
+            command("/system/bin/busybox", "umount", directory.getPath());
+        }
+        for (int pid : new int[] {Process.myPid(), appPid, writerPid}) {
+            if (pid != 0 && new File("/proc/" + pid).exists()
+                    && mounts(pid).mountedAt(directory.getPath()) != null)
+                throw new IOException("charge_source_cleanup_remaining");
+        }
     }
 
     private static GeelyUsbChargeMounts mounts(int pid) throws IOException {

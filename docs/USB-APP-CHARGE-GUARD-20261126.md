@@ -1,8 +1,23 @@
 # DiPlay 应用侧 USB 连接修复候选
 
-当前候选是 `1.2.2-USB-TEST` / versionCode `34`，包名沿用 `com.shihab.diplay.repair1.geely8600`。用户授权将修复放在 DiPlay 内，并允许修改原厂运行配置及装车测试。此候选不包含原厂 APK/ODEX 补丁。公开分发包不含认证资产，必须覆盖安装、保留已有数据；不要卸载或清数据后安装。
+当前候选是 `1.2.3-USB-TEST` / versionCode `35`，包名沿用 `com.shihab.diplay.repair1.geely8600`。用户授权将修复放在 DiPlay 内，并允许修改原厂运行配置及装车测试。此候选不包含原厂 APK/ODEX 补丁。公开分发包不含认证资产，必须覆盖安装、保留已有数据；不要卸载或清数据后安装。
 
-[下载1.2.2测试APK](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-USB-app-fix-1.2.2-20261126-7f9819185a52.apk)，大小2,808,596字节，SHA-256为`7f9819185a525fb8a09ab5fe39d08b0049e247f99028aaa276fd1ad7a9a11502`。OSS上传与匿名完整下载均返回200，下载hash与本地相同；核验收据在`D:/geely/output/usb-vehicle-test-20261126/oss-upload-receipt.json`。ADB在后续安装前离线，34尚未装车。33历史包为807087316042，已于20:16从车机直接OSS下载覆盖安装，初始连接验收未通过。
+[下载1.2.3测试APK](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-USB-app-fix-1.2.3-20261127-358377f01244.apk)，大小2,809,757字节，SHA-256为`358377f01244c72931c5abe6b651a40768525fa00a77ce895abb9952b304af30`。OSS上传、匿名完整下载及车机下载、已安装APK的hash均相同。2026-11-27 19:33:53覆盖安装，UID10036、原firstInstallTime及认证数据保留；用户随后确认CarPlay画面、触摸和声音正常。长测及停止/重连结果见后文，单次连接不能代替稳定性验收。
+
+34历史包为7f9819185a52，11月26日因ADB离线未装车，11月27日19:17补装后进入配置6但保护报charge_app_namespace。33历史包为807087316042，11月26日20:16从车机直接OSS下载覆盖安装，初始连接未通过。各版本保持独立身份。
+
+## 2026-11-27 跨进程只读修正
+
+普通文件bind后再remount只读，在helper视图为ro，实际App及system_server视图仍为rw；35据此使用nonce专属4KiB tmpfs，写当前SDP/CDP后先将独立source文件系统整体设为只读，再bind固定charging_mode目标。superblock只读在各namespace共同生效，不remount父/data或/sys。解析mountinfo同时核验每挂载和superblock标志、source label、nonce、root与device；旧ext4覆盖仅兼容清理。
+
+独立探针确认三个视图的写打开均返回EROFS，退出后无目标/source残留。源码回归先RED2，再GREEN；shared856项（3跳过）、common189项零失败，Lint零错误/6警告，实际API18 helper编译及DEX035、同签名升级、媒体库一致与无认证/固件载荷校验通过。独立review补齐仅writer视图残留时阻止Runtime配置写入的检查。正常清理按目标→source卸载，source绑定前崩溃遗留也按精确所有权回收。
+
+35于19:34:15记录guard armed，App22792/helper23021/system_server3084的挂载一致，USB dev8保持配置6，父/data与/sys可写，供电normal power on、fault working fine。helper继续使用覆盖前原始sysfs FD读取真实模式；不能把shadow文件读回替代硬件证据。现场日志、测试、产物及OSS收据存放`D:/geely/output/usb-vehicle-test-20261127/`，不提交/公开原始日志。
+
+
+本轮只读观察截至2026-11-27T19:45:18.717111+08:00，从首个保护样本2026-11-27T19:34:16.851051+08:00起持续661.9秒，共250个样本，最长采样间隔9.54秒。目标dev8/配置6及同一guard nonce保持，未采到角色/模式/供电/fault变化或采样错误，guard未退出，未记录FATAL异常。用户已确认画面、触摸、声音正常；末次Activity仍为CarPlayHostActivity。本窗口未观察到原厂setOTGDCP调用，故不宣称已实测拦截本次充电事件，更不能将一次超过十分钟的窗口等同所有掉线已修复。
+
+用户明确正在行驶并要求只观察，未执行停止App、强杀helper、重连、拔插或重启。正常/异常结束的真正卸载与orphan回收、重复连接、冷启动及30分钟均保留待测；当前导航和guard继续由App自身会话持有。11月26日下方旧验证记录按当时版本理解。
 
 ## 现场原因
 
@@ -20,7 +35,7 @@ USBMUX选定配置6后、NCM打开前，DiPlay为这一枚举身份获取充电�
 
 无线连接不获取此资源，现有原生媒体库保持相同内容。正常结束和App进程消失会触发socket结束；helper被强杀可能遗留临时挂载，后续固定恢复入口只清理本应用可验证的旧资源，未知挂载拒绝处理。遗留清理期间不启动RuntimeHelper的强制退出计时器，避免它绕过子进程回收；清理前后核验原租约，原六秒USB写入预算不重置。App八秒停止等待不代表内核阻塞的root子进程已退出。重启会清除临时挂载。
 
-## 验证范围
+## 11月26日验证范围与历史限制
 
 回归覆盖活动模式变化、枚举替换、故障/角色/配置/供电变化、挂载归属和逃逸、启动取消及handoff竞争、迟到READY、真实子进程超时与输出异常回收、空发现有界恢复及故障时不上电。helper使用实际Android18 stubs编译并打包DEX035；完整相关测试、Lint、APK身份/签名/单DEX/ARMv7/载荷校验应按构建产物记录。
 

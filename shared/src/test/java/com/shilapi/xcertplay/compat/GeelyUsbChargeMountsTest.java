@@ -51,6 +51,61 @@ public class GeelyUsbChargeMountsTest {
         assertFalse(GeelyUsbChargeMounts.same(expected, null));
     }
 
+    @Test public void mapsPrivateTmpfsCoverToItsExactNonceDirectory() throws Exception {
+        GeelyUsbChargeMounts table = new GeelyUsbChargeMounts(BASE + privateSource("ro")
+                + tmpfsCover("ro", "ro"));
+        assertEquals(SOURCE, table.ownedSource(table.cover()));
+    }
+
+    @Test public void acceptsReadOnlySuperblockInPropagatedNamespace() throws Exception {
+        GeelyUsbChargeMounts.Entry own = new GeelyUsbChargeMounts(BASE + tmpfsCover("ro", "ro")).cover();
+        GeelyUsbChargeMounts.Entry peer = new GeelyUsbChargeMounts(BASE + tmpfsCover("rw", "ro")).cover();
+        assertTrue(peer.readOnly());
+        assertTrue(GeelyUsbChargeMounts.same(own, peer));
+    }
+
+    @Test public void refusesTmpfsCoverWithoutMatchingPrivateSource() throws Exception {
+        GeelyUsbChargeMounts table = new GeelyUsbChargeMounts(BASE + tmpfsCover("ro", "ro"));
+        try { table.ownedSource(table.cover()); fail(); }
+        catch (IOException expected) { assertEquals("charge_foreign_mount", expected.getMessage()); }
+    }
+
+    @Test public void findsSourceOnlyOrphanBeforeTargetBind() throws Exception {
+        GeelyUsbChargeMounts table = new GeelyUsbChargeMounts(BASE + privateSource("rw"));
+        assertNull(table.cover());
+        assertEquals(1, table.privateSources().size());
+        assertFalse(table.privateSources().get(0).superReadOnly());
+    }
+
+    @Test public void rejectsMismatchedDeviceLabelRootAndStackedSource() throws Exception {
+        for (String source : new String[] {
+                privateSource("ro").replace("0:24", "0:25"),
+                privateSource("ro").replace("tmpfs geely-usb-charge-", "tmpfs foreign-"),
+                privateSource("ro").replace("0:24 / ", "0:24 /other "),
+                privateSource("ro") + privateSource("ro")}) {
+            GeelyUsbChargeMounts table = new GeelyUsbChargeMounts(BASE + source + tmpfsCover("ro", "ro"));
+            try { table.ownedSource(table.cover()); fail(source); }
+            catch (IOException expected) { assertTrue(expected.getMessage().startsWith("charge_")); }
+        }
+    }
+
+    @Test public void readOnlyBindDoesNotMakeWritableSuperblockImmutable() throws Exception {
+        GeelyUsbChargeMounts.Entry entry = new GeelyUsbChargeMounts(BASE + privateSource("rw")
+                + tmpfsCover("ro", "rw")).cover();
+        assertTrue(entry.readOnly());
+        assertFalse(entry.superReadOnly());
+    }
+
+    private static String privateSource(String options) {
+        return "39 20 0:24 / " + SOURCE.substring(0, SOURCE.length() - 5) + " " + options
+                + " shared:19 - tmpfs geely-usb-charge-" + NONCE + " " + options + ",size=4k\n";
+    }
+
+    private static String tmpfsCover(String options, String superOptions) {
+        return "40 21 0:24 /mode " + GeelyUsbChargeMounts.TARGET + " " + options
+                + " - tmpfs geely-usb-charge-" + NONCE + " " + superOptions + ",size=4k\n";
+    }
+
     private static String cover(String root, String options, String device) {
         return "40 21 " + device + " " + root + " " + GeelyUsbChargeMounts.TARGET + " " + options
                 + " - ext4 /dev/block/mmcblk0p4 rw\n";

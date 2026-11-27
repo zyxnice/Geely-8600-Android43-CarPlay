@@ -1,5 +1,7 @@
 # 吉利 8600 维护仓库
 
+- 2026-11-27 装车34进入配置6但guard报charge_app_namespace，普通bind后remount只在helper只读、App/system_server仍rw。35/1.2.3改用nonce专属4KiB tmpfs先整体ro再bind目标，保留原sysfs FD、所有namespace/lease/心跳校验，退出目标→source卸载，source-only orphan按精确nonce label/root/device清理，writer单独残留覆盖阻止Runtime写入。先RED2后GREEN，shared856/common189零失败，Lint零错误6警告。最终APK358377f01244已从OSS装车，用户确认画面/触摸/声音正常；本轮超过十分钟只读观察无链路状态变化；用户行驶中，停止/重连/冷启动仍待测。远程接入事实现归D:/qoderworkspace/info/services/geely-adb-relay.md，不从旧临时目录恢复私钥。
+
 - 2026-11-18 用户要求发布 1.1：当前发布标识为 1.1.0-H53-LOG / versionCode 30，界面标签 DiPlay 8600 1.1，标签 v1.1.0。功能沿用 461301e 合入的诊断版，不包含 CAP300；发布身份和实车待验证边界见 docs/RELEASE-1.1-20261118.md。旧 v1.0.0 保留，不把版本发布当作音画同步已修复。
 - 2026-11-18 用户授权将 d8bd0fc23f75 诊断版合入 1.0 主线并推送。当前 geelyUsb 默认集成 H53 无线自动热点、默认无线连接、AAC 处理和诊断，身份为 0.2.10-H53-1.0-DIAG-LOG-20261118；合入说明见 docs/DIAGNOSTIC-INTEGRATION-20261118.md。蓝牙媒体隔离沿用 1.0 的目标 H53 无线会话覆盖，容量沿原有 MediaAudioBuffer 规划。CAP300 实车出现断音，属于失败试验记录。原 v1.0.0 发布包 fe2daa9ada75 继续作为历史验收基线，主线集成后的实车效果待验证。
 - 2026-11-13最新用户验收：USB和Wi-Fi连接问题均已解决，当前版本定为1.0正式版（v1.0.0），应用代码da26e77、APK fe2daa9ada75。后续重点同时优化USB与Wi-Fi模式的画面、滑动和触控流畅度，保持连接及音乐功能。正式定位依据用户本次确认，不扩写未逐项测试的长期/异常场景；见docs/RELEASE-1.0-20261113.md。

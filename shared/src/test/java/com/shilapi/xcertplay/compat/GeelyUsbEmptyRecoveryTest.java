@@ -8,6 +8,13 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class GeelyUsbEmptyRecoveryTest {
+    @Test public void unsuccessfulEmptyDiscoveryStillRemainsSdpAndNeverEnablesCdp() throws Exception {
+        Fake port = new Fake(); port.arrivalAtObservation = Integer.MAX_VALUE;
+        GeelyUsbRuntimePolicy.recoverEmptyDiscovery(port);
+        assertEquals("sdp", port.charging);
+        assertFalse(port.writes.contains("cdp"));
+    }
+
     @Test public void newlyEnumeratedPhoneKeepsSdpUntilCarPlaySelectsItsConfiguration() throws Exception {
         Fake port = new Fake();
         assertEquals("enumeration-reset", GeelyUsbRuntimePolicy.recoverEmptyDiscovery(port));
@@ -40,7 +47,7 @@ public class GeelyUsbEmptyRecoveryTest {
         Fake port = new Fake();
         port.arrivalAtObservation = 1;
         assertEquals("device-preserved", GeelyUsbRuntimePolicy.recoverEmptyDiscovery(port));
-        assertTrue(port.writes.isEmpty());
+        assertEquals(Arrays.asList("sdp"), port.writes);
     }
 
     @Test public void missingDeviceDoesNotCauseAnUnboundedWait() throws Exception {
@@ -48,7 +55,7 @@ public class GeelyUsbEmptyRecoveryTest {
         port.arrivalAtObservation = Integer.MAX_VALUE;
         assertEquals("enumeration-reset", GeelyUsbRuntimePolicy.recoverEmptyDiscovery(port));
         assertEquals(11, port.observations);
-        assertEquals("cdp", port.charging);
+        assertEquals("sdp", port.charging);
         assertTrue(port.powered);
     }
 
@@ -58,7 +65,7 @@ public class GeelyUsbEmptyRecoveryTest {
         try { GeelyUsbRuntimePolicy.recoverEmptyDiscovery(port); fail(); }
         catch (IOException expected) { assertEquals("settle_failed", expected.getMessage()); }
         assertTrue(port.powered);
-        assertEquals("cdp", port.charging);
+        assertEquals("sdp", port.charging);
         assertTrue(port.rollback);
     }
 
@@ -97,11 +104,12 @@ public class GeelyUsbEmptyRecoveryTest {
         assertEquals(Arrays.asList("sdp", "off", "settle", "on"), port.writes);
     }
 
-    @Test public void failedFinalCdpReadbackIsNotReportedAsRecoverySuccess() throws Exception {
+    @Test public void failedInitialSdpReadbackIsNotReportedAsRecoverySuccess() throws Exception {
         Fake port = new Fake();
         port.arrivalAtObservation = Integer.MAX_VALUE;
-        port.rejectCdp = true;
-        rejectsChangedState(port);
+        port.rejectSdp = true;
+        try { GeelyUsbRuntimePolicy.recoverEmptyDiscovery(port); fail(); }
+        catch (IOException expected) { assertEquals("runtime_readback", expected.getMessage()); }
     }
 
     private static void rejectsChangedState(Fake port) throws Exception {
@@ -123,7 +131,7 @@ public class GeelyUsbEmptyRecoveryTest {
         boolean failSettle;
         boolean faultDuringSettle;
         boolean activeOnArrival;
-        boolean rejectCdp;
+        boolean rejectSdp;
         int observations;
         int arrivalAtObservation = 3;
 
@@ -133,7 +141,7 @@ public class GeelyUsbEmptyRecoveryTest {
         }
         @Override public void configuration(String value) { config = value; writes.add(value); }
         @Override public void power(String value) { powered = "on".equals(value); writes.add(value); }
-        @Override public void charging(String value) { if (!rejectCdp || !"cdp".equals(value)) charging = value; writes.add(value); }
+        @Override public void charging(String value) { if (!rejectSdp || !"sdp".equals(value)) charging = value; writes.add(value); }
         @Override public void awaitHost() { }
         @Override public void beginRollback() { rollback = true; }
         @Override public void awaitRestored(GeelyUsbRuntimePolicy.State original) { }

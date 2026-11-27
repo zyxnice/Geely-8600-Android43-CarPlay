@@ -98,8 +98,8 @@ androidComponents {
     onVariants(selector().withBuildType("geelyUsb")) { variant ->
         if (geelyWifiQuiet) {
             variant.outputs.forEach {
-                it.versionCode.set(35)
-                it.versionName.set("1.2.3-USB-TEST")
+                it.versionCode.set(36)
+                it.versionName.set("1.2.4-USB-TEST")
             }
             // Remove only the packaged data for the unused Picnic implementation.
             variant.packaging.resources.excludes.addAll(

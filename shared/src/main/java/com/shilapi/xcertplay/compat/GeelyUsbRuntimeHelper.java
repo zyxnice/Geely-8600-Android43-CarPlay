@@ -131,7 +131,7 @@ public final class GeelyUsbRuntimeHelper implements GeelyUsbRuntimePolicy.Port {
         return new GeelyUsbRuntimePolicy.State(property("sys.usb.config"), property("sys.usb.state"),
                 role, text(OTG + "charging_mode"),
                 text(OTG + "power"), text(OTG + "pin_fault/status"), activeApple(), busOccupied(),
-                "-1".equals(role) ? bootRecoveryDevice() : null);
+                bootRecoveryDevice());
     }
 
     @Override public boolean readPowered() throws Exception {
@@ -219,7 +219,7 @@ public final class GeelyUsbRuntimeHelper implements GeelyUsbRuntimePolicy.Port {
         return false;
     }
 
-    private static String bootRecoveryDevice() throws IOException {
+    static String bootRecoveryDevice() throws IOException {
         return bootRecoveryDevice(new File("/sys/bus/usb/devices"));
     }
 

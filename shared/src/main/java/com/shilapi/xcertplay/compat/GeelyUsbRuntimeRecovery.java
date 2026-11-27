@@ -56,7 +56,7 @@ public final class GeelyUsbRuntimeRecovery {
         // A previous controller may still be rolling back after its lease was revoked.
         // Do not trust a transient ready snapshot or open a data path until it has exited.
         if (operationPending()) { summary = "waiting-for-previous-operation"; return false; }
-        // Host/CDP already satisfies preparation, even if no phone is enumerated yet.
+        // Host/SDP already satisfies preparation, even if no phone is enumerated yet.
         // An empty device list must not turn this no-op into a delayed power cycle.
         if (locallyReady()) { summary = "ready"; return true; }
         long now = SystemClock.elapsedRealtime();
@@ -158,7 +158,8 @@ public final class GeelyUsbRuntimeRecovery {
             String charging = GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/charging_mode");
             return "0".equals(GeelyUsbRuntimeHelper.text("/proc/driver/usbroleswitch/0/mode"))
                     && (GeelyUsbRuntimePolicy.TARGET_CHARGING_MODE.equals(charging)
-                            || "sdp".equals(charging) && GeelyUsbRuntimeHelper.busOccupied())
+                            || "cdp".equals(charging) && GeelyUsbRuntimeHelper.busOccupied()
+                                    && GeelyUsbRuntimeHelper.bootRecoveryDevice() == null)
                     && GeelyUsbRuntimePolicy.isPowered(GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/power"))
                     && GeelyUsbRuntimePolicy.isHealthy(GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/pin_fault/status"));
         } catch (IOException unavailable) { return false; }

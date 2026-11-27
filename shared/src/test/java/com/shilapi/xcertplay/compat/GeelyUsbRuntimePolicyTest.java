@@ -7,10 +7,52 @@ import java.util.List;
 import static org.junit.Assert.*;
 
 public final class GeelyUsbRuntimePolicyTest {
+    @Test public void newWiredPreparationUsesSdpInsteadOfCdp() throws Exception {
+        Fake port = new Fake();
+        GeelyUsbRuntimePolicy.prepare(port);
+        assertEquals("sdp", port.charge);
+        assertFalse(port.calls.contains("charge:cdp"));
+    }
+
+    @Test public void emptyHostSdpIsReadyWithoutChangingItsMode() throws Exception {
+        Fake port = readyPort(); port.charge = "sdp";
+        assertEquals("ready", GeelyUsbRuntimePolicy.prepare(port));
+        assertTrue(port.calls.isEmpty());
+    }
+
+    @Test public void cdpCarPlayArrivingDuringHostWaitIsNeverConverted() throws Exception {
+        Fake port = new Fake(); port.charge = "cdp"; port.power = "on";
+        port.activeDuringHost = true;
+        assertEquals("active-preserved", GeelyUsbRuntimePolicy.prepare(port));
+        assertEquals("[config:accessory,ncm, host]", port.calls.toString());
+        assertEquals("cdp", port.charge);
+    }
+
+    @Test public void unidentifiedCdpEnumerationIsNeverConverted() throws Exception {
+        for (boolean duringHost : new boolean[] {false, true}) {
+            Fake port = readyPort(); port.charge = "cdp";
+            if (duringHost) {
+                port.config = "accessory,ncm,adb"; port.role = "1"; port.attachDuringHost = true;
+            } else {
+                port.occupied = true;
+            }
+            assertEquals("device-preserved", GeelyUsbRuntimePolicy.prepare(port));
+            assertFalse(port.calls.contains("charge:sdp"));
+            assertEquals("cdp", port.charge);
+        }
+    }
+
+    @Test public void identifiedPreCarPlayPhoneCanMoveFromCdpToSdp() throws Exception {
+        Fake port = readyPort(); port.charge = "cdp"; port.occupied = true; port.bootDevice = "1-1:2";
+        assertEquals("prepared", GeelyUsbRuntimePolicy.prepare(port));
+        assertEquals("[charge:sdp]", port.calls.toString());
+        assertEquals("sdp", port.charge);
+    }
+
     @Test public void stalledBootPhoneRecoversPowerThenUsesNormalPreparation() throws Exception {
         Fake port = stalledBootPort(); port.topologyDisappearsOnPowerOff = true;
         assertEquals("boot-role-recovered", GeelyUsbRuntimePolicy.recoverBootRole(port));
-        assertEquals("[observe, power:off, discharge, power:on, settle, config:accessory,ncm, host]",
+        assertEquals("[observe, power:off, discharge, power:on, settle, config:accessory,ncm, host, charge:sdp]",
                 port.calls.toString());
         assertTrue(port.read().ready());
     }
@@ -102,7 +144,7 @@ public final class GeelyUsbRuntimePolicyTest {
 
     private static Fake readyPort() {
         Fake port = new Fake();
-        port.config = "accessory,ncm"; port.role = "0"; port.charge = "cdp"; port.power = "on";
+        port.config = "accessory,ncm"; port.role = "0"; port.charge = "sdp"; port.power = "on";
         return port;
     }
 
@@ -110,7 +152,7 @@ public final class GeelyUsbRuntimePolicyTest {
         Fake port = new Fake();
         port.power = "normal, power on"; port.fault = "working fine."; port.charge = "cdp";
         assertEquals("prepared", GeelyUsbRuntimePolicy.prepare(port));
-        assertEquals("[config:accessory,ncm, host]", port.calls.toString());
+        assertEquals("[config:accessory,ncm, host, charge:sdp]", port.calls.toString());
         port.calls.clear();
         assertEquals("ready", GeelyUsbRuntimePolicy.prepare(port));
         assertTrue(port.calls.isEmpty());
@@ -125,21 +167,21 @@ public final class GeelyUsbRuntimePolicyTest {
         assertTrue(port.calls.isEmpty());
     }
 
-    @Test public void coldBootRestoresHostPowerAndCdpWithoutPersistence() throws Exception {
+    @Test public void coldBootRestoresHostPowerAndSdpWithoutPersistence() throws Exception {
         Fake port = new Fake();
         assertEquals("prepared", GeelyUsbRuntimePolicy.prepare(port));
         assertTrue(port.read().ready());
-        assertEquals("config:accessory,ncm,host,power:on,charge:cdp", String.join(",", port.calls));
+        assertEquals("config:accessory,ncm,host,power:on,charge:sdp", String.join(",", port.calls));
     }
-    @Test public void healthyHostCdpIsReadyWithoutAnyWrites() throws Exception {
+    @Test public void healthyHostSdpIsReadyWithoutAnyWrites() throws Exception {
         Fake port = readyPort();
         assertEquals("ready", GeelyUsbRuntimePolicy.prepare(port));
         assertTrue(port.calls.isEmpty());
     }
-    @Test public void existingHostSdpChangesOnlyChargingToCdp() throws Exception {
-        Fake port = readyPort(); port.charge = "sdp";
+    @Test public void existingHostCdpChangesOnlyChargingToSdp() throws Exception {
+        Fake port = readyPort(); port.charge = "cdp";
         assertEquals("prepared", GeelyUsbRuntimePolicy.prepare(port));
-        assertEquals("[charge:cdp]", port.calls.toString());
+        assertEquals("[charge:sdp]", port.calls.toString());
         assertTrue(port.read().ready());
     }
     @Test public void phoneArrivingDuringHostPreparationKeepsItsSdpMode() throws Exception {
@@ -151,18 +193,18 @@ public final class GeelyUsbRuntimePolicyTest {
     }
     @Test public void rollbackDoesNotRestoreDcpOverANewlyArrivedSdpDevice() throws Exception {
         Fake port = readyPort();
-        port.charge = "dcp"; port.ignoreCdp = true; port.attachDuringCharge = true;
+        port.charge = "dcp"; port.attachDuringCharge = true; port.cancelDuringCharge = true;
         try { GeelyUsbRuntimePolicy.prepare(port); fail(); }
         catch (IOException expected) { assertEquals("runtime_rollback_device_preserved", expected.getMessage()); }
-        assertEquals("[charge:cdp]", port.calls.toString());
+        assertEquals("[charge:sdp]", port.calls.toString());
         assertEquals("sdp", port.charge);
     }
-    @Test public void failedCdpReadbackRestoresOriginalSdpWithoutChangingRoleOrPower() throws Exception {
-        Fake port = readyPort(); port.charge = "sdp"; port.ignoreCdp = true;
+    @Test public void failedSdpReadbackRestoresOriginalCdpWithoutChangingRoleOrPower() throws Exception {
+        Fake port = readyPort(); port.charge = "cdp"; port.ignoreTarget = true;
         try { GeelyUsbRuntimePolicy.prepare(port); fail(); }
         catch (IOException expected) { assertEquals("runtime_readback", expected.getMessage()); }
-        assertEquals("[charge:cdp, charge:sdp]", port.calls.toString());
-        assertEquals("sdp", port.charge);
+        assertEquals("[charge:sdp, charge:cdp]", port.calls.toString());
+        assertEquals("cdp", port.charge);
         assertEquals("0", port.role);
         assertEquals("on", port.power);
     }
@@ -174,7 +216,7 @@ public final class GeelyUsbRuntimePolicyTest {
     @Test public void oemChargingReversionOnlyRepairsCharging() throws Exception {
         Fake port = new Fake(); GeelyUsbRuntimePolicy.prepare(port); port.calls.clear(); port.charge = "dcp";
         GeelyUsbRuntimePolicy.prepare(port);
-        assertEquals("[charge:cdp]", port.calls.toString());
+        assertEquals("[charge:sdp]", port.calls.toString());
     }
     @Test public void selectedCarPlayDeviceIsNeverReset() throws Exception {
         Fake port = new Fake(); port.role = "0"; port.active = true;
@@ -199,7 +241,7 @@ public final class GeelyUsbRuntimePolicyTest {
         assertEquals("[config:accessory,ncm, host, config:accessory,ncm,adb]", port.calls.toString());
     }
     @Test public void failedReadbackRestoresAllOwnedWrites() throws Exception {
-        Fake port = new Fake(); port.ignoreCdp = true;
+        Fake port = new Fake(); port.ignoreTarget = true;
         try { GeelyUsbRuntimePolicy.prepare(port); fail(); } catch (IOException expected) { }
         assertEquals("accessory,ncm,adb", port.config); assertEquals("dcp", port.charge); assertEquals("off", port.power);
         assertEquals("1", port.role);
@@ -219,7 +261,7 @@ public final class GeelyUsbRuntimePolicyTest {
         assertEquals("accessory,ncm,adb", port.config);
     }
     @Test public void rollbackContinuesAfterItsFirstWriteFails() throws Exception {
-        Fake port = new Fake(); port.ignoreCdp = true; port.failChargeRollback = true;
+        Fake port = new Fake(); port.ignoreTarget = true; port.failChargeRollback = true;
         try { GeelyUsbRuntimePolicy.prepare(port); fail(); }
         catch (IOException expected) { assertEquals("runtime_rollback_failed", expected.getMessage()); }
         assertEquals("off", port.power); assertEquals("accessory,ncm,adb", port.config);
@@ -242,7 +284,7 @@ public final class GeelyUsbRuntimePolicyTest {
         } finally { lease.delete(); }
     }
     @Test public void restoredPropertyWithWrongRoleIsNotSuccessfulRollback() throws Exception {
-        Fake port = new Fake(); port.ignoreCdp = true; port.ignoreRoleRestore = true;
+        Fake port = new Fake(); port.ignoreTarget = true; port.ignoreRoleRestore = true;
         try { GeelyUsbRuntimePolicy.prepare(port); fail(); }
         catch (IOException expected) { assertEquals("runtime_rollback_failed", expected.getMessage()); }
         assertEquals("accessory,ncm,adb", port.config); assertEquals("0", port.role);
@@ -262,9 +304,9 @@ public final class GeelyUsbRuntimePolicyTest {
 
     private static final class Fake implements GeelyUsbRuntimePolicy.Port {
         String config = "accessory,ncm,adb", role = "1", charge = "dcp", power = "off", fault = "working fine";
-        boolean active, hostFails, ignoreCdp, cancelDuringWait, cancelled, rollback, failChargeRollback, ignoreRoleRestore;
+        boolean active, hostFails, ignoreTarget, cancelDuringWait, cancelled, rollback, failChargeRollback, ignoreRoleRestore;
         boolean occupied, cancelDuringDischarge, ignorePowerOff, failPowerOn;
-        boolean attachDuringHost, attachDuringCharge;
+        boolean attachDuringHost, attachDuringCharge, cancelDuringCharge, activeDuringHost;
         boolean roleStaysBusy;
         boolean topologyDisappearsOnPowerOff;
         String bootDevice, appliedOverride;
@@ -302,13 +344,15 @@ public final class GeelyUsbRuntimePolicyTest {
         public void charging(String value) throws IOException {
             calls.add("charge:" + value);
             if (rollback && failChargeRollback) throw new IOException("restore_charge_failed");
-            if (!ignoreCdp || !value.equals("cdp")) charge = value;
+            if (!ignoreTarget || !value.equals("sdp")) charge = value;
             if (!rollback && attachDuringCharge) { occupied = true; charge = "sdp"; }
+            if (!rollback && cancelDuringCharge) cancelled = true;
         }
         public void awaitHost() throws IOException {
             calls.add("host"); if (hostFails) throw new IOException("host_timeout"); role = "0";
             if (cancelDuringWait) cancelled = true;
             if (attachDuringHost) occupied = true;
+            if (activeDuringHost) active = true;
         }
         public void beginRollback() { rollback = true; }
         public void awaitRestored(GeelyUsbRuntimePolicy.State original) {

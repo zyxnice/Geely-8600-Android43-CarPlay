@@ -190,7 +190,16 @@ internal class AudioFocusCoordinator(
         lease.callbackVersion.incrementAndGet()
         val volume = when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> FULL_VOLUME
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> DUCKED_VOLUME
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                if (key.channel == AudioChannel.MEDIA &&
+                    geelyListeners.keys.any { it.channel == AudioChannel.NAVIGATION }) {
+                    // Our separately focused navigation overlays music. Preserve its
+                    // current gain, including an earlier external duck/mute, rather
+                    // than applying another reduction for our own guidance.
+                    geelyVolumes[key] ?: FULL_VOLUME
+                } else {
+                    DUCKED_VOLUME
+                }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS -> MUTED_VOLUME
             else -> return

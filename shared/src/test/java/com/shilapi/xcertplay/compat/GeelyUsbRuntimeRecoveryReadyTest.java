@@ -31,9 +31,19 @@ public class GeelyUsbRuntimeRecoveryReadyTest {
             new Thread(preparation, "usb-sdp-enumeration-regression").start();
             assertTrue(preparation.get(2, TimeUnit.SECONDS));
             assertEquals("ready", recovery.summary());
-        } finally { ReadyOtg.charging = "cdp"; }
+        } finally { ReadyOtg.charging = "sdp"; }
     }
-    @Test public void readyHostCdpDoesNotLaunchHelperAfterRepeatedEmptyDiscoveryWaits() throws Exception {
+    @Test public void activeCdpCarPlayIsPreservedWithoutLaunchingPreparation() throws Exception {
+        ReadyOtg.charging = "cdp";
+        try {
+            GeelyUsbRuntimeRecovery recovery = new GeelyUsbRuntimeRecovery(RuntimeEnvironment.getApplication());
+            FutureTask<Boolean> preparation = new FutureTask<>(recovery::prepare);
+            new Thread(preparation, "usb-active-cdp-preservation").start();
+            assertTrue(preparation.get(2, TimeUnit.SECONDS));
+        } finally { ReadyOtg.charging = "sdp"; }
+    }
+
+    @Test public void readyHostSdpDoesNotLaunchHelperAfterRepeatedEmptyDiscoveryWaits() throws Exception {
         GeelyUsbRuntimeRecovery recovery = new GeelyUsbRuntimeRecovery(RuntimeEnvironment.getApplication());
         // Repeated initial-discovery polls must stay read-only beyond the former 2s reset timer
         // and the 5s repair cooldown, even without an enumerated phone.
@@ -55,8 +65,9 @@ public class GeelyUsbRuntimeRecoveryReadyTest {
 
     @Implements(value = GeelyUsbRuntimeHelper.class, isInAndroidSdk = false)
     public static class ReadyOtg {
-        static String charging = "cdp";
+        static String charging = "sdp";
         @Implementation protected static boolean busOccupied() { return true; }
+        @Implementation protected static String bootRecoveryDevice() { return null; }
         @Implementation protected static String text(String path) throws IOException {
             if ("/proc/driver/usbroleswitch/0/mode".equals(path)) return "0";
             if ("/sys/class/otg_peripheral/charging_mode".equals(path)) return charging;
@@ -69,7 +80,7 @@ public class GeelyUsbRuntimeRecoveryReadyTest {
     @Implements(value = GeelyUsbFdBroker.class, isInAndroidSdk = false)
     public static class NoHelperLaunch {
         @Implementation protected File prepareHelper() {
-            throw new AssertionError("Ready Host/CDP must not prepare a privileged helper");
+            throw new AssertionError("Ready Host/SDP or active CarPlay must not prepare a privileged helper");
         }
     }
 }

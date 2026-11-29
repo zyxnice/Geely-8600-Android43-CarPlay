@@ -87,6 +87,13 @@ private sealed class CarHotspotActionResult {
 class DiPlayActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var page = "home"
+
+    /** Single-home-window deferred entry (NOTES.md): if the session becomes video-ready while settings
+     * or the phone picker are open, wait until they close and THEN enter CarPlay once. Armed while such
+     * an overlay is open over an active session; invalidated by cancel/stop/transport switch; an
+     * explicit "Back to DiPlay" (home without an overlay) never arms it, so it does not force reentry. */
+    private var deferredCarPlayReentryArmed = false
+    private var deferredCarPlayReentrySession = 0L   // session token the pending entry was armed for
     private var pendingCarHotspotSetup = false
     private var setupError: String? = null
     private var setupComplete = false
@@ -235,8 +242,12 @@ class DiPlayActivity : ComponentActivity() {
         }
     }
 
-    override fun onNewIntent(intent: Intent) {
+    public override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent); setIntent(intent)
+        // An explicit new-intent navigation (e.g. a manual return home) invalidates any deferred CarPlay
+        // entry that was armed while settings/the picker were open, so an old settings request can never
+        // force projection after the user has explicitly routed the home window elsewhere.
+        deferredCarPlayReentryArmed = false
         page = intent.getStringExtra("page") ?: "home"; render()
         handleWirelessRecovery()
     }
@@ -294,6 +305,12 @@ class DiPlayActivity : ComponentActivity() {
             val wireless = intent.getBooleanExtra(EXTRA_OFFER_TRANSPORT_SWITCH, true)
             intent.removeExtra(EXTRA_OFFER_TRANSPORT_SWITCH)
             if (CarPlayBackgroundSession.connectionTarget()?.wireless != wireless) selectTransport(wireless)
+        }
+        if (intent.hasExtra(EXTRA_CHOOSE_PHONE)) {
+            // Switch-phone from the connecting view: open the real picker even on the same transport,
+            // preserving the current session/selection (the picker is an in-home overlay).
+            intent.removeExtra(EXTRA_CHOOSE_PHONE)
+            chooseHomePhone()
         }
         if (AirPlayPersistence.loadWirelessHotspotMode(this) == WirelessHotspotMode.MANUAL) {
             submitCarHotspotAction(CarHotspotAction.READ_STATE)
@@ -1941,8 +1958,40 @@ class DiPlayActivity : ComponentActivity() {
         val queued: Boolean,
     )
 
+    /**
+     * Deferred-entry coordinator. While settings or the phone picker overlay an active session, arm
+     * and wait. Once they close (back on the plain home) and the CURRENT session is genuinely video
+     * ready, enter CarPlay exactly once. A stopped/stopping session disarms. Called from refreshStatus.
+     */
+    private fun updateDeferredCarPlayReentry() {
+        val liveSession = CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isStopping()
+        val overlayOpen = page == "settings" || connectionView?.phonePickerVisible == true
+        val currentSession = CarPlayBackgroundSession.sessionToken()
+        when (DeferredReentry.decide(
+            liveSession = liveSession,
+            overlayOpen = overlayOpen,
+            armed = deferredCarPlayReentryArmed,
+            videoReady = CarPlayBackgroundSession.videoReady(),
+            resumed = activityResumed,
+            armedSessionStillCurrent = deferredCarPlayReentrySession == currentSession,
+        )) {
+            DeferredReentry.Action.ARM -> {                                     // wait for the overlay to close
+                deferredCarPlayReentryArmed = true
+                deferredCarPlayReentrySession = currentSession                 // bind the arm to this session
+            }
+            DeferredReentry.Action.DISARM -> deferredCarPlayReentryArmed = false // stop/cancel/replaced invalidates
+            DeferredReentry.Action.ENTER -> {
+                deferredCarPlayReentryArmed = false                             // enter exactly once
+                openProjection(CarPlayBackgroundSession.connectionTarget()?.wireless
+                    ?: AirPlayPersistence.loadWirelessEnabled(this))
+            }
+            DeferredReentry.Action.NONE -> Unit                                 // not armed, not ready, or paused
+        }
+    }
+
     private fun refreshStatus() {
         refreshGeelyHudStatus()
+        updateDeferredCarPlayReentry()   // arm/defer/enter-once for the single-home-window flow
         val view = connectionView ?: return
         if (view.phonePickerVisible) return
         val target = CarPlayBackgroundSession.connectionTarget()

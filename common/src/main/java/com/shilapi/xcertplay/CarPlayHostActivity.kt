@@ -96,6 +96,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val EXTRA_OFFER_TRANSPORT_SWITCH = "com.shilapi.xcertplay.OFFER_TRANSPORT_SWITCH"
+/** Ask the home window to open the phone picker (switch-phone from the connecting view), which works
+ * even when the transport is unchanged — unlike OFFER_TRANSPORT_SWITCH which no-ops on the same transport. */
+internal const val EXTRA_CHOOSE_PHONE = "com.shilapi.xcertplay.CHOOSE_PHONE"
 internal const val EXTRA_TRANSPORT_WIRELESS = "com.shilapi.xcertplay.TRANSPORT_WIRELESS"
 
 /**
@@ -127,6 +130,11 @@ class CarPlayHostActivity : ComponentActivity() {
     private var retryingConnection = false
     private var usbWaitingPanel: FrameLayout? = null
     private var showUsbWaitDetails = false
+
+    /** Single-home-window primary connecting view: the SHARED home component (DiPlayConnectionView),
+     * driven by the live CarPlayStatus, used for ALL pre-video connection states (ADR-0014). The rich
+     * [connectionPanel] remains only as the opt-in advanced diagnostics view (showUsbWaitDetails). */
+    private var connectingView: DiPlayConnectionView? = null
     private val keyDiagnostics = ConnectionKeyDiagnostics()
     private var keyDiagnosticsView: TextView? = null
     private var connectionReportSaving = false
@@ -3553,6 +3561,16 @@ class CarPlayHostActivity : ComponentActivity() {
             onScreenStreamActiveChanged = { type, active ->
                 onScreenStreamStateChanged(controllerGeneration, type, active)
             },
+            onMainVideoRendered = {
+                // The sink OWNS main-stream readiness (per epoch). This listener only re-evaluates the
+                // reveal on the UI thread; the generation guard rejects a superseded controller's late
+                // callback, and the reveal reads sink.mainVideoReady() (current epoch) at that time.
+                mainHandler.post {
+                    if (restartGeneration == controllerGeneration && !isFinishing && !isDestroyed) {
+                        updateDebugOverlays()
+                    }
+                }
+            },
             mediaBufferMillis = AirPlayPersistence.loadMediaBufferMillis(this),
             h53WirelessAacEnabled = wirelessEnabled &&
                 com.shilapi.xcertplay.network.GeelyFactoryHotspot.enabled(this),
@@ -3719,6 +3737,12 @@ class CarPlayHostActivity : ComponentActivity() {
         displayDiagnosticAttempt = DisplayDiagnosticSnapshot.currentAttempt(this)
         controller = snapshot.controller
         sink = snapshot.sink
+        // Adopt the running session's sink-owned readiness: retarget the listener to THIS Activity
+        // (not the destroyed previous host) and read sink.mainVideoReady() for the reveal. No seeding
+        // from a cumulative count.
+        snapshot.sink.setMainVideoReadyListener {
+            mainHandler.post { if (!isFinishing && !isDestroyed) updateDebugOverlays() }
+        }
         sessionDisplay = snapshot.display
         MapMirrors.reapply()
         CarPlayBackgroundSession.store(snapshot.controller, snapshot.sink, snapshot.width, snapshot.height,
@@ -4125,11 +4149,12 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
-    private fun showDiPlayHome(page: String = "home", offerTransport: Boolean? = null) {
+    private fun showDiPlayHome(page: String = "home", offerTransport: Boolean? = null, choosePhone: Boolean = false) {
         controller?.sendTouch(emptyList())
         startActivity(Intent(this, DiPlayActivity::class.java)
             .putExtra("page", page)
             .apply { if (offerTransport != null) putExtra(EXTRA_OFFER_TRANSPORT_SWITCH, offerTransport) }
+            .apply { if (choosePhone) putExtra(EXTRA_CHOOSE_PHONE, true) }
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
     }
 
@@ -4596,28 +4621,86 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun connectionUiText(chinese: String, english: String): String =
         if (resources.configuration.locale?.language == "zh") chinese else english
 
-    private fun showUsbWaitingPanel(panel: FrameLayout) {
-        if (panel.childCount > 0) return
-        val content = diPlayColumn()
-        content.addView(diPlayPageHeader(
-            connectionSelected = true,
-            settingsSelected = false,
-            onConnection = {},
-            onSettings = ::openSettingsMenu,
-            onCarHome = { startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)) },
-        ))
-        val connection = DiPlayConnectionView(this) { wireless ->
-            if (wireless) showDiPlayHome(offerTransport = true)
-        }.apply {
-            val inset = diPlayDp(if (diPlayLayoutWidth() >= 620) 28 else 12)
-            setPadding(inset, diPlayDp(18), inset, diPlayDp(22))
+    /**
+     * Primary single-home-window connecting view. Builds the SHARED [DiPlayConnectionView] once, then
+     * refreshes it from the live [currentConnectionStatus] on every call, so connecting / unlock wait /
+     * failure / retry all render the same home component (A layout: USB/Wi-Fi rail + status + actions),
+     * with no separate bespoke waiting page. The projection is revealed only by the readiness gate.
+     */
+    private fun showConnectingPanel(panel: FrameLayout) {
+        // Rebuild when first shown OR after a configuration change cleared the panel (removeAllViews),
+        // so a rotation / width change never leaves an empty visible home panel.
+        if (connectingView == null || panel.childCount == 0) {
+            connectingView = null
+            val content = diPlayColumn()
+            content.addView(diPlayPageHeader(
+                connectionSelected = true,
+                settingsSelected = false,
+                onConnection = {},
+                onSettings = ::openSettingsMenu,
+                onCarHome = { startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)) },
+            ))
+            val view = DiPlayConnectionView(this) { wireless ->
+                // Switching transport in the rail restarts via the real home flow with the new transport.
+                if (wireless != wirelessEnabled) showDiPlayHome(offerTransport = wireless)
+            }.apply {
+                val inset = diPlayDp(if (diPlayLayoutWidth() >= 620) 28 else 12)
+                setPadding(inset, diPlayDp(18), inset, diPlayDp(22))
+            }
+            connectingView = view
+            content.addView(ScrollView(this).apply {
+                isFillViewport = true
+                addView(view, FrameLayout.LayoutParams(-1, -2))
+            }, LinearLayout.LayoutParams(-1, 0, 1f))
+            panel.removeAllViews()
+            panel.addView(content, FrameLayout.LayoutParams(-1, -1))
         }
+        refreshConnectingView()
+    }
+
+    /** Maps the current CarPlayStatus to the shared DiPlayConnectionView model (status/title/guidance/
+     * tone/actions). Actions keep the connection in the home window: cancel (stop → home), retry,
+     * phone switch, settings, hotspot recovery and (diagnostics build) the advanced panel toggle. */
+    private fun refreshConnectingView() {
+        val view = connectingView ?: return
+        val status = currentConnectionStatus
+        val amber = Color.rgb(243, 206, 139)
+        val failed = status is CarPlayStatus.Failed
+        val waiting = status == CarPlayStatus.WaitingForIphone || status == CarPlayStatus.ControlEnded ||
+            status == CarPlayStatus.WaitingForPairedIphone
+        val tone = when {
+            failed -> Color.rgb(255, 192, 177)
+            waiting || retryingConnection -> amber
+            else -> DiPlayAccent
+        }
+        val statusText = status?.let { statusTitle(it) } ?: getString(R.string.diplay_opening_carplay)
+        val guidance = status?.let { guidanceFor(it) } ?: defaultConnectionGuidance()
         val actions = buildList {
-            add(DiPlayConnectionView.Action(R.string.diplay_cancel_wait, DiPlayButtonStyle.DISCONNECT) {
-                if (!CarPlayBackgroundSession.isStopping()) {
-                    CarPlayBackgroundSession.stop { showDiPlayHome() }
+            if (failed) {
+                add(DiPlayConnectionView.Action(R.string.diplay_retry_connection, DiPlayButtonStyle.PRIMARY) {
+                    retryingConnection = true
+                    if (controller == null) maybeStartCarPlay() else restartCarPlay("User requested connection retry")
+                })
+            }
+            if (failed) {
+                when (hotspotRecovery()) {
+                    HotspotRecovery.OPEN_SETTINGS -> add(DiPlayConnectionView.Action(
+                        R.string.open_car_hotspot_settings, DiPlayButtonStyle.PRIMARY,
+                    ) { showDiPlayHome("car-hotspot-settings") })
+                    HotspotRecovery.CONFIGURE -> add(DiPlayConnectionView.Action(
+                        R.string.open_car_hotspot_settings, DiPlayButtonStyle.PRIMARY,
+                    ) { showDiPlayHome("connection") })
+                    null -> Unit
                 }
+            }
+            add(DiPlayConnectionView.Action(R.string.diplay_cancel_wait, DiPlayButtonStyle.DISCONNECT) {
+                if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showDiPlayHome() }
             })
+            if (wirelessEnabled) {
+                // Open the real home phone picker (works even when transport is unchanged).
+                add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { showDiPlayHome(choosePhone = true) })
+            }
+            add(DiPlayConnectionView.Action(R.string.settings, click = ::openSettingsMenu))
             if (RuntimeDiagnostics.enabled()) {
                 add(DiPlayConnectionView.Action(R.string.diagnostics) {
                     showUsbWaitDetails = true
@@ -4625,19 +4708,14 @@ class CarPlayHostActivity : ComponentActivity() {
                 })
             }
         }
-        connection.show(
-            wireless = false,
-            status = getString(R.string.diplay_waiting_device),
-            title = getString(R.string.diplay_waiting_usb),
-            guidance = getString(R.string.diplay_usb_insert_hint),
-            tone = Color.rgb(243, 206, 139),
+        view.show(
+            wireless = wirelessEnabled,
+            status = statusText,
+            title = connectionTransportLabel(),
+            guidance = guidance,
+            tone = tone,
             actions = actions,
         )
-        content.addView(ScrollView(this).apply {
-            isFillViewport = true
-            addView(connection, FrameLayout.LayoutParams(-1, -2))
-        }, LinearLayout.LayoutParams(-1, 0, 1f))
-        panel.addView(content, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun updateDebugOverlays() {
@@ -4659,18 +4737,21 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         val mainVideoActive = SCREEN_TYPE_MAIN in activeScreenStreamTypes
         updateFpsOverlay()
-        val waitingForUsb = !wirelessEnabled && !mainVideoActive &&
-            currentConnectionStatus == CarPlayStatus.WaitingForIphone
-        if (!waitingForUsb) showUsbWaitDetails = false
-        val useWaitingPanel = waitingForUsb && !showUsbWaitDetails && lastFailureMessage == null &&
-            !shuttingDown.get()
+        // Single-home-window gate (ADR-0014): reveal the projection ONLY after the CURRENT main-screen
+        // session actually rendered a usable frame this epoch. Stream-active alone (set at stream setup,
+        // before any frame) and a stale cumulative count must NOT reveal; both layouts require MAIN.
+        // Sink owns the honest readiness: CURRENT main stream epoch has rendered a usable picture.
+        val videoActive = sink?.mainVideoReady() == true
+        // Primary connecting view = the SHARED DiPlayConnectionView, used for ALL pre-video states so
+        // connecting / unlock wait / failure / retry stay in one home component with no separate page.
+        // The rich bespoke connectionPanel is now only the opt-in advanced diagnostics view.
+        val useWaitingPanel = !videoActive && !showUsbWaitDetails && !shuttingDown.get()
         val logsWereVisible = statusScrollView?.visibility == View.VISIBLE
         val connectionWasVisible = connectionPanel?.visibility == View.VISIBLE || usbWaitingPanel?.visibility == View.VISIBLE
         usbWaitingPanel?.let { panel ->
             panel.visibility = if (useWaitingPanel) View.VISIBLE else View.GONE
-            if (useWaitingPanel) showUsbWaitingPanel(panel)
+            if (useWaitingPanel) showConnectingPanel(panel)
         }
-        val videoActive = if (wide) mainVideoActive else activeScreenStreamTypes.isNotEmpty()
         connectionPanel?.visibility = if (!useWaitingPanel && !videoActive) View.VISIBLE else View.GONE
         connectionLogPanel?.visibility = if (wide) View.VISIBLE else View.GONE
         connectionCompactReportButton?.visibility = if (wide) View.GONE else View.VISIBLE
@@ -5021,9 +5102,14 @@ internal object CarPlayBackgroundSession {
     private var stopAction: (((() -> Unit)) -> Unit)? = null
     private var stopping = false
     private var owner: Any? = null
+    private var sessionSerial = 0L
     @Synchronized fun isOwner(candidate: Any): Boolean = owner === candidate
     @Synchronized fun hasSession(): Boolean = stopAction != null || stopping
     @Synchronized fun isStopping(): Boolean = stopping
+
+    /** Monotonic identity of the CURRENT session (0 when none), so a deferred CarPlay entry armed for one
+     * session is invalidated when the session is replaced before the entry fires (single-home-window). */
+    @Synchronized fun sessionToken(): Long = if (hasSession()) sessionSerial else 0L
 
     data class Target(val wireless: Boolean, val phoneAddress: String?, val phoneName: String?)
     private var target: Target? = null
@@ -5066,6 +5152,11 @@ internal object CarPlayBackgroundSession {
     private var height = 0
     private var display: CarPlaySessionDisplay? = null
 
+    /** True iff the live session's sink reports the current main stream has rendered a usable frame.
+     * Lets the home window defer/decide CarPlay entry on the same honest readiness the host uses. */
+    @Synchronized
+    fun videoReady(): Boolean = sink?.mainVideoReady() == true
+
     @Synchronized
     fun snapshot(): Snapshot? {
         val currentController = controller ?: return null
@@ -5080,6 +5171,7 @@ internal object CarPlayBackgroundSession {
         owner: Any, display: CarPlaySessionDisplay, target: Target, stop: (() -> Unit) -> Unit) {
         this.stopAction = stop
         this.owner = owner
+        this.sessionSerial++
         this.controller = controller
         this.sink = sink
         this.width = width

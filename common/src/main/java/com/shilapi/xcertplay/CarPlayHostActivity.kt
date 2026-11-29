@@ -398,6 +398,9 @@ class CarPlayHostActivity : ComponentActivity() {
     private var vpnReady = false
     private var hotspotStatus = HotspotStatus(state = "off")
     private var menuOpen = false
+    // Persistent home (ADR-0015): true when the host is showing the idle home shell (launcher/boot entry
+    // with no connect request and no session) and must NOT auto-start a connection. "打开连接" clears it.
+    private var homeIdle = false
     private var currentConnectionStatus: CarPlayStatus? = null
     private var currentStageStartedAtMillis = 0L
     private var lastFailureMessage: String? = null
@@ -541,7 +544,16 @@ class CarPlayHostActivity : ComponentActivity() {
         microphoneAvailable =
             com.shilapi.xcertplay.compat.ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         microphonePermissionResolved = microphoneAvailable
+        // Persistent home (ADR-0015): a fresh launcher/boot entry with no USB attach, no explicit connect
+        // request and no reused session shows the IDLE home and waits for 打开连接 — it must NOT auto-start
+        // a connection (that was the version-38 early-fullscreen page jump). USB attach and an explicit
+        // connect intent (EXTRA_TRANSPORT_WIRELESS) still connect immediately.
+        val launchConnects = intent.action == "android.hardware.usb.action.USB_DEVICE_ATTACHED" ||
+            intent.hasExtra(EXTRA_TRANSPORT_WIRELESS)
         if (reusedBackgroundSession) {
+            updateDebugOverlays()
+        } else if (!launchConnects) {
+            homeIdle = true
             updateDebugOverlays()
         } else if (microphonePermissionResolved) {
             requestStartupPrerequisites()
@@ -714,6 +726,12 @@ class CarPlayHostActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        // A re-delivered connect request (USB attach or an explicit transport intent, e.g. after the
+        // phone picker) leaves the idle home and connects (ADR-0015).
+        if (intent.action == "android.hardware.usb.action.USB_DEVICE_ATTACHED" ||
+            intent.hasExtra(EXTRA_TRANSPORT_WIRELESS)) {
+            homeIdle = false
+        }
         if (intent.action == "android.hardware.usb.action.USB_DEVICE_ATTACHED" && wirelessEnabled) {
             switchingTransport = true
             intent.removeExtra(EXTRA_TRANSPORT_WIRELESS)
@@ -1252,7 +1270,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         connectionRetryButton = retry
         val stop = diPlayButton(getString(R.string.diplay_cancel_wait)) {
-            if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showDiPlayHome() }
+            if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showHostHome() }
         }
         connectionStopButton = stop
         val hotspot = diPlayButton(getString(R.string.open_car_hotspot_settings), DiPlayButtonStyle.PRIMARY) {
@@ -4042,6 +4060,9 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun maybeStartCarPlay() {
         if (shuttingDown.get()) return
+        // Persistent idle home (ADR-0015): never auto-start a connection while showing the idle home;
+        // the user starts it with 打开连接 (startConnection clears homeIdle first).
+        if (homeIdle && !CarPlayBackgroundSession.hasSession()) return
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) {
             if (!adoptBackgroundSession()) mainHandler.postDelayed({ maybeStartCarPlay() }, 500)
             return
@@ -4156,6 +4177,37 @@ class CarPlayHostActivity : ComponentActivity() {
             .apply { if (offerTransport != null) putExtra(EXTRA_OFFER_TRANSPORT_SWITCH, offerTransport) }
             .apply { if (choosePhone) putExtra(EXTRA_CHOOSE_PHONE, true) }
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+    }
+
+    /** "打开连接" from the idle home: start the connection IN-PLACE (no new Activity). The right card then
+     * runs the existing connect/unlock/failure/retry states and reveals full-screen only on a real MAIN
+     * frame (ADR-0015 / ADR-0014). For wireless without a selected phone, open the real picker first. */
+    private fun startConnection(wireless: Boolean) {
+        if (CarPlayBackgroundSession.isStopping()) return
+        AirPlayPersistence.saveWirelessEnabled(this, wireless)
+        wirelessEnabled = wireless
+        wirelessPermissionsReady = !wirelessEnabled || hasRequiredWirelessPermissions()
+        val useGeelyBt = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(this)
+        if (wireless && !DiPlayPreferences.phoneSelectedForTransport(this, useGeelyBt)) {
+            showDiPlayHome(choosePhone = true)
+            return
+        }
+        homeIdle = false
+        retryingConnection = false
+        updateDebugOverlays()
+        if (microphonePermissionResolved) requestStartupPrerequisites()
+        else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    /** Return to the persistent idle home IN-PLACE (no new Activity) after cancel/disconnect. The session
+     * is already stopped by the caller; reset the transient connecting state and re-render the home. */
+    private fun showHostHome() {
+        homeIdle = true
+        retryingConnection = false
+        currentConnectionStatus = null
+        showUsbWaitDetails = false
+        controller?.sendTouch(emptyList())
+        updateDebugOverlays()
     }
 
     private fun openSettingsMenu() = showDiPlayHome("settings")
@@ -4668,6 +4720,26 @@ class CarPlayHostActivity : ComponentActivity() {
         val failed = status is CarPlayStatus.Failed
         val waiting = status == CarPlayStatus.WaitingForIphone || status == CarPlayStatus.ControlEnded ||
             status == CarPlayStatus.WaitingForPairedIphone
+        // Persistent idle home (ADR-0015): no session and not mid-connect => show the READY home (打开连接 /
+        // choose iPhone), NOT the connecting/cancel card. Connecting starts in-place via startConnection().
+        val idleHome = homeIdle && !CarPlayBackgroundSession.hasSession() && status == null
+        if (idleHome) {
+            view.show(
+                wireless = wirelessEnabled,
+                status = getString(R.string.diplay_disconnected),
+                title = connectionTransportLabel(),
+                guidance = defaultConnectionGuidance(),
+                tone = DiPlayAccent,
+                actions = buildList {
+                    add(DiPlayConnectionView.Action(R.string.diplay_connect_action, DiPlayButtonStyle.PRIMARY) {
+                        startConnection(wirelessEnabled)
+                    })
+                    add(DiPlayConnectionView.Action(R.string.choose_iphone) { showDiPlayHome(choosePhone = true) })
+                    add(DiPlayConnectionView.Action(R.string.settings, click = ::openSettingsMenu))
+                },
+            )
+            return
+        }
         val tone = when {
             failed -> Color.rgb(255, 192, 177)
             waiting || retryingConnection -> amber
@@ -4694,7 +4766,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 }
             }
             add(DiPlayConnectionView.Action(R.string.diplay_cancel_wait, DiPlayButtonStyle.DISCONNECT) {
-                if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showDiPlayHome() }
+                if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showHostHome() }
             })
             if (wirelessEnabled) {
                 // Open the real home phone picker (works even when transport is unchanged).

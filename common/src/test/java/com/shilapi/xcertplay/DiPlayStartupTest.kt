@@ -350,6 +350,21 @@ class DiPlayStartupTest {
         assertNull("a later resume must not launch projection", shadowOf(activity).nextStartedActivity)
     }
 
+    @Test fun connectRouteCurrentlyStartsASeparateHostActivity_inPlaceGap() {
+        // ROOT-CAUSE / REGRESSION ANCHOR for the right-card in-place work: today openProjection() (the
+        // tail of the connect/selectTransport/reentry path) unconditionally starts the SEPARATE
+        // CarPlayHostActivity. On SDK18 that host hides the OEM bars at onCreate => the red-marked early
+        // fullscreen page jump BEFORE any usable video. The in-place fix must drive preparation without a
+        // new visible Activity until a real MAIN frame; when that lands this assertion flips to "no
+        // projection Activity before readiness" and this test should be updated accordingly.
+        val activity = createActivity().get()
+        DiPlayActivity::class.java.getDeclaredMethod("openProjection", Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(activity, false)
+        val started = shadowOf(activity).nextStartedActivity
+        assertNotNull("documented early route starts a projection Activity", started)
+        assertEquals(CarPlayHostActivity::class.java.name, started!!.component?.className)
+    }
+
     private fun createActivity(state: Bundle? = null, intent: Intent? = null): ActivityController<DiPlayActivity> {
         val controller = if (intent != null) Robolectric.buildActivity(DiPlayActivity::class.java, intent)
             else Robolectric.buildActivity(DiPlayActivity::class.java)

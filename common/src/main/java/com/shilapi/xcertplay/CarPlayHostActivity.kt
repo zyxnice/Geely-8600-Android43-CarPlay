@@ -4742,6 +4742,9 @@ class CarPlayHostActivity : ComponentActivity() {
         // before any frame) and a stale cumulative count must NOT reveal; both layouts require MAIN.
         // Sink owns the honest readiness: CURRENT main stream epoch has rendered a usable picture.
         val videoActive = sink?.mainVideoReady() == true
+        // Follow honest readiness with the window chrome: reveal the projection fullscreen (hide OEM bars)
+        // only now that a real MAIN frame exists; a disconnect/not-ready state restores the OEM bars.
+        applyFullscreenMode()
         // Primary connecting view = the SHARED DiPlayConnectionView, used for ALL pre-video states so
         // connecting / unlock wait / failure / retry stay in one home component with no separate page.
         // The rich bespoke connectionPanel is now only the opt-in advanced diagnostics view.
@@ -4948,13 +4951,23 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun applyFullscreenMode() {
+        // Only claim the whole screen (hide the OEM status / climate bars) once the CURRENT session has a
+        // usable MAIN picture. Pre-ready (connecting/unlock/failure/retry) the host keeps the OEM bars so
+        // it does not read as an early fullscreen takeover. Honest readiness = sink current-epoch MAIN
+        // rendered frame (not stream-active/timer/cumulative count). See CarPlayWindowChrome / ADR-0014.
+        val videoReady = sink?.mainVideoReady() == true
         if (Build.VERSION.SDK_INT < 20) {
-            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
-            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            if (CarPlayWindowChrome.legacyFullscreen(videoReady)) {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            } else {
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            }
             return
         }
-        val hideTop = hideTopBar
-        val hideBottom = hideBottomBar
+        val hideTop = CarPlayWindowChrome.hideStatusBar(videoReady, hideTopBar)
+        val hideBottom = CarPlayWindowChrome.hideNavigationBar(videoReady, hideBottomBar)
         WindowCompat.setDecorFitsSystemWindows(window, !(hideTop && hideBottom))
         val controller = WindowInsetsControllerCompat(window, window.decorView)
         if (hideTop) {

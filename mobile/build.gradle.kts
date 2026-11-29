@@ -76,7 +76,10 @@ android {
             if (geelyWifiQuiet) proguardFiles("wifi-quiet.pro")
             manifestPlaceholders["geelyTestLabel"] = when {
                 geelyWifiQuiet -> "DiPlay 1.2 USB修复测试"
-                geelyWifiTrial -> "DiPlay 8600 1.1"
+                // Keep the launcher/display label in step with the shipped version identity. The prior
+                // "DiPlay 8600 1.1" was stale (the 38 LOG build still showed 1.1 on the car). The current
+                // in-place candidate is versionName 1.2.7-INPLACE (task-local init versionCode 39).
+                geelyWifiTrial -> "DiPlay 8600 1.2.7"
                 else -> "@string/geely_usb_app_name"
             }
             matchingFallbacks += listOf("debug")

@@ -1,5 +1,7 @@
 # 吉利星越 2019 款 8600 开发与构建
 
+2026-11-29 原位首页测试候选39使用 LOG、stage B及独立版本init；复现命令和实车待验边界见 [1.2.7-INPLACE](INPLACE-HOME-20261129.md)。下方35/36构建身份为历史记录，不用于生成39候选。
+
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。`mobile` 中的 `geelyUsb` 为车测变体，包名 `com.shihab.diplay.repair1.geely8600`；保留的 automotive、samples 及其他车型实现不构成本项目支持承诺。以下构建成功均不等同于实车验收。
 
 ## 8600 车测变体

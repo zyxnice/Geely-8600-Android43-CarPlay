@@ -183,6 +183,7 @@ internal class DiPlayConnectionView(
         actions: List<Action>,
         transportEnabled: Boolean = true,
     ) {
+        phonePickerVisible = false
         rail.show(wireless, transportEnabled)
         statusSection.removeAllViews()
         val pad = context.diPlayDp(if (wide) 32 else 14)

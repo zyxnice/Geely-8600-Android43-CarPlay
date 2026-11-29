@@ -48,6 +48,7 @@ class SingleWindowConnectingTest {
     }
 
     @After fun tearDown() {
+        (field("homePhonePicker") as DiPlayHomePhonePicker).dispose()
         CarPlayBackgroundSession.clear()
     }
 
@@ -85,10 +86,8 @@ class SingleWindowConnectingTest {
         assertTrue("cancel still present", titles.contains(activity.getString(R.string.diplay_cancel_wait)))
     }
 
-    @Test fun switchPhoneActionLaunchesHomeWithChoosePhoneExtra() {
-        // Wireless: the connecting view offers "switch phone"; clicking it must route back to the home
-        // window carrying EXTRA_CHOOSE_PHONE so DiPlayActivity opens the picker even on the same transport
-        // (consumed end-to-end in DiPlayStartupTest.switchPhoneExtraOpensTheHomePhonePickerAndIsConsumedOnce).
+    @Test fun switchPhoneActionKeepsThePickerInsideTheCurrentHome() {
+        // The persistent host now owns selection: a switch must update its right card without a new Activity.
         setField("wirelessEnabled", true)
         setField("currentConnectionStatus", CarPlayStatus.WaitingForIphone)
         val view = connectingView()
@@ -97,9 +96,8 @@ class SingleWindowConnectingTest {
         assertTrue("switch-phone must be clickable", switchPhone.performClick())
 
         val started = org.robolectric.Shadows.shadowOf(activity).nextStartedActivity
-        assertTrue("switch-phone must launch the home window",
-            started != null && started.component?.className == DiPlayActivity::class.java.name)
-        assertTrue("home launch must carry the choose-phone extra", started!!.hasExtra(EXTRA_CHOOSE_PHONE))
+        assertTrue("switch-phone must keep the current home", started == null)
+        assertTrue("phone choices remain in the existing connection card", view.phonePickerVisible)
     }
 
     @Test fun wiredConnectingViewOmitsSwitchPhone() {

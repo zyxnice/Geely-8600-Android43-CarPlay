@@ -331,11 +331,19 @@ class DiPlayActivity : ComponentActivity() {
     }
 
     private fun navigateWhenBack() {
+        if (page == "settings" && intent.getBooleanExtra(EXTRA_RETURN_TO_HOST, false)) {
+            finish()
+            return
+        }
         page = if (page == "connection" || page == "about") "settings" else "home"
         render()
     }
 
     private fun openPage(target: String) {
+        if (target == "home" && intent.getBooleanExtra(EXTRA_RETURN_TO_HOST, false)) {
+            finish()
+            return
+        }
         if (page == target) return
         pendingAutoConnect = false
         page = target

@@ -100,6 +100,7 @@ internal const val EXTRA_OFFER_TRANSPORT_SWITCH = "com.shilapi.xcertplay.OFFER_T
  * even when the transport is unchanged — unlike OFFER_TRANSPORT_SWITCH which no-ops on the same transport. */
 internal const val EXTRA_CHOOSE_PHONE = "com.shilapi.xcertplay.CHOOSE_PHONE"
 internal const val EXTRA_TRANSPORT_WIRELESS = "com.shilapi.xcertplay.TRANSPORT_WIRELESS"
+internal const val EXTRA_RETURN_TO_HOST = "com.shilapi.xcertplay.RETURN_TO_HOST"
 
 /**
  * Full-screen CarPlay host. It renders decoded video through a [TextureView], forwards touch to
@@ -135,6 +136,9 @@ class CarPlayHostActivity : ComponentActivity() {
      * driven by the live CarPlayStatus, used for ALL pre-video connection states (ADR-0014). The rich
      * [connectionPanel] remains only as the opt-in advanced diagnostics view (showUsbWaitDetails). */
     private var connectingView: DiPlayConnectionView? = null
+    private val homePhonePicker = DiPlayHomePhonePicker(
+        this, { connectingView }, ::updateDebugOverlays, ::onHomePhoneSelected,
+    )
     private val keyDiagnostics = ConnectionKeyDiagnostics()
     private var keyDiagnosticsView: TextView? = null
     private var connectionReportSaving = false
@@ -406,6 +410,8 @@ class CarPlayHostActivity : ComponentActivity() {
     // continues (ADR-0015 R2). Cleared by continue/new-connect/disconnect.
     private var userHoldingHome = false
     private var activityResumed = false
+    // A deliberate settings sub-page may resume only the session for which it was opened.
+    private var settingsPageSession: Long? = null
     private var currentConnectionStatus: CarPlayStatus? = null
     private var currentStageStartedAtMillis = 0L
     private var lastFailureMessage: String? = null
@@ -532,7 +538,9 @@ class CarPlayHostActivity : ComponentActivity() {
             this,
             object : OnBackPressedCallback(true) {
                 override fun handleOnBackPressed() {
-                    if (menuOpen) {
+                    if (homePhonePicker.visible) {
+                        homePhonePicker.cancel()
+                    } else if (menuOpen) {
                         if (safeAreaEditorActive) closeSafeAreaEditor() else cancelSettingsEdits()
                     } else if (shouldRevealProjection()) {
                         // Projecting: Back returns to the persistent home IN-PLACE and KEEPS the session
@@ -744,6 +752,7 @@ class CarPlayHostActivity : ComponentActivity() {
         if (intent.action == "android.hardware.usb.action.USB_DEVICE_ATTACHED" ||
             intent.hasExtra(EXTRA_TRANSPORT_WIRELESS)) {
             homeIdle = false
+            userHoldingHome = false
         }
         if (intent.action == "android.hardware.usb.action.USB_DEVICE_ATTACHED" && wirelessEnabled) {
             switchingTransport = true
@@ -773,6 +782,16 @@ class CarPlayHostActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        settingsPageSession?.let { originalSession ->
+            if (originalSession != CarPlayBackgroundSession.sessionToken()) {
+                userHoldingHome = true
+                if (!CarPlayBackgroundSession.hasSession()) {
+                    homeIdle = true
+                    currentConnectionStatus = null
+                }
+            }
+            settingsPageSession = null
+        }
         if (syncTransport()) return
         val languagePreference = AppLocale.preference(this)
         if (Build.VERSION.SDK_INT < 33 && languagePreference != languagePreferenceAtCreate) {
@@ -798,7 +817,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         ensureClusterPresentation()
         maybeStartCarPlay()
-        applyFullscreenMode()
+        updateDebugOverlays()
     }
 
     /** Adopt settings changed by the home screen before this reused host can start another session. */
@@ -1041,6 +1060,7 @@ class CarPlayHostActivity : ComponentActivity() {
     override fun onStop() {
         // The controller, USB/iAP2 link, and VPN attachment intentionally outlive the UI.
         mainHandler.removeCallbacks(pollConfiguration)
+        if (!isChangingConfigurations && homePhonePicker.visible) homePhonePicker.cancel()
         super.onStop()
         if (!isFinishing && !isChangingConfigurations) CenterMapOverlay.scheduleShow()
     }
@@ -1114,6 +1134,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        homePhonePicker.dispose()
         vpnConsentRecovery?.stop()
         clusterMonitor?.stop()
         mainHandler.removeCallbacks(hideIdleCenterMap)
@@ -3781,8 +3802,7 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayBackgroundSession.store(snapshot.controller, snapshot.sink, snapshot.width, snapshot.height,
             this, snapshot.display, snapshot.target) { completion ->
             runOnUiThread {
-                shutdown(false, "DiPlay disconnect", completion)
-                finish()
+                stopSessionInPlace(completion)
             }
         }
         if (snapshot.width > 0 && snapshot.height > 0) {
@@ -3921,8 +3941,7 @@ class CarPlayHostActivity : ComponentActivity() {
         )
         CarPlayBackgroundSession.store(next, renderer, size.width, size.height, this, display, target) { completion ->
             runOnUiThread {
-                shutdown(terminateProcess = false, reason = "DiPlay disconnect", completion = completion)
-                finish()
+                stopSessionInPlace(completion)
             }
         }
         try {
@@ -4186,9 +4205,18 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun showDiPlayHome(page: String = "home", offerTransport: Boolean? = null, choosePhone: Boolean = false) {
+        if (page == "home" && offerTransport == null && !choosePhone) {
+            if (CarPlayBackgroundSession.hasSession()) {
+                userHoldingHome = true
+                updateDebugOverlays()
+            } else showHostHome()
+            return
+        }
+        settingsPageSession = CarPlayBackgroundSession.sessionToken()
         controller?.sendTouch(emptyList())
         startActivity(Intent(this, DiPlayActivity::class.java)
             .putExtra("page", page)
+            .putExtra(EXTRA_RETURN_TO_HOST, true)
             .apply { if (offerTransport != null) putExtra(EXTRA_OFFER_TRANSPORT_SWITCH, offerTransport) }
             .apply { if (choosePhone) putExtra(EXTRA_CHOOSE_PHONE, true) }
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
@@ -4204,7 +4232,7 @@ class CarPlayHostActivity : ComponentActivity() {
         wirelessPermissionsReady = !wirelessEnabled || hasRequiredWirelessPermissions()
         val useGeelyBt = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(this)
         if (wireless && !DiPlayPreferences.phoneSelectedForTransport(this, useGeelyBt)) {
-            showDiPlayHome(choosePhone = true)
+            homePhonePicker.open(connectAfterSelection = true)
             return
         }
         homeIdle = false
@@ -4218,9 +4246,11 @@ class CarPlayHostActivity : ComponentActivity() {
     /** In-host transport (USB/Wi-Fi) switch from the home rail (ADR-0015 R3), no DiPlayActivity hop. While
      * idle it just re-renders the home with the chosen transport; with a live session it tears the session
      * down and recreates on the new transport (same single-owner path the EXTRA_TRANSPORT_WIRELESS intent
-     * used). Phone selection / full settings still route to DiPlayActivity (documented remainder). */
+     * used). Phone selection remains in the right card; explicit settings return to this same host. */
     private fun switchHostTransport(target: Boolean) {
+        if (CarPlayBackgroundSession.isStopping() || handshakeResetInProgress || shuttingDown.get()) return
         if (target == wirelessEnabled) return
+        if (homePhonePicker.visible) homePhonePicker.cancel()
         AirPlayPersistence.saveWirelessEnabled(this, target)
         wirelessEnabled = target
         wirelessPermissionsReady = !wirelessEnabled || hasRequiredWirelessPermissions()
@@ -4252,11 +4282,27 @@ class CarPlayHostActivity : ComponentActivity() {
      *  - AND the settings menu is not open (editing settings must not hide/reveal the home or flip bars),
      *  - AND the user is not holding the home (manual return-home keeps the home even while ready),
      *  - AND this is not the idle home.
+     *  - AND this Activity is resumed, with neither an inline phone picker nor its settings sub-page open.
      * A first MAIN frame is NECESSARY but not SUFFICIENT: it never overrides settings/manual-home. Closing
      * settings (menuOpen -> false) re-evaluates and reveals exactly once if the same session is still ready.
      */
     private fun shouldRevealProjection(): Boolean =
-        !homeIdle && !menuOpen && !userHoldingHome && sink?.mainVideoReady() == true
+        activityResumed && !homeIdle && !menuOpen && settingsPageSession == null &&
+            !homePhonePicker.visible && !userHoldingHome && sink?.mainVideoReady() == true
+
+    /** Selection changes reconnect only after the user requested a connection/switch, never on browsing. */
+    private fun onHomePhoneSelected(connectAfterSelection: Boolean) {
+        if (!connectAfterSelection) return
+        val target = CarPlayBackgroundSession.connectionTarget()
+        if (target?.wireless == true && target.phoneAddress.equals(DiPlayPreferences.phoneAddress(this), true)) {
+            userHoldingHome = false
+            updateDebugOverlays()
+        } else if (CarPlayBackgroundSession.hasSession() || controller != null) {
+            intent.putExtra(EXTRA_TRANSPORT_WIRELESS, true)
+            switchingTransport = true
+            shutdown(terminateProcess = false, reason = "Switching iPhone") { recreate() }
+        } else startConnection(true)
+    }
 
     private fun openSettingsMenu() = showDiPlayHome("settings")
 
@@ -4311,6 +4357,49 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private val shutdownWaiters = mutableListOf<() -> Unit>()
     private var shutdownClean = false
+
+    /** A normal disconnect drains the old USB owner without destroying the persistent home or its workers. */
+    private fun stopSessionInPlace(completion: () -> Unit) {
+        val generation = ++restartGeneration
+        homeIdle = true
+        handshakeResetInProgress = true
+        reconnectScheduled = false
+        mainHandler.removeCallbacks(applyDisplaySize)
+        val oldController = controller
+        val oldSink = sink
+        CarPlayMediaKeys.detach(oldController)
+        CarPlayBackgroundSession.clear(oldController, keepOwner = true)
+        controller = null
+        sink = null
+        sessionDisplay = null
+        activeScreenStreamTypes.clear()
+        activeAirPlaySession = null
+        updateDebugOverlays()
+        teardownExecutor.execute {
+            oldController?.close()
+            val clean = oldController?.awaitClosed(CONTROLLER_CLOSE_TIMEOUT_MILLIS) ?: true
+            oldSink?.close()
+            Log.i(TAG, "session disconnect complete clean=$clean generation=$generation")
+            if (!clean) {
+                // Preserve the process-wide stop gate: opening a new USB owner here would race the old one.
+                mainHandler.post {
+                    if (!hostUiDestroyed && generation == restartGeneration) {
+                        setConnectionStage("旧连接尚未释放，重连已暂停")
+                    }
+                }
+                return@execute
+            }
+            CarPlayBackgroundSession.releaseOwnerAfterClose(this)
+            applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java))
+            mainHandler.post {
+                completion()
+                if (!hostUiDestroyed && generation == restartGeneration && !shuttingDown.get()) {
+                    handshakeResetInProgress = false
+                    showHostHome()
+                }
+            }
+        }
+    }
 
     private fun shutdown(terminateProcess: Boolean, reason: String, completion: () -> Unit = {}) {
         synchronized(shutdownWaiters) {
@@ -4754,6 +4843,7 @@ class CarPlayHostActivity : ComponentActivity() {
             }, LinearLayout.LayoutParams(-1, 0, 1f))
             panel.removeAllViews()
             panel.addView(content, FrameLayout.LayoutParams(-1, -1))
+            homePhonePicker.rebind()
         }
         refreshConnectingView()
     }
@@ -4763,6 +4853,7 @@ class CarPlayHostActivity : ComponentActivity() {
      * phone switch, settings, hotspot recovery and (diagnostics build) the advanced panel toggle. */
     private fun refreshConnectingView() {
         val view = connectingView ?: return
+        if (homePhonePicker.visible) return
         val status = currentConnectionStatus
         val amber = Color.rgb(243, 206, 139)
         val failed = status is CarPlayStatus.Failed
@@ -4782,7 +4873,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     add(DiPlayConnectionView.Action(R.string.diplay_connect_action, DiPlayButtonStyle.PRIMARY) {
                         startConnection(wirelessEnabled)
                     })
-                    add(DiPlayConnectionView.Action(R.string.choose_iphone) { showDiPlayHome(choosePhone = true) })
+                    add(DiPlayConnectionView.Action(R.string.choose_iphone) { homePhonePicker.open(false) })
                     add(DiPlayConnectionView.Action(R.string.settings, click = ::openSettingsMenu))
                 },
             )
@@ -4804,7 +4895,7 @@ class CarPlayHostActivity : ComponentActivity() {
                         if (ready) R.string.diplay_continue_carplay else R.string.diplay_continue_connection,
                         DiPlayButtonStyle.PRIMARY,
                     ) { userHoldingHome = false; updateDebugOverlays() })
-                    if (wirelessEnabled) add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { showDiPlayHome(choosePhone = true) })
+                    if (wirelessEnabled) add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { homePhonePicker.open(true) })
                     add(DiPlayConnectionView.Action(R.string.disconnect, DiPlayButtonStyle.DISCONNECT) {
                         if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showHostHome() }
                     })
@@ -4843,7 +4934,7 @@ class CarPlayHostActivity : ComponentActivity() {
             })
             if (wirelessEnabled) {
                 // Open the real home phone picker (works even when transport is unchanged).
-                add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { showDiPlayHome(choosePhone = true) })
+                add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { homePhonePicker.open(true) })
             }
             add(DiPlayConnectionView.Action(R.string.settings, click = ::openSettingsMenu))
             if (RuntimeDiagnostics.enabled()) {

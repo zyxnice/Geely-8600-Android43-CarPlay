@@ -1,8 +1,9 @@
 # ADR-0015：投屏主机即持久 home 外壳（右卡就地连接）
 
-- 状态：Accepted（实现进行中；真机验收待定）
+- 状态：Accepted（设计已落地，实车验收待定）
 - 日期：2026-11-29
-- 作者：Claude（zyx Mac，离线）
+- 作者：Claude（zyx Mac）、Codex（Windows 独立复核）
+- 最后修改：2026-11-29
 - 关联：取代/细化 ADR-0014 的揭示闸门在单 Activity 下的落地；[[ADR-0014-single-window-video-reveal-gate]]
 
 ## 上下文
@@ -25,9 +26,20 @@
 - 之后：`CarPlayHostActivity`=持久 home 外壳 + 投屏（单一会话所有者不变，`CarPlayBackgroundSession`/`restartGeneration`）。
 - 保留 ADR-0014 sink per-epoch 就绪与会话级 `DeferredReentry` 语义（设置打开延迟进入、后台不抢前台、手动 home 留 home、替换会话/旧解码器迟到就绪忽略）。
 
-## 分阶段（诚实）
-1. 本轮：主机 idle home + 就地“打开连接” + home 内返回 + launcher/boot 切换 + 就绪揭示（已有 chrome 闸门）+ 离线主机边界测试。
-2. 后续：主机内设置/选机/热点设置/关于 的就地化（主机 `buildSettingsMenu` 目前休眠、`settingsMenu` 未装配；设置现仍路由 `DiPlayActivity`，作为设置子页，已记为分阶段）；back-while-connected 的会话保留与就绪延迟在主机内的完整落地。
+## 主流程与次页边界
+- 连接准备、解锁等待、失败、重试、取消、已配对手机选择均更新持久首页的右卡。选机沿用 OEM/Android 已配对列表与原有持久化、权限和配对入口，不重新创建首页。
+- 用户主动打开的设置保留成熟 `DiPlayActivity` 次页，返回键或连接标签直接结束次页、恢复原 Host；不为了连接原位更新复活休眠的旧设置菜单。进入设置即暂停投屏揭示，并绑定当前会话标识；设置中更换会话后不自动进入另一个会话。
+- 揭示由当前 MAIN 真帧、前台 resumed、非手动留首页、非 idle、无选机/设置遮挡共同决定；面板与原车栏使用同一政策。
+- 普通取消/断开仅关闭会话，等待旧控制器确认排空后释放 owner，保留首页、Surface 容器和工作线程；排空失败继续阻止新 USB owner。退出应用与切换需重建的传输仍使用终态 shutdown。
+
+## 后果与替代方案
+- 正面：准备阶段不再切换 Activity，也不在首帧揭示时更换解码 Surface；主连接操作保持同一首页。
+- 负面：Host 同时负责首页与投屏，必须回归 idle、手动首页、普通断开复用与终态退出的区别。
+- 不选方案：把控制器迁入旧首页再交接 Surface，需要迁移 USB/VPN/音频/HUD 归属，并在 API18 重建解码器；仅让两个 Activity 使用相似组件无法满足原位更新。
+- 撤销条件：若实车证明持久 Host 无法保持原车窗口或单一会话所有权，停止该候选交付并恢复已归档基线；不放宽 native/签名/API18 门禁。
+
+## 变更历史
+- 2026-11-29：Claude 实现持久 Host 入口与初始揭示政策；Codex 独立复现后补齐前后台政策、右卡内选机、设置返回和普通会话关闭复用。物理验证仍单列待办。
 
 ## 边界与限制
 - `render=true`=提交至表面，非 SurfaceFlinger `actualPresentTime`（API18 无）。

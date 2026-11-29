@@ -59,11 +59,23 @@ final class GeelyUsbOemBridge {
         String result = execute(buildHelperCommand(helperDex, runtimeDirectory,
                 GeelyUsbRuntimeHelper.ENTRY_POINT, new String[] {Long.toString(deadline), lease.getCanonicalPath(), nonce,
                         operation}));
+        return parseRuntimeResult(result);
+    }
+
+    /** Parses the runtime helper's captured stdout. Separated so the symptom seen on the car
+     * (runtime_no_verified_response) is unit-reproducible. The helper always self-normalises its failure
+     * reason to [a-z_], so this generic outcome means NO recognised GEELY_RUNTIME line was captured at all
+     * (empty or garbled) — i.e. the helper never printed a token (e.g. an Error escaped its catch, or the
+     * deadline watchdog halted it). The message now carries a bounded, secret-free discriminator so the
+     * next parked-car run distinguishes "empty output" from "non-empty but unparsed". */
+    static String parseRuntimeResult(String result) throws IOException {
+        String captured = result == null ? "" : result;
         java.util.regex.Matcher ok = java.util.regex.Pattern.compile(
-                "GEELY_RUNTIME_OK:(ready|prepared|active-preserved|boot-role-recovered|device-preserved|enumeration-reset)").matcher(result);
+                "GEELY_RUNTIME_OK:(ready|prepared|active-preserved|boot-role-recovered|device-preserved|enumeration-reset)").matcher(captured);
         if (ok.find()) return ok.group(1);
-        java.util.regex.Matcher failure = java.util.regex.Pattern.compile("GEELY_RUNTIME_FAILED:([a-z_]{1,64})").matcher(result);
-        throw new IOException(failure.find() ? failure.group(1) : "runtime_no_verified_response");
+        java.util.regex.Matcher failure = java.util.regex.Pattern.compile("GEELY_RUNTIME_FAILED:([a-z_]{1,64})").matcher(captured);
+        if (failure.find()) throw new IOException(failure.group(1));
+        throw new IOException("runtime_no_verified_response:" + (captured.isEmpty() ? "empty" : "unparsed_" + captured.length()));
     }
 
     /** Fixed VPN protocol: no caller-selected package, UID, shell command, or service name. */

@@ -25,7 +25,12 @@ public final class GeelyUsbRuntimeHelper implements GeelyUsbRuntimePolicy.Port {
     public static void main(String[] arguments) {
         Thread watchdog = new Thread(new Runnable() {
             @Override public void run() {
-                try { Thread.sleep(8000); } catch (InterruptedException ignored) { }
+                try { Thread.sleep(8000); } catch (InterruptedException ignored) { return; }
+                // Surface the hard-deadline kill as a real reason before halting, so a blocking (non-
+                // interruptible) operation reports runtime_deadline_halt instead of a silent no-token
+                // response (which the OEM bridge could only report as the generic runtime_no_verified...).
+                System.out.println("GEELY_RUNTIME_FAILED:runtime_deadline_halt");
+                System.out.flush();
                 Runtime.getRuntime().halt(2);
             }
         }, "geely-runtime-deadline");
@@ -67,9 +72,12 @@ public final class GeelyUsbRuntimeHelper implements GeelyUsbRuntimePolicy.Port {
             else result = GeelyUsbRuntimePolicy.prepare(port);
             System.out.println("GEELY_RUNTIME_OK:" + result);
             android.util.Log.i("GeelyUsbRuntime", "Runtime operation=" + arguments[3] + " result=" + result);
-        } catch (Exception failure) {
+        } catch (Throwable failure) {
+            // Catch Throwable (not just Exception): an Error (NoClassDefFound/Verify/UnsatisfiedLink/...)
+            // on this API18/Dalvik/DEX035 path would otherwise escape without printing a token, leaving the
+            // bridge with no verified response and the true cause invisible. Report it as a distinct reason.
             android.util.Log.w("GeelyUsbRuntime", "Runtime operation failed", failure);
-            String reason = failure.getMessage();
+            String reason = failure instanceof Exception ? failure.getMessage() : "runtime_error";
             System.out.println("GEELY_RUNTIME_FAILED:" + (reason != null && reason.matches("[a-z_]{1,64}") ? reason : "runtime_failure"));
         }
         System.exit(0);

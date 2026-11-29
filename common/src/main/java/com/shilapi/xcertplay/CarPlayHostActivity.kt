@@ -401,6 +401,11 @@ class CarPlayHostActivity : ComponentActivity() {
     // Persistent home (ADR-0015): true when the host is showing the idle home shell (launcher/boot entry
     // with no connect request and no session) and must NOT auto-start a connection. "打开连接" clears it.
     private var homeIdle = false
+    // The user manually returned to the home while a session is alive/ready (Back / return-home). A real
+    // MAIN frame is then necessary but NOT sufficient to reveal: the home stays until the user explicitly
+    // continues (ADR-0015 R2). Cleared by continue/new-connect/disconnect.
+    private var userHoldingHome = false
+    private var activityResumed = false
     private var currentConnectionStatus: CarPlayStatus? = null
     private var currentStageStartedAtMillis = 0L
     private var lastFailureMessage: String? = null
@@ -529,8 +534,16 @@ class CarPlayHostActivity : ComponentActivity() {
                 override fun handleOnBackPressed() {
                     if (menuOpen) {
                         if (safeAreaEditorActive) closeSafeAreaEditor() else cancelSettingsEdits()
+                    } else if (shouldRevealProjection()) {
+                        // Projecting: Back returns to the persistent home IN-PLACE and KEEPS the session
+                        // (manual home stays home; it will not auto-reveal until the user continues).
+                        userHoldingHome = true
+                        controller?.sendTouch(emptyList())
+                        updateDebugOverlays()
                     } else {
-                        showDiPlayHome()
+                        // Already at the home (idle or held): leave to the car launcher without tearing the
+                        // session down. The persistent home is reached again from the launcher/USB attach.
+                        moveTaskToBack(true)
                     }
                 }
             },
@@ -759,6 +772,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         if (syncTransport()) return
         val languagePreference = AppLocale.preference(this)
         if (Build.VERSION.SDK_INT < 33 && languagePreference != languagePreferenceAtCreate) {
@@ -1032,6 +1046,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        activityResumed = false
         showLiveFps = false
         updateFpsOverlay()
         super.onPause()
@@ -1187,7 +1202,7 @@ class CarPlayHostActivity : ComponentActivity() {
             setPadding(inset, dp(22), inset, dp(28))
         }
         val rail = DiPlayTransportRail(this, true) { target ->
-            if (target != wirelessEnabled) showDiPlayHome(offerTransport = target)
+            switchHostTransport(target)   // in-host transport switch (ADR-0015 R3), no DiPlayActivity hop
         }.also { connectionRail = it }
         body.addView(rail, LinearLayout.LayoutParams(0, -1, .25f).apply { marginEnd = dp(24) })
         val card = diPlayColumn().apply {
@@ -4193,22 +4208,55 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         homeIdle = false
+        userHoldingHome = false
         retryingConnection = false
         updateDebugOverlays()
         if (microphonePermissionResolved) requestStartupPrerequisites()
         else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
     }
 
+    /** In-host transport (USB/Wi-Fi) switch from the home rail (ADR-0015 R3), no DiPlayActivity hop. While
+     * idle it just re-renders the home with the chosen transport; with a live session it tears the session
+     * down and recreates on the new transport (same single-owner path the EXTRA_TRANSPORT_WIRELESS intent
+     * used). Phone selection / full settings still route to DiPlayActivity (documented remainder). */
+    private fun switchHostTransport(target: Boolean) {
+        if (target == wirelessEnabled) return
+        AirPlayPersistence.saveWirelessEnabled(this, target)
+        wirelessEnabled = target
+        wirelessPermissionsReady = !wirelessEnabled || hasRequiredWirelessPermissions()
+        if (CarPlayBackgroundSession.hasSession() || controller != null) {
+            switchingTransport = true
+            shutdown(terminateProcess = false, reason = "Switching transport") { recreate() }
+        } else {
+            updateDebugOverlays()
+        }
+    }
+
     /** Return to the persistent idle home IN-PLACE (no new Activity) after cancel/disconnect. The session
      * is already stopped by the caller; reset the transient connecting state and re-render the home. */
     private fun showHostHome() {
         homeIdle = true
+        userHoldingHome = false
         retryingConnection = false
         currentConnectionStatus = null
         showUsbWaitDetails = false
         controller?.sendTouch(emptyList())
         updateDebugOverlays()
     }
+
+    /**
+     * Single coherent reveal policy (ADR-0015 R2), shared by BOTH the window chrome (applyFullscreenMode)
+     * and the home-panel selection (updateDebugOverlays). The projection claims the screen ONLY when:
+     *  - the CURRENT session has a real MAIN frame (sink.mainVideoReady(), per-epoch — a replaced session
+     *    or a stale/late decoder cannot report ready, so it cannot reveal),
+     *  - AND the settings menu is not open (editing settings must not hide/reveal the home or flip bars),
+     *  - AND the user is not holding the home (manual return-home keeps the home even while ready),
+     *  - AND this is not the idle home.
+     * A first MAIN frame is NECESSARY but not SUFFICIENT: it never overrides settings/manual-home. Closing
+     * settings (menuOpen -> false) re-evaluates and reveals exactly once if the same session is still ready.
+     */
+    private fun shouldRevealProjection(): Boolean =
+        !homeIdle && !menuOpen && !userHoldingHome && sink?.mainVideoReady() == true
 
     private fun openSettingsMenu() = showDiPlayHome("settings")
 
@@ -4740,6 +4788,31 @@ class CarPlayHostActivity : ComponentActivity() {
             )
             return
         }
+        // Held connected home (ADR-0015 R2): the user manually returned home while a live session continues.
+        // Offer to continue (reveal) or disconnect; a real MAIN frame alone does NOT auto-reveal here.
+        val sessionActive = CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isStopping()
+        if (userHoldingHome && sessionActive) {
+            val ready = sink?.mainVideoReady() == true
+            view.show(
+                wireless = wirelessEnabled,
+                status = getString(if (ready) R.string.carplay_connected else R.string.connecting_to_your_iphone),
+                title = connectionTransportLabel(),
+                guidance = defaultConnectionGuidance(),
+                tone = if (ready) Color.rgb(166, 238, 197) else DiPlayAccent,
+                actions = buildList {
+                    add(DiPlayConnectionView.Action(
+                        if (ready) R.string.diplay_continue_carplay else R.string.diplay_continue_connection,
+                        DiPlayButtonStyle.PRIMARY,
+                    ) { userHoldingHome = false; updateDebugOverlays() })
+                    if (wirelessEnabled) add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { showDiPlayHome(choosePhone = true) })
+                    add(DiPlayConnectionView.Action(R.string.disconnect, DiPlayButtonStyle.DISCONNECT) {
+                        if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showHostHome() }
+                    })
+                    add(DiPlayConnectionView.Action(R.string.settings, click = ::openSettingsMenu))
+                },
+            )
+            return
+        }
         val tone = when {
             failed -> Color.rgb(255, 192, 177)
             waiting || retryingConnection -> amber
@@ -4813,9 +4886,10 @@ class CarPlayHostActivity : ComponentActivity() {
         // session actually rendered a usable frame this epoch. Stream-active alone (set at stream setup,
         // before any frame) and a stale cumulative count must NOT reveal; both layouts require MAIN.
         // Sink owns the honest readiness: CURRENT main stream epoch has rendered a usable picture.
-        val videoActive = sink?.mainVideoReady() == true
-        // Follow honest readiness with the window chrome: reveal the projection fullscreen (hide OEM bars)
-        // only now that a real MAIN frame exists; a disconnect/not-ready state restores the OEM bars.
+        // Coherent reveal policy (ADR-0015 R2): a real MAIN frame reveals the projection ONLY when not in
+        // settings / not holding the home / not idle (and only for the current per-epoch session). Shared
+        // with applyFullscreenMode so the home panel and the OEM-bar chrome never disagree.
+        val videoActive = shouldRevealProjection()
         applyFullscreenMode()
         // Primary connecting view = the SHARED DiPlayConnectionView, used for ALL pre-video states so
         // connecting / unlock wait / failure / retry stay in one home component with no separate page.
@@ -5027,7 +5101,7 @@ class CarPlayHostActivity : ComponentActivity() {
         // usable MAIN picture. Pre-ready (connecting/unlock/failure/retry) the host keeps the OEM bars so
         // it does not read as an early fullscreen takeover. Honest readiness = sink current-epoch MAIN
         // rendered frame (not stream-active/timer/cumulative count). See CarPlayWindowChrome / ADR-0014.
-        val videoReady = sink?.mainVideoReady() == true
+        val videoReady = shouldRevealProjection()
         if (Build.VERSION.SDK_INT < 20) {
             if (CarPlayWindowChrome.legacyFullscreen(videoReady)) {
                 window.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)

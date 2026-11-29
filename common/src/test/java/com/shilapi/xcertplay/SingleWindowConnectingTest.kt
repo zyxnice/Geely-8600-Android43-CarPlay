@@ -17,11 +17,11 @@ import org.robolectric.annotation.Config
 /**
  * Real-Android (Robolectric) integration test of the single-home-window seam on the actual production
  * CarPlayHostActivity: the shared DiPlayConnectionView renders the connecting/failure experience with
- * the real home actions (cancel/retry/settings), and the projection reveal uses current-epoch MAIN
- * frame readiness (not stream-active). Drives the production object MainVideoReadiness the activity
- * holds, and the activity's own refreshConnectingView() mapping, via the established reflection
- * pattern (CarPlayCloseGateTest). Synthetic connection status/readiness events are clearly labelled;
- * no real transport/decoder/CarPlay hardware is involved (that remains a vehicle/emulator gap).
+ * the real home actions (cancel/retry/switch-phone/settings) via the activity's own
+ * refreshConnectingView() mapping, exercised through the established reflection pattern
+ * (CarPlayCloseGateTest). Current-main-stream reveal readiness is owned by AndroidMediaSink (per-epoch,
+ * covered by PmMainVideoReadinessRegressionTest), not this activity. Synthetic connection status events
+ * are clearly labelled; no real transport/decoder/CarPlay hardware is involved (vehicle/emulator gap).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29])
@@ -85,17 +85,30 @@ class SingleWindowConnectingTest {
         assertTrue("cancel still present", titles.contains(activity.getString(R.string.diplay_cancel_wait)))
     }
 
-    @Test fun revealReadinessIsPerEpochMainFrame_notStreamActive() {
-        val readiness = field("mainVideoReadiness") as MainVideoReadiness
-        // stream active but no frame yet -> not ready (no premature reveal)
-        readiness.onMainStreamActive(true)
-        assertFalse(readiness.shouldRevealVideo(mainStreamActive = true))
-        // first real main frame -> ready
-        readiness.onMainFrameRendered()
-        assertTrue(readiness.shouldRevealVideo(mainStreamActive = true))
-        // counterexample: stream ends, new stream active, no new frame -> not ready
-        readiness.onMainStreamActive(false)
-        readiness.onMainStreamActive(true)
-        assertFalse(readiness.shouldRevealVideo(mainStreamActive = true))
+    @Test fun switchPhoneActionLaunchesHomeWithChoosePhoneExtra() {
+        // Wireless: the connecting view offers "switch phone"; clicking it must route back to the home
+        // window carrying EXTRA_CHOOSE_PHONE so DiPlayActivity opens the picker even on the same transport
+        // (consumed end-to-end in DiPlayStartupTest.switchPhoneExtraOpensTheHomePhonePickerAndIsConsumedOnce).
+        setField("wirelessEnabled", true)
+        setField("currentConnectionStatus", CarPlayStatus.WaitingForIphone)
+        val view = connectingView()
+        call("refreshConnectingView")
+        val switchPhone = view.buttons().single { it.text == activity.getString(R.string.diplay_switch_phone) }
+        assertTrue("switch-phone must be clickable", switchPhone.performClick())
+
+        val started = org.robolectric.Shadows.shadowOf(activity).nextStartedActivity
+        assertTrue("switch-phone must launch the home window",
+            started != null && started.component?.className == DiPlayActivity::class.java.name)
+        assertTrue("home launch must carry the choose-phone extra", started!!.hasExtra(EXTRA_CHOOSE_PHONE))
+    }
+
+    @Test fun wiredConnectingViewOmitsSwitchPhone() {
+        // USB (not wireless): no phone picker to offer, so the switch-phone action must be absent.
+        setField("wirelessEnabled", false)
+        setField("currentConnectionStatus", CarPlayStatus.WaitingForIphone)
+        val view = connectingView()
+        call("refreshConnectingView")
+        assertFalse("no switch-phone on wired",
+            buttonTitles(view).contains(activity.getString(R.string.diplay_switch_phone)))
     }
 }

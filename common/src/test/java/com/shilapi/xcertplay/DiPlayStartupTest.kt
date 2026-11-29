@@ -329,8 +329,30 @@ class DiPlayStartupTest {
         assertEquals(replacement.address, DiPlayPreferences.phoneAddress(activity))
     }
 
-    private fun createActivity(state: Bundle? = null): ActivityController<DiPlayActivity> {
-        val controller = Robolectric.buildActivity(DiPlayActivity::class.java)
+    @Test fun switchPhoneExtraOpensTheHomePhonePickerAndIsConsumedOnce() {
+        // Host-side switch-phone emits an EXTRA_CHOOSE_PHONE intent (asserted in SingleWindowConnectingTest);
+        // here the home window consumes it on resume and opens the real picker (an in-home AlertDialog)
+        // without needing a transport change, and the one-shot extra is removed so a later resume cannot
+        // re-open it. Default (non-Geely) BT path keeps this adapter-state independent.
+        DiPlayPreferences.saveAutoConnect(context, false)   // isolate the switch-phone route from auto-connect
+        val intent = Intent(context, DiPlayActivity::class.java).putExtra(EXTRA_CHOOSE_PHONE, true)
+        val controller = createActivity(intent = intent)
+        val activity = controller.get()
+
+        assertNotNull("switch-phone must open the picker dialog", ShadowAlertDialog.getLatestAlertDialog())
+        assertFalse("the one-shot extra must be consumed", activity.intent.hasExtra(EXTRA_CHOOSE_PHONE))
+        assertNull("opening the picker must not launch projection", shadowOf(activity).nextStartedActivity)
+
+        // A second resume (e.g. return from the picker/background) must not re-trigger the route.
+        controller.pause().resume()
+        assertFalse("consumed extra must stay consumed across a later resume",
+            activity.intent.hasExtra(EXTRA_CHOOSE_PHONE))
+        assertNull("a later resume must not launch projection", shadowOf(activity).nextStartedActivity)
+    }
+
+    private fun createActivity(state: Bundle? = null, intent: Intent? = null): ActivityController<DiPlayActivity> {
+        val controller = if (intent != null) Robolectric.buildActivity(DiPlayActivity::class.java, intent)
+            else Robolectric.buildActivity(DiPlayActivity::class.java)
         val activity = controller.get()
         (field(activity, "setupExecutor") as ExecutorService).shutdownNow()
         activity.javaClass.getDeclaredField("setupExecutor").apply { isAccessible = true }

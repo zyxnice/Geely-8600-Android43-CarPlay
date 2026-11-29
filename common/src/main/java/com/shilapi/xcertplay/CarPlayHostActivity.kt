@@ -96,6 +96,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal const val EXTRA_OFFER_TRANSPORT_SWITCH = "com.shilapi.xcertplay.OFFER_TRANSPORT_SWITCH"
+/** Ask the home window to open the phone picker (switch-phone from the connecting view), which works
+ * even when the transport is unchanged — unlike OFFER_TRANSPORT_SWITCH which no-ops on the same transport. */
+internal const val EXTRA_CHOOSE_PHONE = "com.shilapi.xcertplay.CHOOSE_PHONE"
 internal const val EXTRA_TRANSPORT_WIRELESS = "com.shilapi.xcertplay.TRANSPORT_WIRELESS"
 
 /**
@@ -407,9 +410,6 @@ class CarPlayHostActivity : ComponentActivity() {
     private var handshakeResetInProgress = false
     private var startAfterHandshakeReset = false
     private var restartGeneration = 0
-
-    /** Single-window reveal readiness for the CURRENT session's main screen (ADR-0014). Main-thread. */
-    private val mainVideoReadiness = MainVideoReadiness()
     private var reconnectScheduled = false
     private var sessionLog: SessionLogFile? = null
     private var gestureSequenceActive = false
@@ -3562,11 +3562,11 @@ class CarPlayHostActivity : ComponentActivity() {
                 onScreenStreamStateChanged(controllerGeneration, type, active)
             },
             onMainVideoRendered = {
-                // Single-home-window reveal gate: the first REAL rendered main-screen frame. Generation
-                // guard rejects a stale/old-session decoder's late frame after cancel/transport-switch.
+                // The sink OWNS main-stream readiness (per epoch). This listener only re-evaluates the
+                // reveal on the UI thread; the generation guard rejects a superseded controller's late
+                // callback, and the reveal reads sink.mainVideoReady() (current epoch) at that time.
                 mainHandler.post {
                     if (restartGeneration == controllerGeneration && !isFinishing && !isDestroyed) {
-                        mainVideoReadiness.onMainFrameRendered()
                         updateDebugOverlays()
                     }
                 }
@@ -3737,9 +3737,12 @@ class CarPlayHostActivity : ComponentActivity() {
         displayDiagnosticAttempt = DisplayDiagnosticSnapshot.currentAttempt(this)
         controller = snapshot.controller
         sink = snapshot.sink
-        // Same session continuing: if it has already rendered main video, seed readiness so the
-        // overlay does not briefly flash over an already-running projection (ADR-0014).
-        mainVideoReadiness.seed(rendered = snapshot.sink.mainScreenSubmittedFrameCount() > 0)
+        // Adopt the running session's sink-owned readiness: retarget the listener to THIS Activity
+        // (not the destroyed previous host) and read sink.mainVideoReady() for the reveal. No seeding
+        // from a cumulative count.
+        snapshot.sink.setMainVideoReadyListener {
+            mainHandler.post { if (!isFinishing && !isDestroyed) updateDebugOverlays() }
+        }
         sessionDisplay = snapshot.display
         MapMirrors.reapply()
         CarPlayBackgroundSession.store(snapshot.controller, snapshot.sink, snapshot.width, snapshot.height,
@@ -4146,11 +4149,12 @@ class CarPlayHostActivity : ComponentActivity() {
         }
     }
 
-    private fun showDiPlayHome(page: String = "home", offerTransport: Boolean? = null) {
+    private fun showDiPlayHome(page: String = "home", offerTransport: Boolean? = null, choosePhone: Boolean = false) {
         controller?.sendTouch(emptyList())
         startActivity(Intent(this, DiPlayActivity::class.java)
             .putExtra("page", page)
             .apply { if (offerTransport != null) putExtra(EXTRA_OFFER_TRANSPORT_SWITCH, offerTransport) }
+            .apply { if (choosePhone) putExtra(EXTRA_CHOOSE_PHONE, true) }
             .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
     }
 
@@ -4216,7 +4220,6 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         updateFpsOverlay()
         restartGeneration += 1
-        mainVideoReadiness.resetEpoch()   // new generation: require a fresh main frame before revealing
         mainHandler.removeCallbacks(applyDisplaySize)
         val oldController = controller
         val oldSink = sink
@@ -4357,9 +4360,6 @@ class CarPlayHostActivity : ComponentActivity() {
             } else {
                 activeScreenStreamTypes.remove(type)
             }
-            // Reveal readiness tracks the MAIN stream's current epoch: stream inactive clears it so a
-            // later stream must render its own frame (ADR-0014). Generation already guarded above.
-            if (type == SCREEN_TYPE_MAIN) mainVideoReadiness.onMainStreamActive(active)
             if (type == SCREEN_TYPE_ALT) {
                 Log.i(ClusterMapPresentation.TAG, "cluster stream active=$active")
                 appendLog("Cluster map: stream active=$active")
@@ -4697,7 +4697,8 @@ class CarPlayHostActivity : ComponentActivity() {
                 if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showDiPlayHome() }
             })
             if (wirelessEnabled) {
-                add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { showDiPlayHome(offerTransport = true) })
+                // Open the real home phone picker (works even when transport is unchanged).
+                add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { showDiPlayHome(choosePhone = true) })
             }
             add(DiPlayConnectionView.Action(R.string.settings, click = ::openSettingsMenu))
             if (RuntimeDiagnostics.enabled()) {
@@ -4739,7 +4740,8 @@ class CarPlayHostActivity : ComponentActivity() {
         // Single-home-window gate (ADR-0014): reveal the projection ONLY after the CURRENT main-screen
         // session actually rendered a usable frame this epoch. Stream-active alone (set at stream setup,
         // before any frame) and a stale cumulative count must NOT reveal; both layouts require MAIN.
-        val videoActive = mainVideoReadiness.shouldRevealVideo(mainStreamActive = mainVideoActive)
+        // Sink owns the honest readiness: CURRENT main stream epoch has rendered a usable picture.
+        val videoActive = sink?.mainVideoReady() == true
         // Primary connecting view = the SHARED DiPlayConnectionView, used for ALL pre-video states so
         // connecting / unlock wait / failure / retry stay in one home component with no separate page.
         // The rich bespoke connectionPanel is now only the opt-in advanced diagnostics view.
@@ -5100,9 +5102,14 @@ internal object CarPlayBackgroundSession {
     private var stopAction: (((() -> Unit)) -> Unit)? = null
     private var stopping = false
     private var owner: Any? = null
+    private var sessionSerial = 0L
     @Synchronized fun isOwner(candidate: Any): Boolean = owner === candidate
     @Synchronized fun hasSession(): Boolean = stopAction != null || stopping
     @Synchronized fun isStopping(): Boolean = stopping
+
+    /** Monotonic identity of the CURRENT session (0 when none), so a deferred CarPlay entry armed for one
+     * session is invalidated when the session is replaced before the entry fires (single-home-window). */
+    @Synchronized fun sessionToken(): Long = if (hasSession()) sessionSerial else 0L
 
     data class Target(val wireless: Boolean, val phoneAddress: String?, val phoneName: String?)
     private var target: Target? = null
@@ -5145,6 +5152,11 @@ internal object CarPlayBackgroundSession {
     private var height = 0
     private var display: CarPlaySessionDisplay? = null
 
+    /** True iff the live session's sink reports the current main stream has rendered a usable frame.
+     * Lets the home window defer/decide CarPlay entry on the same honest readiness the host uses. */
+    @Synchronized
+    fun videoReady(): Boolean = sink?.mainVideoReady() == true
+
     @Synchronized
     fun snapshot(): Snapshot? {
         val currentController = controller ?: return null
@@ -5159,6 +5171,7 @@ internal object CarPlayBackgroundSession {
         owner: Any, display: CarPlaySessionDisplay, target: Target, stop: (() -> Unit) -> Unit) {
         this.stopAction = stop
         this.owner = owner
+        this.sessionSerial++
         this.controller = controller
         this.sink = sink
         this.width = width

@@ -15,20 +15,35 @@
 
 ## 决策
 
-将投屏揭示（隐藏 home 连接遮罩）的判据由“屏幕流 active”改为**当前会话的首个实际渲染主屏帧**：
-- `AndroidMediaSink` 的 `mainScreenSubmittedFrames` 仅在主屏解码器 `MediaCodec.releaseOutputBuffer(render=true)` 时自增；新增一次性回调 `onMainVideoRendered`（0→1 跃迁时触发，解码线程），host 以 generation 守卫 `post` 一次 `updateDebugOverlays`。
-- 新增纯函数 `CarPlayVideoReveal.shouldRevealVideo(wide, mainStreamActive, anyStreamActive, mainFramesRendered)`：当且仅当流条件成立**且** `mainFramesRendered>0` 时揭示。该条件**严格强于**原“流 active”，绝不早于原行为，仅在首个可用帧后才揭示。
-- `updateDebugOverlays` 读取当前 `sink?.mainScreenSubmittedFrameCount()` 判定，天然限定于当前会话；旧代次解码器的迟到帧经 `restartGeneration==controllerGeneration` 守卫拒绝，不揭示新会话。
+将投屏揭示（隐藏 home 连接遮罩）的判据由“屏幕流 active”改为**当前会话的首个实际渲染主屏帧**；该就绪状态由 **sink 自身拥有（per‑epoch）**，与累计诊断计数分离：
+
+- **readiness 归 sink（`AndroidMediaSink`）**：新增 `mainVideoReady()` 与可重定向监听器 `onMainVideoRendered`/`setMainVideoReadyListener`。内部以 `mainStreamEpoch` 为准：`onScreenStreamActive(主屏,·)` 在**每次主屏流建立/结束**（含旧流关闭未发 `active=false` 的替换建流）都 `mainStreamEpoch++`，清空就绪；建流（`active=true`）同时**丢弃旧主屏解码器**，使替换流以新配置重建一个绑定新 epoch 的解码器。主屏解码器在每个真实渲染帧回调时携带其创建时的 epoch，`notifyMainPictureRendered(epoch)` 仅在 `epoch==mainStreamEpoch` 时（每 epoch 一次）置就绪并通知——**被取代（旧 epoch）解码器的迟到帧被拒绝**。
+- **累计诊断不变**：`mainScreenSubmittedFrames` 仍只在主屏 `releaseOutputBuffer(render=true)` 自增，语义不变（`WirelessDisconnectReport` 继续使用），**不**随就绪 epoch 重置。
+- **host 读 sink 就绪**：`updateDebugOverlays` 的 `videoActive = sink?.mainVideoReady() == true`，天然限定于当前会话当前主屏流；`onMainVideoRendered` 回调经 `restartGeneration==controllerGeneration` + `isFinishing/isDestroyed` 守卫 `post`；Activity 采纳既有会话时经 `setMainVideoReadyListener` 把监听重定向到新宿主，不捕获已销毁的旧宿主。
 
 闸门位于 host 的 `updateDebugOverlays`，故 DiPlay `connect/openProjection`、`selectTransport` 重入、手机选择、以及 `AndroidManifest` 的 `USB_DEVICE_ATTACHED` 等**所有入口**都在首个真实帧前显示同一 home 遮罩，统一生效，无需改 manifest 或逐入口。
 
-**就绪语义与证据边界（诚实）**：“渲染”= 解码器以 `render=true` 释放输出缓冲交由合成，**非** RunningControl、**非**屏幕流 active、**非**解码提交、**非**计时器。API18 无 SurfaceFlinger `actualPresentTime`，故这是“已交表面合成”，非逐像素 present 证明。
+### 设置/选机打开时的延迟进入（deferred reentry）
+
+就绪若发生在设置或选机遮罩打开期间，不打断用户：等遮罩关闭后再**恰好进入一次**。该策略抽成纯函数 `DeferredReentry.decide(liveSession, overlayOpen, armed, videoReady, resumed, armedSessionStillCurrent)→{ARM,DISARM,ENTER,NONE}`，由 `DiPlayActivity.updateDeferredCarPlayReentry()`（`refreshStatus` 内）应用：
+
+- 遮罩打开且有活动会话→ARM，并记录**武装所属的会话 token**（`CarPlayBackgroundSession.sessionToken()`，`store()` 时自增）。
+- 会话停止/不存在→DISARM；会话被替换（当前 token≠武装 token）→DISARM，旧挂起请求不得进入新会话。
+- 遮罩关闭 + 已武装 + 当前会话就绪 + **Activity 处于前台（resumed）**→ENTER 一次（随即清武装）；后台/暂停的 home**不抢前台**。
+- 未武装（用户显式回到 home）即 NONE，不自动进入；`onNewIntent`（显式导航，如手动回 home）亦清武装，使旧设置请求失效。
+
+### 切换手机入口（switch‑phone）
+
+连接遮罩在无线态提供“切换手机”；点击经 `showDiPlayHome(choosePhone=true)` 以 `EXTRA_CHOOSE_PHONE` 路由回 home，`DiPlayActivity.onResume` 消费该一次性 extra 并打开真实选机器（同窗内叠层），即便传输未变也生效；消费后移除 extra，后续 resume 不重复打开。
+
+**就绪语义与证据边界（诚实）**：“渲染”= 解码器以 `render=true` 释放输出缓冲**提交**至表面交由合成，**非** RunningControl、**非**屏幕流 active、**非**解码提交、**非**计时器、**非**累计计数。API18 无 SurfaceFlinger `actualPresentTime`，故这是“已提交至表面”，**非** `actualPresentTime`/逐像素 present 证明。
 
 ## 后果
 
 - 连接全程显示 home 一致遮罩，仅在真实可用帧后进入 CarPlay；无提前空投屏。覆盖所有启动入口。
-- 不改 transport/audio/USB/角色/API18 行为；仅新增一个 sink 回调、一个纯函数与遮罩判据，`videoQueue`/解码/音频路径不变。
-- 边界：实际帧回调的触发需真机/模拟器解码（MediaCodec），主机单元测试覆盖纯判据与负例（流 active 无帧、config-only、流掉线有旧帧、宽屏需主屏流），不覆盖真实 MediaCodec 渲染（车辆/模拟器缺口）。若某会话长时间无首帧（异常），遮罩保持——这是正确的“未就绪”表现，恢复/重试/取消仍可用，不构成死锁（表面已接入、正常帧流会很快自增）。
+- **会话所有者/生命周期契约（本 ADR 的持久变更）**：`CarPlayBackgroundSession` 仍是唯一会话所有者；新增 `sessionToken()`（`store()` 自增、无会话为 0）作为会话身份，供 home 侧判定“武装所属会话是否仍为当前会话”。就绪判定从 host 字段迁至 sink 自身（per‑epoch），`videoReady()` 经 sink 暴露给 home 侧延迟进入决策。
+- 不改 transport/audio/USB/角色/API18 行为；仅新增 sink 的 per‑epoch 就绪与可重定向监听、`DeferredReentry` 纯函数、会话 token 与遮罩判据，`videoQueue`/解码/音频路径不变；累计诊断计数语义不变。
+- 边界：实际帧回调的触发需真机/模拟器解码（MediaCodec）。主机单元测试覆盖：sink per‑epoch 就绪与负例（`PmMainVideoReadinessRegressionTest`：无 inactive 的替换建流须接受其自身渲染帧、被取代解码器迟到帧不就绪、config‑only 不就绪、替换流再次通知但不重置诊断计数、ALT 不触发主就绪）、延迟进入决策表（`DeferredReentryTest`/`PmDeferredNavigationRegressionTest`：就绪遇设置打开仅武装、关闭后进入一次、暂停不抢前台、替换会话/显式回 home 失效）、切换手机端到端（`SingleWindowConnectingTest` host 端发 `EXTRA_CHOOSE_PHONE` + `DiPlayStartupTest` home 端消费并开选机、一次性）。**不覆盖**真实 MediaCodec 渲染/首帧与车辆验收（车辆/模拟器缺口）。若某会话长时间无首帧（异常），遮罩保持——正确的“未就绪”表现，恢复/重试/取消仍可用，不构成死锁（表面已接入、正常帧流会很快就绪）。
 
 ## 替代方案
 

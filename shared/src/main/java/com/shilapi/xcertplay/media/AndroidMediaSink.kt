@@ -341,11 +341,14 @@ class AndroidMediaSink(
     private val navigationStreamType: Int = AudioChannelMapper.DEFAULT_NAVIGATION_STREAM_TYPE,
     onScreenStreamActiveChanged: ((Int, Boolean) -> Unit)? = null,
     /**
-     * Fired once, on a decode thread, when the MAIN screen stream renders its first real frame to the
-     * surface (MediaCodec.releaseOutputBuffer(render=true)). This is the honest "usable video" signal
-     * for the single-home-window gate — NOT screen-stream-active and NOT decoder-submission.
+     * Fired once per MAIN-screen readiness epoch, on a decode thread, when the CURRENT main stream
+     * renders a real picture to the surface (MediaCodec.releaseOutputBuffer(render=true), excluding
+     * codec-config and ALT streams). This is the honest "usable video" signal for the single-home-
+     * window gate — NOT screen-stream-active and NOT decoder-submission. The sink OWNS this readiness
+     * (see [mainVideoReady]); the listener is retargetable ([setMainVideoReadyListener]) so an adopting
+     * Activity receives it without capturing the destroyed previous host.
      */
-    private val onMainVideoRendered: (() -> Unit)? = null,
+    onMainVideoRendered: (() -> Unit)? = null,
     private val mediaBufferMillis: Int = MediaAudioBuffer.DEFAULT_MILLIS,
     /** Enables the H53 wireless-specific AAC decoder and playback recovery behavior. */
     private val h53WirelessAacEnabled: Boolean = false,
@@ -369,6 +372,37 @@ class AndroidMediaSink(
     private val defaultSurface = surface
     @Volatile private var screenStreamActiveChanged = onScreenStreamActiveChanged
     private val mainScreenSubmittedFrames = AtomicLong()
+
+    // Sink-owned CURRENT-main-stream reveal readiness (single-home-window gate, ADR-0014). Separate
+    // from the cumulative diagnostic [mainScreenSubmittedFrames]: an epoch advances on every main
+    // stream setup/end, so a replacement main stream must render its OWN picture before readiness,
+    // and a stale/old-epoch decoder's late output is rejected. The listener is retargetable so an
+    // adopting Activity owns it without capturing the destroyed previous host.
+    private val mainReadyLock = Any()
+    private var mainStreamEpoch = 0
+    private var mainReadyEpoch = -1
+    @Volatile private var mainVideoReadyListener = onMainVideoRendered
+
+    /** True iff the CURRENT main-screen stream epoch has rendered a usable picture. Main-only. */
+    fun mainVideoReady(): Boolean = synchronized(mainReadyLock) { mainReadyEpoch == mainStreamEpoch }
+
+    /** Retarget the readiness listener (e.g. when a new Activity adopts a running session). */
+    fun setMainVideoReadyListener(listener: (() -> Unit)?) { mainVideoReadyListener = listener }
+
+    private fun bumpMainStreamEpoch() {
+        synchronized(mainReadyLock) { mainStreamEpoch++ }
+    }
+
+    /** Called from a main decoder on each real picture render, carrying the epoch current when that
+     * decoder was created. Every main stream setup/end bumps the sink epoch AND drops the old decoder
+     * (see [onScreenStreamActive]); a render whose epoch no longer matches the sink epoch is from a
+     * superseded decoder and is rejected, so only the current stream's own render marks it ready, once. */
+    private fun notifyMainPictureRendered(epoch: Int) {
+        val fire = synchronized(mainReadyLock) {
+            if (epoch == mainStreamEpoch && mainReadyEpoch != epoch) { mainReadyEpoch = epoch; true } else false
+        }
+        if (fire) mainVideoReadyListener?.invoke()
+    }
     private val surfaces = ConcurrentHashMap<Int, Surface>()
     private val videoDecoders = ConcurrentHashMap<Int, VideoDecoder>()
     private val mediaAudioTypes = mutableSetOf<AudioStreamId>()
@@ -495,6 +529,15 @@ class AndroidMediaSink(
     }
 
     override fun onScreenStreamActive(type: Int, active: Boolean) {
+        // Advance the main readiness epoch on EVERY main stream setup/end (including a replacement
+        // whose old stream close may not emit active=false), so the next stream must render its own
+        // picture before the projection is revealed. On a setup (active=true) also drop the superseded
+        // decoder so the replacement stream's fresh config rebuilds a decoder bound to the new epoch;
+        // the old decoder's late output is then rejected by notifyMainPictureRendered.
+        if (type == MAIN_SCREEN_STREAM_TYPE) {
+            bumpMainStreamEpoch()
+            if (active) videoDecoders.remove(type)?.close()
+        }
         if (!active) {
             videoRecoveryHandlers.remove(type)
             videoDiagnosticHandlers.remove(type)
@@ -636,10 +679,16 @@ class AndroidMediaSink(
         submittedFrameCounter = mainScreenSubmittedFrames.takeIf {
             type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null
         },
-        onFirstMainRender = onMainVideoRendered.takeIf {
-            type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null
-        },
+        onMainPictureRendered = mainRenderCallback(type, statsLabel),
     )
+
+    /** Readiness notify for the main screen stream only, bound to the sink epoch current at decoder
+     * creation; a superseded decoder's late output is rejected by [notifyMainPictureRendered]. */
+    private fun mainRenderCallback(type: Int, statsLabel: String?): (() -> Unit)? {
+        if (type != MAIN_SCREEN_STREAM_TYPE || statsLabel != null) return null
+        val epoch = synchronized(mainReadyLock) { mainStreamEpoch }
+        return { notifyMainPictureRendered(epoch) }
+    }
 
     @Synchronized
     private fun audioRenderer(id: AudioStreamId, format: AudioFormat): AudioRenderer {
@@ -676,7 +725,7 @@ private class VideoDecoder(
     private val performance: com.shilapi.xcertplay.compat.GeelyMediaOptions,
     traceDirectory: File? = null,
     private val submittedFrameCounter: AtomicLong? = null,
-    private val onFirstMainRender: (() -> Unit)? = null,
+    private val onMainPictureRendered: (() -> Unit)? = null,
 ) : Closeable {
     // Diagnostic I/O and formatting stay off receive/decode/UI threads.
     private val traceLog = traceDirectory?.takeIf { RuntimeDiagnostics.enabled() }?.let { directory ->
@@ -1116,7 +1165,12 @@ private class VideoDecoder(
         val picture = flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
             !(flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 && bytes == 0)
         if (picture) {
-            if (render && submittedFrameCounter?.incrementAndGet() == 1L) onFirstMainRender?.invoke()
+            // Cumulative diagnostic (unchanged) + per-epoch main readiness notify. Inside `if (picture)`
+            // so a codec-config output cannot mark readiness; the sink gates to once per epoch.
+            if (render) {
+                submittedFrameCounter?.incrementAndGet()
+                onMainPictureRendered?.invoke()
+            }
             traceIndex?.release(presentationTimeUs, render, submittedNs,
                 if (requested) "output_rejected" else "not_requested")
             pipeline.output(render)

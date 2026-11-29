@@ -340,6 +340,12 @@ class AndroidMediaSink(
     context: Context? = null,
     private val navigationStreamType: Int = AudioChannelMapper.DEFAULT_NAVIGATION_STREAM_TYPE,
     onScreenStreamActiveChanged: ((Int, Boolean) -> Unit)? = null,
+    /**
+     * Fired once, on a decode thread, when the MAIN screen stream renders its first real frame to the
+     * surface (MediaCodec.releaseOutputBuffer(render=true)). This is the honest "usable video" signal
+     * for the single-home-window gate — NOT screen-stream-active and NOT decoder-submission.
+     */
+    private val onMainVideoRendered: (() -> Unit)? = null,
     private val mediaBufferMillis: Int = MediaAudioBuffer.DEFAULT_MILLIS,
     /** Enables the H53 wireless-specific AAC decoder and playback recovery behavior. */
     private val h53WirelessAacEnabled: Boolean = false,
@@ -630,6 +636,9 @@ class AndroidMediaSink(
         submittedFrameCounter = mainScreenSubmittedFrames.takeIf {
             type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null
         },
+        onFirstMainRender = onMainVideoRendered.takeIf {
+            type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null
+        },
     )
 
     @Synchronized
@@ -667,6 +676,7 @@ private class VideoDecoder(
     private val performance: com.shilapi.xcertplay.compat.GeelyMediaOptions,
     traceDirectory: File? = null,
     private val submittedFrameCounter: AtomicLong? = null,
+    private val onFirstMainRender: (() -> Unit)? = null,
 ) : Closeable {
     // Diagnostic I/O and formatting stay off receive/decode/UI threads.
     private val traceLog = traceDirectory?.takeIf { RuntimeDiagnostics.enabled() }?.let { directory ->
@@ -1106,7 +1116,7 @@ private class VideoDecoder(
         val picture = flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
             !(flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 && bytes == 0)
         if (picture) {
-            if (render) submittedFrameCounter?.incrementAndGet()
+            if (render && submittedFrameCounter?.incrementAndGet() == 1L) onFirstMainRender?.invoke()
             traceIndex?.release(presentationTimeUs, render, submittedNs,
                 if (requested) "output_rejected" else "not_requested")
             pipeline.output(render)

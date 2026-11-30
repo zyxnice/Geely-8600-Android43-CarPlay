@@ -1,5 +1,18 @@
 # 吉利星越 2019 款 8600 开发与构建
 
+## 43 / 1.2.11-INPLACE 已验收界面版本
+
+从仓库根目录运行以下命令。43的固定版本配置已纳入仓库，不再依赖仓库外的output目录；普通默认构建与旧quiet变体仍有各自历史身份，复现43必须带此init脚本。
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-inplace-43.init.gradle --console=plain
+```
+
+输出`mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`，包名`com.shihab.diplay.repair1.geely8600`，versionCode `43`，versionName `1.2.11-INPLACE`，应用标签`DiPlay 8600 1.2.11`，stage B、LOG。此包用于保留现有运行时认证数据的覆盖安装，不包含认证资产或固件。[版本与实车验收边界](RELEASE-43-20261130.md)。
+
+以下39/35/36的构建与实装状态均为对应日期的历史记录。
+
+
 2026-11-29 原位首页测试候选39使用 LOG、stage B及独立版本init；复现命令和实车待验边界见 [1.2.7-INPLACE](INPLACE-HOME-20261129.md)。下方35/36构建身份为历史记录，不用于生成39候选。
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。`mobile` 中的 `geelyUsb` 为车测变体，包名 `com.shihab.diplay.repair1.geely8600`；保留的 automotive、samples 及其他车型实现不构成本项目支持承诺。以下构建成功均不等同于实车验收。

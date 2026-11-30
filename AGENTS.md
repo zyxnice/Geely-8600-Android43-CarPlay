@@ -1,5 +1,7 @@
 # 吉利 8600 维护仓库
 
+- 2026-11-30 当前实装43/1.2.11-INPLACE（源6afd63a，APK9ecb73adc0e5），用户已确认此次界面验收通过；左侧USB/Wi-Fi总高度与右主卡对齐，标题及占位均移除。复现使用scripts/geely-inplace-43.init.gradle及docs/BUILD.md；发版边界见docs/RELEASE-43-20261130.md。下方旧版本实装状态为历史，不把此次UI验收扩写为USB稳定性通过。
+
 - 2026-11-29 原位首页候选39/1.2.7-INPLACE：launcher/boot为持久CarPlayHostActivity，连接/失败/重试/取消/选机只更新右卡，真实当前MAIN画面且前台/无编辑遮挡才揭示；普通断开排空旧owner后复用首页，忙态禁止切换transport。用户主动设置次页返回原Host，后台/手动home/设置替换session不自动揭示。Windows shared878/common232零失败（shared3跳过）、lint0错误6既有警告、同签名/API18/DEX035/native16字节门通过；实车尚未安装39。此前实装38已被用户否定为两页UI，USB runtime_no_verified_response真因仍需停车取证，诊断消息改善不等于USB已修复。见docs/INPLACE-HOME-20261129.md及ADR-0015；不得自动恢复实车/107操作。
 
 - 2026-11-28续接27日晚任务：用户要求导航/音乐互不压低并明确Host＋SDP。36/1.2.4候选已构建上传（SHAf36073532aef），shared869/common189零失败、shared3跳过，Lint0错误6警告，API18/DEX035/同签名/媒体so一致通过。音频NAV lease存续时保持MEDIA原gain，不能识别该期间其他CAN_DUCK来源；LOSS/-2仍mute。USB正常目标SDP，保留两次快照活动cfg6及未知CDP，仅已确认直接Apple配置2可转换；boot特定CDP与失败回滚仍保留原事实。见docs/NONDUCK-SDP-20261127.md。23:58 ADB离线，36未下载装车，实车仍35；需车机ConnectBot恢复及当前停车确认后继续实测，不把主机测试算实车通过。

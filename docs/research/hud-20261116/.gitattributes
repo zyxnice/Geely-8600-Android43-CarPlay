@@ -1,0 +1,4 @@
+# Preserve downloaded HTML bytes, including original whitespace, and their recorded SHA-256.
+*.html -text -whitespace
+*.jpg binary
+*.png binary

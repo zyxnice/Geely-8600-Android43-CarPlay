@@ -4830,8 +4830,8 @@ class CarPlayHostActivity : ComponentActivity() {
                 onCarHome = { startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)) },
             ))
             val view = DiPlayConnectionView(this) { wireless ->
-                // Switching transport in the rail restarts via the real home flow with the new transport.
-                if (wireless != wirelessEnabled) showDiPlayHome(offerTransport = wireless)
+                // The visible home rail must share the in-host switch/old-owner drain gate with diagnostics.
+                switchHostTransport(wireless)
             }.apply {
                 val inset = diPlayDp(if (diPlayLayoutWidth() >= 620) 28 else 12)
                 setPadding(inset, diPlayDp(18), inset, diPlayDp(22))

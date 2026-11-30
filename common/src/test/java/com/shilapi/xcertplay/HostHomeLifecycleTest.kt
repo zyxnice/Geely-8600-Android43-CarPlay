@@ -136,6 +136,19 @@ class HostHomeLifecycleTest {
         assertTrue("打开连接 shown on Wi-Fi idle home", button(a, R.string.diplay_connect_action) != null)
     }
 
+    @Test fun actualVisibleTransportRailSwitchesInPlaceWithoutOpeningTheOldHome() {
+        val a = launchHome(true)
+        val root = a.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        val card = field(a, "connectingView")
+        val usb = views(a.window.decorView).filterIsInstance<Button>()
+            .single { it.isShown && it.text.toString() == "USB\n${a.getString(R.string.diplay_usb_mode)}" }
+        usb.performClick()
+        assertNull("the visible rail must not navigate to the legacy home", shadowOf(a).nextStartedActivity)
+        assertEquals(false, field(a, "wirelessEnabled"))
+        assertSame(root, a.findViewById<ViewGroup>(android.R.id.content).getChildAt(0))
+        assertSame(card, field(a, "connectingView"))
+    }
+
     @Test fun wirelessConnectWithoutSelectedPhoneKeepsThePickerInTheExistingCard() {
         RuntimeEnvironment.getApplication().getSharedPreferences("diplay", 0).edit().clear().commit()
         val a = launchHome(wireless = true)

@@ -6,8 +6,8 @@ import java.io.IOException;
 public final class GeelyUsbRuntimePolicy {
     static final String HOST_CONFIG = "accessory,ncm";
     static final String ADB_CONFIG = "accessory,ncm,adb";
-    // CDP permits wired data and charging; this target applies only to runtime preparation.
-    static final String TARGET_CHARGING_MODE = "cdp";
+    // Standard data-port mode, with normal USB supply rather than CDP charging detection.
+    static final String TARGET_CHARGING_MODE = "sdp";
 
     /** The always-present root-hub interface is not a downstream attachment. */
     static boolean occupiesOtgBus(String sysfsName) {
@@ -33,6 +33,7 @@ public final class GeelyUsbRuntimePolicy {
         final boolean activeApple;
         final boolean busOccupied;
         // Non-null only for one directly attached 05ac:12a8 device in configuration 2.
+        // This also identifies the pre-CarPlay phone whose CDP may be converted to SDP.
         // Includes its enumeration number so a replacement cannot inherit the previous observation.
         final String bootRecoveryDevice;
         // busOccupied includes every downstream node on the OTG bus, even an incomplete or
@@ -93,10 +94,93 @@ public final class GeelyUsbRuntimePolicy {
         }
     }
 
+    /** One caller-budgeted pulse after sustained empty initial discovery, never while a device is active. */
+    static String recoverEmptyDiscovery(Port port) throws Exception {
+        State before = port.read();
+        if (before.busOccupied || before.activeApple) return "device-preserved";
+        prepare(port);
+        port.awaitRoleObservation();
+        State current = port.read();
+        if (!emptyRecoveryReady(current)) return "device-preserved";
+        boolean powerChanged = false;
+        try {
+            // prepare already selected SDP. Do not rewrite the mode around a
+            // new enumeration or return to the former CDP preparation target.
+            State sdp = port.read();
+            requireEmptyRecoveryState(sdp, true, "sdp");
+            if (sdp.busOccupied || sdp.activeApple) {
+                finishEmptyRecovery(port);
+                return "enumeration-reset";
+            }
+            powerChanged = true;
+            port.power("off");
+            if (port.readPowered()) throw new IOException("empty_recovery_power_off");
+            port.awaitPowerOff();
+            requireEmptyRecoveryState(port.read(), false, "sdp");
+            port.power("on");
+            // Our off interval has ended. A later off belongs to a newer event,
+            // and must not be undone by this attempt's rollback.
+            powerChanged = false;
+            // Initial discovery remains single-flight until the bounded SDP
+            // observation completes. A new enumeration keeps this data mode.
+            State observed = port.read();
+            requireEmptyRecoveryState(observed, true, "sdp");
+            for (int poll = 0; poll < 10 && !observed.busOccupied; poll++) {
+                port.awaitRoleObservation();
+                observed = port.read();
+                requireEmptyRecoveryState(observed, true, "sdp");
+            }
+            finishEmptyRecovery(port);
+            return "enumeration-reset";
+        } catch (Exception failure) {
+            port.beginRollback();
+            try {
+                State state = port.read();
+                // Do not override a new owner/configuration, mode change or hardware
+                // fault merely to roll back. In particular a faulted port stays off.
+                if (emptyRecoveryOwned(state)) {
+                    if (powerChanged && !state.powered() && !state.busOccupied && !state.activeApple) {
+                        port.power("on");
+                        state = port.read();
+                    }
+                }
+            } catch (Exception rollback) { throw new IOException("empty_recovery_restore_failed", rollback); }
+            throw failure;
+        }
+    }
+
+    private static boolean emptyRecoveryReady(State state) {
+        return state.ready() && HOST_CONFIG.equals(state.config) && HOST_CONFIG.equals(state.appliedConfig)
+                && !state.busOccupied && !state.activeApple;
+    }
+
+    private static boolean emptyRecoveryOwned(State state) {
+        return "0".equals(state.role) && HOST_CONFIG.equals(state.config)
+                && HOST_CONFIG.equals(state.appliedConfig) && isHealthy(state.fault) && "sdp".equals(state.charging);
+    }
+
+    private static void requireEmptyRecoveryState(State state, boolean powered, String charging) throws IOException {
+        if (!"0".equals(state.role) || !HOST_CONFIG.equals(state.config) || !HOST_CONFIG.equals(state.appliedConfig)
+                || !isHealthy(state.fault) || (powered ? !state.powered() : !isPowerOff(state.power))
+                || !charging.equals(state.charging))
+            throw new IOException("empty_recovery_state_changed");
+    }
+
+    private static void finishEmptyRecovery(Port port) throws Exception {
+        State state = port.read();
+        requireEmptyRecoveryState(state, true, "sdp");
+        // SDP is also the normal preparation target. Completion only verifies
+        // it; no mode write can detach a newly arrived configuration-2 phone.
+    }
+
     // H53 sysfs readback is descriptive text, not necessarily the value accepted by writes.
     // Keep exact matches: substring matching could accept a fault message containing "on".
     static boolean isPowered(String value) {
         return "on".equals(value) || "normal/on".equals(value) || "normal, power on".equals(value);
+    }
+
+    static boolean isPowerOff(String value) {
+        return "off".equals(value) || "normal/off".equals(value) || "normal, power off".equals(value);
     }
 
     static boolean isHealthy(String value) {
@@ -112,6 +196,7 @@ public final class GeelyUsbRuntimePolicy {
         // An already selected CarPlay device may belong to a live session: never reset it.
         if (before.activeApple && "0".equals(before.role)) return "active-preserved";
         validate(before);
+        if ("0".equals(before.role) && preservesEnumeration(before)) return "device-preserved";
         if (before.ready()) return "ready";
         boolean changedConfig = false, changedPower = false, changedCharging = false;
         try {
@@ -122,6 +207,8 @@ public final class GeelyUsbRuntimePolicy {
             }
             State host = port.read();
             if (!"0".equals(host.role) || !isHealthy(host.fault)) throw new IOException("host_not_ready");
+            if (host.activeApple) return "active-preserved";
+            if (preservesEnumeration(host)) return "device-preserved";
             if (!host.powered()) { changedPower = true; port.power("on"); }
             if (!TARGET_CHARGING_MODE.equals(host.charging)) {
                 changedCharging = true;
@@ -132,6 +219,13 @@ public final class GeelyUsbRuntimePolicy {
         } catch (Exception failure) {
             // Restore only writes owned by this attempt. A rollback failure remains visible.
             port.beginRollback();
+            State rollbackState;
+            try { rollbackState = port.read(); }
+            catch (Exception unreadable) { throw new IOException("runtime_rollback_failed", unreadable); }
+            // A new enumeration supersedes this attempt's configuration/mode
+            // ownership. Restoring the older role, mode or power could detach it.
+            if (rollbackState.busOccupied || rollbackState.activeApple)
+                throw new IOException("runtime_rollback_device_preserved", failure);
             Exception rollbackFailure = null;
             try { if (changedCharging) port.charging(before.charging); }
             catch (Exception rollback) { rollbackFailure = rollback; }
@@ -152,12 +246,20 @@ public final class GeelyUsbRuntimePolicy {
         }
     }
 
+    private static boolean preservesEnumeration(State state) {
+        if (!state.busOccupied) return false;
+        // Unknown data owners must not be reset to enforce a CarPlay preference.
+        // Only a verified direct configuration-2 iPhone may be converted from CDP.
+        if ("cdp".equals(state.charging) && state.bootRecoveryDevice == null) return true;
+        return state.powered() && TARGET_CHARGING_MODE.equals(state.charging);
+    }
+
     private static void validate(State state) throws IOException {
         if (!HOST_CONFIG.equals(state.config) && !ADB_CONFIG.equals(state.config)) throw new IOException("unexpected_usb_config");
         if (!"0".equals(state.role) && !"1".equals(state.role)) throw new IOException("unexpected_usb_role");
         if (!"sdp".equals(state.charging) && !"cdp".equals(state.charging) && !"dcp".equals(state.charging))
             throw new IOException("unexpected_charging_mode");
-        if (!state.powered() && !"off".equals(state.power) && !"normal/off".equals(state.power))
+        if (!state.powered() && !isPowerOff(state.power))
             throw new IOException("unexpected_power_state");
         if (!isHealthy(state.fault)) throw new IOException("otg_power_fault");
     }

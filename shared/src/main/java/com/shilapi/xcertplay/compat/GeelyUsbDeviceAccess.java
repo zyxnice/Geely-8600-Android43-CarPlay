@@ -132,6 +132,32 @@ public final class GeelyUsbDeviceAccess {
 
     public synchronized boolean isRecovered(UsbDevice device) { return recovered.containsKey(device); }
 
+    /** Resolves the selected framework or recovered object to its exact current sysfs identity. */
+    public synchronized GeelyUsbIdentity identityFor(UsbDevice device) throws IOException {
+        RecoveredDevice known = recovered.get(device);
+        if (known != null) return known.identity;
+        File[] paths = SYSFS.listFiles();
+        if (paths == null) throw new IOException("charge_device_listing");
+        for (File path : paths) {
+            if (!GeelyUsbIdentity.isValidSysfsName(path.getName())) continue;
+            String name;
+            try {
+                int bus = decimal(path, "busnum");
+                int number = decimal(path, "devnum");
+                name = String.format(java.util.Locale.US, "/dev/bus/usb/%03d/%03d", bus, number);
+            } catch (IOException changed) { continue; }
+            if (!device.getDeviceName().equals(name)) continue;
+            try {
+                RecoveredDevice selected = inspect(path);
+                if (selected.identity.vendorId != device.getVendorId() || selected.identity.productId != device.getProductId())
+                    throw new IOException("charge_device_changed");
+                return selected.identity;
+            } catch (IOException failure) { throw failure; }
+            catch (Exception failure) { throw new IOException("charge_device_identity", failure); }
+        }
+        throw new IOException("charge_device_absent");
+    }
+
     public boolean hasAccess(UsbDevice device) {
         if (isRecovered(device)) return isEnabled(context) && broker.isBridgeAvailable();
         return manager != null && manager.hasPermission(device);

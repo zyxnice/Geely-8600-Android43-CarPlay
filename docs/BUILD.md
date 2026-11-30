@@ -1,15 +1,38 @@
 # 吉利星越 2019 款 8600 开发与构建
 
+## 43 / 1.2.11-INPLACE 已验收界面版本
+
+从仓库根目录运行以下命令。43的固定版本配置已纳入仓库，不再依赖仓库外的output目录；普通默认构建与旧quiet变体仍有各自历史身份，复现43必须带此init脚本。
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-inplace-43.init.gradle --console=plain
+```
+
+输出`mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`，包名`com.shihab.diplay.repair1.geely8600`，versionCode `43`，versionName `1.2.11-INPLACE`，应用标签`DiPlay 8600 1.2.11`，stage B、LOG。此包用于保留现有运行时认证数据的覆盖安装，不包含认证资产或固件。[版本与实车验收边界](RELEASE-43-20261130.md)。
+
+以下39/35/36的构建与实装状态均为对应日期的历史记录。
+
+
+2026-11-29 原位首页测试候选39使用 LOG、stage B及独立版本init；复现命令和实车待验边界见 [1.2.7-INPLACE](INPLACE-HOME-20261129.md)。下方35/36构建身份为历史记录，不用于生成39候选。
+
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。`mobile` 中的 `geelyUsb` 为车测变体，包名 `com.shihab.diplay.repair1.geely8600`；保留的 automotive、samples 及其他车型实现不构成本项目支持承诺。以下构建成功均不等同于实车验收。
 
 ## 8600 车测变体
 
-2026-11-18 主线以 [1.1](RELEASE-1.1-20261118.md) 发布已合入的 [1.0 诊断功能](DIAGNOSTIC-INTEGRATION-20261118.md)。
-`geelyUsb` 默认启用 `geelyWifiTrial=true` 和对应 LOG 构建，版本字段为
-`1.1.0-H53-LOG` / versionCode 30。下述 `-PgeelyPerformanceStage=B` 命令可直接构建 1.1。
-这两个属性是已有试验构建命令的兼容入口，功能在运行时仍匹配指定 H53 设备和无线会话。
-需要关闭无线试验、使用原 USB 功能配置时显式传入 `-PgeelyWifiTrial=false`，日志对照属性随之默认关闭；版本仍为 1.1.0，后缀随 USB 配置选择，不能将其视为原始 1.0 APK。
-`-PgeelyWifiQuiet=true` 使用 NOLOG 构建，可用 `scripts/verify-geely-quiet-apk.py` 对实际 APK 核查日志裁剪。
+本分支当前为 DiPlay 1.2.4 导航共存与SDP测试候选，沿用 H53 CAP520 NOLOG 变体。使用以下命令构建：
+
+```powershell
+.\gradlew.bat :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=true'
+```
+
+输出为 `mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`，车机应用名为 `DiPlay 1.2 USB修复测试`，versionName 为 `1.2.4-USB-TEST`，versionCode 为 `36`，可覆盖同签名的32～35。此包不含认证资产，需覆盖安装并保留已有认证数据。该变体裁剪常规日志和三个未使用的 Bouncy Castle Picnic 数据文件，保留最近 500 条 Wi-Fi 断连记录。
+
+36的行为与装车边界见[导航共存与SDP候选](NONDUCK-SDP-20261127.md)。已构建上传，但车机ADB离线，尚未安装；当前实车仍为35。
+
+应用侧 USB 候选的行为与实车限制见 [USB 修复说明](USB-APP-CHARGE-GUARD-20261126.md)。使用 `scripts/verify-geely-usb-charge-apk.py APK --baseline 已安装1.2.apk --report 校验结果.json` 检查版本、同签名升级、API18、独立 helper DEX035、用户态 NCM、原生媒体库一致、无认证/固件载荷及主 APK 日志裁剪。此前的 1.2 / 32 和 `verify-geely-usb-apk.ps1` 中旧 USB1/USB3 命名规则均按历史产物保留。
+
+省略 `-PgeelyWifiQuiet=true` 时，本分支默认构建 CAP520 LOG 对照包。要复现 [1.1 正式版](RELEASE-1.1-20261118.md)，请检出 `v1.1.0` 并按该标签的构建说明操作。
+
 以下 2026-11-13 的开关撤回描述属于原始 1.0 发布记录。
 
 2026-11-13 后续确认：当前 APK 已按用户验收定为 [1.0 正式版](RELEASE-1.0-20261113.md)，

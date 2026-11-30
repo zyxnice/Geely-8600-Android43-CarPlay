@@ -23,6 +23,8 @@ public final class GeelyUsbRuntimeRecovery {
     private volatile boolean stopped;
     private volatile File activeLease;
     private String summary = "not-run";
+    private long firstEmptyDiscovery = -1;
+    private boolean emptyRecoveryAttempted;
 
     public GeelyUsbRuntimeRecovery(Context context) { this.context = context.getApplicationContext(); }
 
@@ -50,21 +52,42 @@ public final class GeelyUsbRuntimeRecovery {
         if (stopped || Thread.currentThread().isInterrupted()) throw new IOException("runtime_cancelled");
         if (!isEnabled(context)) { summary = "disabled"; return true; }
         if (Looper.myLooper() == Looper.getMainLooper()) throw new IOException("runtime_on_ui_thread");
+        if (!GeelyUsbChargeGuard.preparationAllowed()) { summary = "waiting-for-charge-release"; return false; }
         // A previous controller may still be rolling back after its lease was revoked.
         // Do not trust a transient ready snapshot or open a data path until it has exited.
         if (operationPending()) { summary = "waiting-for-previous-operation"; return false; }
-        // Host/CDP already satisfies preparation, even if no phone is enumerated yet.
+        // Host/SDP already satisfies preparation, even if no phone is enumerated yet.
         // An empty device list must not turn this no-op into a delayed power cycle.
         if (locallyReady()) { summary = "ready"; return true; }
         long now = SystemClock.elapsedRealtime();
         if (now - lastAttempt < 5000) return false;
         if (changes >= 3) throw new IOException("USB模式被系统反复切回，请保存连接日志后重试");
         lastAttempt = now;
+        return perform(stalledRole() ? "recover-boot-role" : "prepare");
+    }
+
+    /** Called only after an actual empty initial-discovery result on the USB worker. */
+    public synchronized void initialDiscoveryResult(boolean found) throws IOException {
+        if (found) { firstEmptyDiscovery = -1; return; }
+        if (stopped || Thread.currentThread().isInterrupted()) throw new IOException("runtime_cancelled");
+        if (!isEnabled(context) || emptyRecoveryAttempted || operationPending()
+                || !GeelyUsbChargeGuard.preparationAllowed()) return;
+        if (Looper.myLooper() == Looper.getMainLooper()) throw new IOException("runtime_on_ui_thread");
+        long now = SystemClock.elapsedRealtime();
+        if (firstEmptyDiscovery < 0) { firstEmptyDiscovery = now; return; }
+        if (now - firstEmptyDiscovery < 2000) return;
+        // Consume the attempt before launch. Failure, cancellation or a late USB
+        // arrival must not turn discovery polling into repeated power cycles.
+        emptyRecoveryAttempted = true;
+        lastAttempt = now;
+        perform("recover-empty");
+    }
+
+    private boolean perform(final String operation) throws IOException {
         final File dex = new GeelyUsbFdBroker(context).prepareHelper();
         final String nonce = java.util.UUID.randomUUID().toString().replace("-", "");
         final File lease = new File(dex.getParentFile(), "runtime-" + nonce + ".lease");
         final long deadline = SystemClock.elapsedRealtime() + 6000;
-        final String operation = stalledRole() ? "recover-boot-role" : "prepare";
         Log.i(TAG, "8600 runtime preparation requested operation=" + operation
                 + " targetRole=0 targetCharging=" + GeelyUsbRuntimePolicy.TARGET_CHARGING_MODE);
         FutureTask<String> task;
@@ -89,7 +112,8 @@ public final class GeelyUsbRuntimeRecovery {
         }
         try {
             summary = task.get(8, TimeUnit.SECONDS);
-            if ("prepared".equals(summary) || "boot-role-recovered".equals(summary)) changes++;
+            if ("prepared".equals(summary) || "boot-role-recovered".equals(summary)
+                    || "enumeration-reset".equals(summary)) changes++;
             Log.i(TAG, "8600 runtime preparation result=" + summary + " changes=" + changes
                     + " operation=" + operation);
             return true;
@@ -131,9 +155,11 @@ public final class GeelyUsbRuntimeRecovery {
 
     private static boolean locallyReady() {
         try {
+            String charging = GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/charging_mode");
             return "0".equals(GeelyUsbRuntimeHelper.text("/proc/driver/usbroleswitch/0/mode"))
-                    && GeelyUsbRuntimePolicy.TARGET_CHARGING_MODE.equals(
-                            GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/charging_mode"))
+                    && (GeelyUsbRuntimePolicy.TARGET_CHARGING_MODE.equals(charging)
+                            || "cdp".equals(charging) && GeelyUsbRuntimeHelper.busOccupied()
+                                    && GeelyUsbRuntimeHelper.bootRecoveryDevice() == null)
                     && GeelyUsbRuntimePolicy.isPowered(GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/power"))
                     && GeelyUsbRuntimePolicy.isHealthy(GeelyUsbRuntimeHelper.text("/sys/class/otg_peripheral/pin_fault/status"));
         } catch (IOException unavailable) { return false; }

@@ -13,6 +13,7 @@ import android.view.Surface
 import androidx.annotation.RequiresApi
 import com.shilapi.xcertplay.airplay.AudioCodecKind
 import com.shilapi.xcertplay.airplay.AudioFormat
+import com.shilapi.xcertplay.airplay.AudioPlaybackPosition
 import com.shilapi.xcertplay.airplay.AudioStreamId
 import com.shilapi.xcertplay.airplay.MediaSink
 import com.shilapi.xcertplay.airplay.MicrophoneConfig
@@ -31,6 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.TimeUnit
+
+private const val MAIN_SCREEN_STREAM_TYPE = 110
 
 /** MediaCodec buffer accessors moved from array to indexed methods in API 21. */
 private fun inputBufferAt(codec: MediaCodec, index: Int): ByteBuffer? =
@@ -187,7 +190,16 @@ internal class AudioFocusCoordinator(
         lease.callbackVersion.incrementAndGet()
         val volume = when (change) {
             AudioManager.AUDIOFOCUS_GAIN -> FULL_VOLUME
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> DUCKED_VOLUME
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK ->
+                if (key.channel == AudioChannel.MEDIA &&
+                    geelyListeners.keys.any { it.channel == AudioChannel.NAVIGATION }) {
+                    // Our separately focused navigation overlays music. Preserve its
+                    // current gain, including an earlier external duck/mute, rather
+                    // than applying another reduction for our own guidance.
+                    geelyVolumes[key] ?: FULL_VOLUME
+                } else {
+                    DUCKED_VOLUME
+                }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
             AudioManager.AUDIOFOCUS_LOSS -> MUTED_VOLUME
             else -> return
@@ -328,6 +340,15 @@ class AndroidMediaSink(
     context: Context? = null,
     private val navigationStreamType: Int = AudioChannelMapper.DEFAULT_NAVIGATION_STREAM_TYPE,
     onScreenStreamActiveChanged: ((Int, Boolean) -> Unit)? = null,
+    /**
+     * Fired once per MAIN-screen readiness epoch, on a decode thread, when the CURRENT main stream
+     * renders a real picture to the surface (MediaCodec.releaseOutputBuffer(render=true), excluding
+     * codec-config and ALT streams). This is the honest "usable video" signal for the single-home-
+     * window gate — NOT screen-stream-active and NOT decoder-submission. The sink OWNS this readiness
+     * (see [mainVideoReady]); the listener is retargetable ([setMainVideoReadyListener]) so an adopting
+     * Activity receives it without capturing the destroyed previous host.
+     */
+    onMainVideoRendered: (() -> Unit)? = null,
     private val mediaBufferMillis: Int = MediaAudioBuffer.DEFAULT_MILLIS,
     /** Enables the H53 wireless-specific AAC decoder and playback recovery behavior. */
     private val h53WirelessAacEnabled: Boolean = false,
@@ -350,6 +371,38 @@ class AndroidMediaSink(
     private val activeScreenTypes = mutableSetOf<Int>()
     private val defaultSurface = surface
     @Volatile private var screenStreamActiveChanged = onScreenStreamActiveChanged
+    private val mainScreenSubmittedFrames = AtomicLong()
+
+    // Sink-owned CURRENT-main-stream reveal readiness (single-home-window gate, ADR-0014). Separate
+    // from the cumulative diagnostic [mainScreenSubmittedFrames]: an epoch advances on every main
+    // stream setup/end, so a replacement main stream must render its OWN picture before readiness,
+    // and a stale/old-epoch decoder's late output is rejected. The listener is retargetable so an
+    // adopting Activity owns it without capturing the destroyed previous host.
+    private val mainReadyLock = Any()
+    private var mainStreamEpoch = 0
+    private var mainReadyEpoch = -1
+    @Volatile private var mainVideoReadyListener = onMainVideoRendered
+
+    /** True iff the CURRENT main-screen stream epoch has rendered a usable picture. Main-only. */
+    fun mainVideoReady(): Boolean = synchronized(mainReadyLock) { mainReadyEpoch == mainStreamEpoch }
+
+    /** Retarget the readiness listener (e.g. when a new Activity adopts a running session). */
+    fun setMainVideoReadyListener(listener: (() -> Unit)?) { mainVideoReadyListener = listener }
+
+    private fun bumpMainStreamEpoch() {
+        synchronized(mainReadyLock) { mainStreamEpoch++ }
+    }
+
+    /** Called from a main decoder on each real picture render, carrying the epoch current when that
+     * decoder was created. Every main stream setup/end bumps the sink epoch AND drops the old decoder
+     * (see [onScreenStreamActive]); a render whose epoch no longer matches the sink epoch is from a
+     * superseded decoder and is rejected, so only the current stream's own render marks it ready, once. */
+    private fun notifyMainPictureRendered(epoch: Int) {
+        val fire = synchronized(mainReadyLock) {
+            if (epoch == mainStreamEpoch && mainReadyEpoch != epoch) { mainReadyEpoch = epoch; true } else false
+        }
+        if (fire) mainVideoReadyListener?.invoke()
+    }
     private val surfaces = ConcurrentHashMap<Int, Surface>()
     private val videoDecoders = ConcurrentHashMap<Int, VideoDecoder>()
     private val mediaAudioTypes = mutableSetOf<AudioStreamId>()
@@ -398,6 +451,9 @@ class AndroidMediaSink(
     fun clearSurface(type: Int, surface: Surface) {
         if (surfaces.remove(type, surface)) videoDecoders[type]?.setSurface(null)
     }
+
+    /** Cumulative picture submissions to the main Surface for this sink. */
+    fun mainScreenSubmittedFrameCount(): Long = mainScreenSubmittedFrames.get()
 
     /**
      * Also decodes stream [type] onto [surface] with its own decoder, one per [key], which
@@ -473,6 +529,15 @@ class AndroidMediaSink(
     }
 
     override fun onScreenStreamActive(type: Int, active: Boolean) {
+        // Advance the main readiness epoch on EVERY main stream setup/end (including a replacement
+        // whose old stream close may not emit active=false), so the next stream must render its own
+        // picture before the projection is revealed. On a setup (active=true) also drop the superseded
+        // decoder so the replacement stream's fresh config rebuilds a decoder bound to the new epoch;
+        // the old decoder's late output is then rejected by notifyMainPictureRendered.
+        if (type == MAIN_SCREEN_STREAM_TYPE) {
+            bumpMainStreamEpoch()
+            if (active) videoDecoders.remove(type)?.close()
+        }
         if (!active) {
             videoRecoveryHandlers.remove(type)
             videoDiagnosticHandlers.remove(type)
@@ -493,6 +558,11 @@ class AndroidMediaSink(
         audioRenderer(id, format).start()
         if (format.audioType == "media") updateMediaAudio(id, true)
     }
+
+    override fun audioPlaybackPositionSource(id: AudioStreamId): (() -> AudioPlaybackPosition?)? =
+        audioRenderers[id]?.playbackPositionSource()
+
+    override fun onAudioFeedbackDiagnostic(message: String) = onAudioDiagnostic(message)
 
     override fun onAudioRtp(id: AudioStreamId, format: AudioFormat, rtp: ByteArray, sample: Int) {
         audioRenderer(id, format).submit(rtp, sample)
@@ -604,9 +674,21 @@ class AndroidMediaSink(
         report = { videoDiagnosticHandlers[type]?.invoke(it) },
         statsLabel = statsLabel,
         performance = performance,
-        traceDirectory = if (performance.stage == "B" && type == 110 && statsLabel == null)
+        traceDirectory = if (performance.stage == "B" && type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null)
             appContext?.let { File(it.getExternalFilesDir(null) ?: it.filesDir, "frame-trace") } else null,
+        submittedFrameCounter = mainScreenSubmittedFrames.takeIf {
+            type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null
+        },
+        onMainPictureRendered = mainRenderCallback(type, statsLabel),
     )
+
+    /** Readiness notify for the main screen stream only, bound to the sink epoch current at decoder
+     * creation; a superseded decoder's late output is rejected by [notifyMainPictureRendered]. */
+    private fun mainRenderCallback(type: Int, statsLabel: String?): (() -> Unit)? {
+        if (type != MAIN_SCREEN_STREAM_TYPE || statsLabel != null) return null
+        val epoch = synchronized(mainReadyLock) { mainStreamEpoch }
+        return { notifyMainPictureRendered(epoch) }
+    }
 
     @Synchronized
     private fun audioRenderer(id: AudioStreamId, format: AudioFormat): AudioRenderer {
@@ -642,6 +724,8 @@ private class VideoDecoder(
     statsLabel: String? = null,
     private val performance: com.shilapi.xcertplay.compat.GeelyMediaOptions,
     traceDirectory: File? = null,
+    private val submittedFrameCounter: AtomicLong? = null,
+    private val onMainPictureRendered: (() -> Unit)? = null,
 ) : Closeable {
     // Diagnostic I/O and formatting stay off receive/decode/UI threads.
     private val traceLog = traceDirectory?.takeIf { RuntimeDiagnostics.enabled() }?.let { directory ->
@@ -673,7 +757,7 @@ private class VideoDecoder(
     )
     private var lastKeyFrameRequestNs = 0L
     // The main screen keeps the historical log format; other screens are labelled.
-    private val stats = VideoStats(statsLabel ?: if (streamType == 110) "" else " stream=$streamType")
+    private val stats = VideoStats(statsLabel ?: if (streamType == MAIN_SCREEN_STREAM_TYPE) "" else " stream=$streamType")
     private val pipeline = VideoPipelineStats(report = { report(it) })
     // Output selection remains scoped to the B hardware candidate.
     private val latestDecodedOutput = performance.stage == "B"
@@ -1081,6 +1165,12 @@ private class VideoDecoder(
         val picture = flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
             !(flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0 && bytes == 0)
         if (picture) {
+            // Cumulative diagnostic (unchanged) + per-epoch main readiness notify. Inside `if (picture)`
+            // so a codec-config output cannot mark readiness; the sink gates to once per epoch.
+            if (render) {
+                submittedFrameCounter?.incrementAndGet()
+                onMainPictureRendered?.invoke()
+            }
             traceIndex?.release(presentationTimeUs, render, submittedNs,
                 if (requested) "output_rejected" else "not_requested")
             pipeline.output(render)
@@ -1185,6 +1275,7 @@ private class AudioRenderer(
     private var mappedChannel: AudioChannel? = null
     private val queue = LinkedBlockingQueue<AudioPacket>(MAX_QUEUED_PACKETS)
     private val h53WirelessAac = usesH53WirelessAac(h53WirelessAacEnabled, format)
+    private val playbackClock = if (h53WirelessAac) PlaybackHeadRtpClock() else null
     // Only the audio worker uses this storage; writePcm completes before the next packet.
     private val aacDiagnostics = if (h53WirelessAac && RuntimeDiagnostics.enabled()) {
         AacDecodeDiagnostics(inspectSamples = false)
@@ -1196,7 +1287,7 @@ private class AudioRenderer(
     @Volatile private var started = false
     private var codec: MediaCodec? = null
     private var softwareOpus: LegacyOpusDecoder? = null
-    private var track: AudioTrack? = null
+    @Volatile private var track: AudioTrack? = null
     private var pcm = ByteArray(64 * 1024)
     private var playbackStarted = false
     private var prebufferBytes = 0
@@ -1230,12 +1321,27 @@ private class AudioRenderer(
     private var underrunsAtPlaybackStart = 0
     private var lastPcmWriteNs = 0L
     private var rebufferCount = 0
+    private var rebufferStartedNs: Long? = null
     private val thread = Thread(::run, "carplay-audio").apply { isDaemon = true }
 
     fun start() {
         if (started) return
         started = true
         thread.start()
+    }
+
+    fun playbackPositionSource(): (() -> AudioPlaybackPosition?)? {
+        val clock = playbackClock ?: return null
+        return {
+            synchronized(clock) {
+                // Track release detaches under the same lock. Writes do not hold this lock.
+                track?.let { clock.advance(it.playbackHeadPosition) }
+                val sampledAtNs = System.nanoTime()
+                clock.rtpSample()?.let {
+                    AudioPlaybackPosition(it, clock.playedFrames, sampledAtNs, aacDiagnostics?.streamId)
+                }
+            }
+        }
     }
 
     fun submit(rtp: ByteArray, sample: Int) {
@@ -1362,7 +1468,7 @@ private class AudioRenderer(
         mappedChannel = selection.channel
         val streamOverride = channelOverride(selection.channel, format.audioType)
         val plan = MediaAudioBuffer.plan(selection.channel == AudioChannel.MEDIA,
-            format.sampleRate, format.channels, minBuffer, mediaBufferMillis)
+            format.sampleRate, format.channels, minBuffer, mediaBufferMillis, h53WirelessAac = h53WirelessAac)
         bytesPerSecond = format.sampleRate * frameBytes
         legacyTrackStreamType = AudioStreamRouting.legacyStreamType(selection.channel, streamOverride)
         trackAttributes = if (modernAudioSupported) {
@@ -1420,7 +1526,10 @@ private class AudioRenderer(
         startThresholdBytes = MediaAudioBuffer.startBytesFor(plan.startBytes, capacityBytes, PREBUFFER_WRITE_CHUNK_BYTES)
         reportAac { "event=track_plan configuredMs=$mediaBufferMillis " +
             "minMs=${minBuffer * 1000L / bytesPerSecond} capacityMs=${capacityBytes * 1000L / bytesPerSecond} " +
-            "startMs=${startThresholdBytes * 1000L / bytesPerSecond}" }
+            "startMs=${startThresholdBytes * 1000L / bytesPerSecond} " +
+            "requestedCapacityMs=${plan.trackBufferBytes * 1000L / bytesPerSecond} " +
+            "requestedTrackBytes=${plan.trackBufferBytes} measuredTrackFrames=$measuredFrames " +
+            "capacityKnown=${measuredFrames > 0} thresholdBytes=$startThresholdBytes rate=${format.sampleRate}" }
         if (h53WirelessAac) {
             report("Audio: wireless PCM buffer requestedTrackBytes=${plan.trackBufferBytes} " +
                 "measuredTrackFrames=$measuredFrames capacityKnown=${measuredFrames > 0} " +
@@ -1760,8 +1869,9 @@ private class AudioRenderer(
                             codec.releaseOutputBuffer(index, false)
                         }
                         if (copied) {
-                            aacDiagnostics?.pcm(pcm, 0, size, info.presentationTimeUs)
-                            writePcm(pcm, 0, size)
+                            val ptsUs = info.presentationTimeUs
+                            aacDiagnostics?.pcm(pcm, 0, size, ptsUs)
+                            writePcm(pcm, 0, size, rtpSample = PlaybackHeadRtpClock.sampleFromPts(ptsUs, format.sampleRate))
                         }
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                         continue
@@ -1787,7 +1897,7 @@ private class AudioRenderer(
         }
     }
 
-    private fun writePcm(data: ByteArray, offset: Int = 0, length: Int = data.size) {
+    private fun writePcm(data: ByteArray, offset: Int = 0, length: Int = data.size, rtpSample: Long? = null) {
         val track = track ?: return
         if (RuntimeDiagnostics.enabled() && (!firstPcmLogged && length > 0)) {
             firstPcmLogged = true
@@ -1825,8 +1935,16 @@ private class AudioRenderer(
                 break
             }
             if (count < writeLength) partialWritesThisWindow++
-            written += count
             val framesWritten = count / frameBytes
+            val clock = playbackClock
+            if (clock != null && rtpSample != null && framesWritten > 0) {
+                synchronized(clock) {
+                    if (clock.recordWrite(totalWrittenFrames, framesWritten, rtpSample + written / frameBytes)) {
+                        clock.advance(track.playbackHeadPosition)
+                    }
+                }
+            }
+            written += count
             totalWrittenFrames += framesWritten
             writtenFramesThisWindow += framesWritten
             bufferProgress.written(count)
@@ -1845,9 +1963,14 @@ private class AudioRenderer(
         underrunsAtPlaybackStart = PortableAudio.underrunCount(track)
         track.play()
         playbackStarted = true
-        reportAac { "event=track_play playState=${track.playState} prebufferBytes=$prebufferBytes " +
-            "thresholdBytes=$startThresholdBytes writtenFrames=$totalWrittenFrames rebuffers=$rebufferCount " +
-            aacDiagnostics?.startupTiming().orEmpty() }
+        reportAac {
+            val now = System.nanoTime()
+            val refillMs = rebufferStartedNs?.let { (now - it) / 1_000_000L } ?: -1
+            rebufferStartedNs = null
+            "event=track_play playState=${track.playState} prebufferBytes=$prebufferBytes " +
+                "thresholdBytes=$startThresholdBytes writtenFrames=$totalWrittenFrames rebuffers=$rebufferCount " +
+                "sampledAtNs=$now refillMs=$refillMs queue=${queue.size} " + aacDiagnostics?.startupTiming().orEmpty()
+        }
     }
 
     private fun maintainPlaybackBuffer() {
@@ -1862,8 +1985,18 @@ private class AudioRenderer(
             prebufferBytes = 0
             rebufferCount++
             if (h53WirelessAac) {
+                val headFrames = track.playbackHeadPosition
+                reportAac {
+                    val now = System.nanoTime()
+                    val lastRx = lastArrivalNs.get()
+                    rebufferStartedNs = now
+                    "event=rebuffer_begin sampledAtNs=$now rebuffers=$rebufferCount " +
+                        "playbackHeadFrames=${headFrames.toLong() and 0xffff_ffffL} totalWrittenFrames=$totalWrittenFrames " +
+                        "queue=${queue.size} sinceRxMs=${if (lastRx == 0L) -1 else (now - lastRx) / 1_000_000L} " +
+                        "maxRxGapMs=${maxArrivalGapMs.get()}"
+                }
                 report("Audio: wireless PCM buffer depleted rebuffers=$rebufferCount " +
-                    "headFrames=${track.playbackHeadPosition} writtenFrames=$totalWrittenFrames")
+                    "headFrames=$headFrames writtenFrames=$totalWrittenFrames")
             }
         }
         // A short final burst may never reach the start threshold. Play it after a bounded wait.
@@ -1890,15 +2023,17 @@ private class AudioRenderer(
             previous?.let { (current - it) and 0xffff_ffffL }
         }
         val queuedFrames = playbackHeadFrames?.let { (totalWrittenFrames - it).coerceAtLeast(0L) }
+        val received = packetsReceived.getAndSet(0)
+        val dropped = packetsDropped.getAndSet(0)
+        val maxRxGap = maxArrivalGapMs.getAndSet(0)
         val line = "audio stats audioType=${format.audioType} channel=$mappedChannel " +
             "routeType=${currentTrack?.let { PortableAudio.routedDeviceType(it) } ?: -1} codec=${format.codec} " +
             "decoder=${if (softwareOpus != null) "software-opus" else if (codec != null) "MediaCodec" else "pcm"} " +
             "trackState=${currentTrack?.state ?: -1} playState=${currentTrack?.playState ?: -1} " +
             "sampleRate=${currentTrack?.sampleRate ?: format.sampleRate} " +
             "trackBufferFrames=${currentTrack?.let { PortableAudio.bufferSizeInFrames(it) } ?: -1} " +
-            "rx=${packetsReceived.getAndSet(0)} " +
-            "dropped=${packetsDropped.getAndSet(0)} underruns=+${underruns - statsLastUnderruns} queue=${queue.size} " +
-            "playing=$playbackStarted maxGapMs=${maxArrivalGapMs.getAndSet(0)} " +
+            "rx=$received dropped=$dropped underruns=+${underruns - statsLastUnderruns} queue=${queue.size} " +
+            "playing=$playbackStarted maxGapMs=$maxRxGap " +
             "sinceRxMs=${if (lastRx == 0L) -1 else (now - lastRx) / 1_000_000L} maxWriteMs=$maxWriteMs " +
             "writtenFrames=$writtenFramesThisWindow totalWrittenFrames=$totalWrittenFrames " +
             "playbackHeadFrames=${playbackHeadFrames ?: -1} playbackAdvanceFrames=${playbackAdvanceFrames ?: -1} " +
@@ -1913,6 +2048,9 @@ private class AudioRenderer(
                 "queue=${queue.size} playState=${currentTrack?.playState ?: -1} " +
                 "pcmQueuedMs=${queuedFrames?.let { frames -> frames * 1000L / format.sampleRate } ?: -1} " +
                 "sinceRxMs=${if (lastRx == 0L) -1 else (now - lastRx) / 1_000_000L} " +
+                "rx=$received dropped=$dropped maxRxGapMs=$maxRxGap rebuffers=$rebufferCount " +
+                "totalWrittenFrames=$totalWrittenFrames playbackHeadFrames=${playbackHeadFrames ?: -1} " +
+                "estimatedQueuedFrames=${queuedFrames ?: -1} " +
                 "writtenFrames=$writtenFramesThisWindow playbackAdvanceFrames=${playbackAdvanceFrames ?: -1} " +
                 "maxWriteMs=$maxWriteMs writeErrors=$writeErrorsThisWindow zeroWrites=$zeroWritesThisWindow " +
                 "partialWrites=$partialWritesThisWindow underrunCounterAvailable=${Build.VERSION.SDK_INT >= 24} ended=$force" }
@@ -1971,8 +2109,7 @@ private class AudioRenderer(
                 // Best effort.
             }
         }
-        val track = track
-        this.track = null
+        val track = synchronized(playbackClock ?: this) { this.track.also { this.track = null } }
         if (track != null) {
             try {
                 track.pause()

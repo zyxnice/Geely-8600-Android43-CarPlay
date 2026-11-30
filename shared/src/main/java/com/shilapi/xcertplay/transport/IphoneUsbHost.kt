@@ -75,9 +75,26 @@ class IphoneUsbHost(
     private val appContext = context.applicationContext
     private val deviceAccess = GeelyUsbDeviceAccess(appContext)
     private val runtimeRecovery = com.shilapi.xcertplay.compat.GeelyUsbRuntimeRecovery(appContext)
+    private val chargeGuard = com.shilapi.xcertplay.compat.GeelyUsbChargeGuard(appContext)
 
     fun prepareWiredDiscovery(): Boolean = runtimeRecovery.prepare()
-    fun stopRuntimeRecovery() = runtimeRecovery.stop()
+    fun initialDiscoveryResult(found: Boolean) = runtimeRecovery.initialDiscoveryResult(found)
+    fun stopRuntimeRecovery() {
+        runtimeRecovery.stop()
+        chargeGuard.close()
+    }
+    fun awaitChargeGuardReleased(): Boolean = chargeGuard.awaitReleased()
+    fun stopChargeGuard() = chargeGuard.close()
+    fun protectWiredSession(device: UsbDevice, onFailure: (IOException) -> Unit) {
+        if (!supportsRuntimeRecovery()) return
+        try {
+            val identity = deviceAccess.identityFor(device)
+            // This guard owns only the H53 OTG charging node on bus 1.
+            if (identity.busNumber == 1) chargeGuard.start(identity, onFailure)
+        } catch (error: IOException) {
+            throw IOException("USB 数据模式保护失败：${error.message}", error)
+        }
+    }
     fun runtimeSummary(): String = runtimeRecovery.summary()
     fun supportsRuntimeRecovery(): Boolean = com.shilapi.xcertplay.compat.GeelyUsbRuntimeRecovery.isEnabled(appContext)
 

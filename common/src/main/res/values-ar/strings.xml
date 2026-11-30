@@ -97,7 +97,9 @@
     <string name="app_permissions">أذونات التطبيق</string>
     <string name="app_settings">إعدادات التطبيق</string>
     <string name="apply_and_reconnect">تطبيق وإعادة الاتصال</string>
-    <string name="apply_reconnects_carplay_for_size_resolution_music_buffer">يعيد التطبيق اتصال CarPlay للحجم والدقة وذاكرة الموسيقى ومعدل الإطارات. تُطبق التغييرات الأخرى في اتصالك التالي.</string>
+    <string name="diplay_display_reconnect_hint">تؤدي تغييرات حجم الشاشة أو الدقة أو معدل الإطارات إلى إعادة الاتصال بـ CarPlay.</string>
+    <string name="diplay_display">الشاشة</string>
+    <string name="diplay_sound">الصوت</string>
     <string name="audio">الصوت</string>
     <string name="audio_routing">توجيه الصوت</string>
     <string name="auto">تلقائي</string>

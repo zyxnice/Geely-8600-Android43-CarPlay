@@ -69,7 +69,7 @@ android {
 }
 
 // app_process on API 18 cannot resolve helper classes from the APK's multidex loader.
-// Compile only the helper and its two pure-Java contracts against the actual API-18 stubs.
+// Compile fixed helper entrypoints and their pure-Java contracts against actual API-18 stubs.
 def geelyHelperClasses = layout.buildDirectory.dir('intermediates/geelyUsbHelper/classes')
 def geelyHelperDex = layout.buildDirectory.dir('intermediates/geelyUsbHelper/dex')
 def geelyHelperAssets = layout.buildDirectory.dir('generated/geelyUsbHelper/assets')
@@ -79,6 +79,11 @@ def compileGeelyUsbHelper = tasks.register('compileGeelyUsbHelper', JavaCompile)
     source files(
         'src/main/java/com/shilapi/xcertplay/compat/GeelyUsbFdHelper.java',
         'src/main/java/com/shilapi/xcertplay/compat/GeelyUsbRuntimeHelper.java',
+        'src/main/java/com/shilapi/xcertplay/compat/GeelyUsbChargeHelper.java',
+        'src/main/java/com/shilapi/xcertplay/compat/GeelyUsbChargePolicy.java',
+        'src/main/java/com/shilapi/xcertplay/compat/GeelyUsbChargeMounts.java',
+        'src/main/java/com/shilapi/xcertplay/compat/GeelyUsbChargeStartup.java',
+        'src/main/java/com/shilapi/xcertplay/compat/GeelyUsbChargeCommand.java',
         'src/main/java/com/shilapi/xcertplay/compat/GeelyKernelNcmUpHelper.java',
         'src/main/java/com/shilapi/xcertplay/compat/GeelyKernelNcmUpPolicy.java',
         'src/main/java/com/shilapi/xcertplay/compat/GeelyVpnConsentHelper.java',

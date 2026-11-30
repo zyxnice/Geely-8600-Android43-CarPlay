@@ -1,6 +1,7 @@
 package com.shilapi.xcertplay.airplay
 
 import android.util.Log
+import com.shilapi.xcertplay.compat.RuntimeDiagnostics
 import com.shilapi.xcertplay.media.VideoFrameTrace
 import com.shilapi.xcertplay.transport.BlockingDuplexByteStream
 import java.io.Closeable
@@ -13,6 +14,14 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Identity of one CarPlay audio stream: the stream type plus its CarPlay audio type. */
 data class AudioStreamId(val type: Int, val audioType: String)
+
+/** RTP position at the playback head, sampled on the receiver's monotonic clock. */
+data class AudioPlaybackPosition(
+    val rtpSample: Long,
+    val playedFrames: Long,
+    val sampledAtNs: Long,
+    val diagnosticStreamId: String? = null,
+)
 
 /** Rendering seam for the decrypted CarPlay media streams. */
 interface MediaSink {
@@ -29,6 +38,9 @@ interface MediaSink {
     fun setVideoDiagnosticHandler(type: Int, handler: (String) -> Unit) {}
     fun onScreenStreamActive(type: Int, active: Boolean) {}
     fun onAudioStarted(id: AudioStreamId, format: AudioFormat, firstSample: Int) {}
+    /** Bind to the renderer just started for this stream. Null means the legacy clock applies. */
+    fun audioPlaybackPositionSource(id: AudioStreamId): (() -> AudioPlaybackPosition?)? = null
+    fun onAudioFeedbackDiagnostic(message: String) {}
     fun onAudioRtp(id: AudioStreamId, format: AudioFormat, rtp: ByteArray, sample: Int) {}
     fun onAudioStopped(id: AudioStreamId) {}
     fun onMicrophoneStarted(id: AudioStreamId, config: MicrophoneConfig) {}
@@ -52,14 +64,20 @@ class CarPlayMediaEngine(
         val audioType: String = "",
     )
 
-    private data class AudioMeta(
+    private class AudioMeta(
         val type: Int,
         val format: AudioFormat,
         val connectionId: Any?,
         val playoutLatencyMs: Int,
-        @Volatile var firstSample: Int? = null,
-        @Volatile var originNs: Long? = null,
+        @Volatile var start: AudioStart? = null,
         @Volatile var nextFeedbackLogNs: Long = Long.MIN_VALUE,
+        @Volatile var latestReceivedRtpSample: Long = -1L,
+    )
+
+    private data class AudioStart(
+        val firstSample: Int,
+        val originNs: Long,
+        val playbackPosition: (() -> AudioPlaybackPosition?)?,
     )
 
     private data class PendingIapTunnel(
@@ -133,6 +151,7 @@ class CarPlayMediaEngine(
                         "screen stream ended type=$type reason=${cause?.message ?: "peer EOF"}",
                     )
                     if (streams.remove(streamKey, screen)) {
+                        session.observeDisconnect(AirPlayDisconnectEvidence.from(AirPlayDisconnectEvidence.Source.VIDEO, cause))
                         sink.onScreenStreamActive(type, false)
                         session.close()
                     }
@@ -170,7 +189,7 @@ class CarPlayMediaEngine(
         )
         val connectionId = stream["streamConnectionID"]
         val latencyMs = (stream["audioLatencyMs"] as? Number)?.toInt() ?: 0
-        if (type == 102 && audioType == "media") {
+        if (RuntimeDiagnostics.enabled() && type == 102 && audioType == "media") {
             Log.i("DiPlay-AAC", "AAC: event=session_timing negotiatedLatencyMs=$latencyMs rate=${format.sampleRate}")
         }
         val meta = AudioMeta(type, format, connectionId, latencyMs)
@@ -183,14 +202,22 @@ class CarPlayMediaEngine(
         val (dataPort, controlPort) = audio.listen(
             object : AudioStream.Listener {
                 override fun onStarted(firstSample: Int) {
-                    meta.firstSample = firstSample
-                    meta.originNs = System.nanoTime()
+                    val originNs = System.nanoTime()
                     sink.onAudioStarted(streamId, format, firstSample)
+                    meta.start = AudioStart(firstSample, originNs, sink.audioPlaybackPositionSource(streamId))
                     microphone?.let { sink.onMicrophoneStarted(streamId, it) }
                 }
 
-                override fun onRtp(rtp: ByteArray, sample: Int) =
+                override fun onRtp(rtp: ByteArray, sample: Int) {
+                    if (RuntimeDiagnostics.enabled() && meta.start?.playbackPosition != null) {
+                        val previous = meta.latestReceivedRtpSample
+                        // Keep the newest decrypted packet in RTP order, including 32-bit wrap.
+                        if (previous == -1L || sample - previous.toInt() > 0) {
+                            meta.latestReceivedRtpSample = sample.toLong() and 0xffff_ffffL
+                        }
+                    }
                     sink.onAudioRtp(streamId, format, rtp, sample)
+                }
 
                 override fun onPacket(
                     wire: ByteArray,
@@ -317,33 +344,64 @@ class CarPlayMediaEngine(
     }
 
     override fun onFeedback(session: AirPlaySession): Map<String, Any?>? {
-        val active = audioMeta.values.toList()
+        val active = audioMeta.entries.filter { it.key.session === session }.map { it.value }
         if (active.isEmpty()) return null
         val streams = active.map { meta ->
             val entry = linkedMapOf<String, Any?>(
                 "type" to meta.type,
                 "sampleRate" to meta.format.sampleRate,
             )
-            val firstSample = meta.firstSample
-            val originNs = meta.originNs
-            if (firstSample != null && originNs != null) {
-                val nowNs = System.nanoTime()
-                val elapsedSec = Math.max(
-                    0.0,
-                    (nowNs - originNs) / 1e9 - meta.playoutLatencyMs / 1000.0,
-                )
-                val firstUnsigned = firstSample.toLong() and 0xffff_ffffL
-                val sampleTime = (firstUnsigned + Math.round(elapsedSec * meta.format.sampleRate)) and
-                    0xffff_ffffL
+            val start = meta.start
+            if (start != null) {
+                val diagnosticsEnabled = RuntimeDiagnostics.enabled()
+                val latestReceived = if (diagnosticsEnabled) meta.latestReceivedRtpSample else -1L
+                val playbackPosition = start.playbackPosition
+                val position = playbackPosition?.invoke()
+                val nowNs = position?.sampledAtNs ?: System.nanoTime()
+                val firstUnsigned = start.firstSample.toLong() and 0xffff_ffffL
+                // Only streams without playback-head feedback need the elapsed-time calculation.
+                val legacySample = if (playbackPosition == null || diagnosticsEnabled) {
+                    val elapsedSec = Math.max(
+                        0.0,
+                        (nowNs - start.originNs) / 1e9 - meta.playoutLatencyMs / 1000.0,
+                    )
+                    (firstUnsigned + Math.round(elapsedSec * meta.format.sampleRate)) and 0xffff_ffffL
+                } else {
+                    firstUnsigned
+                }
+                val sampleTime = when {
+                    position != null -> position.rtpSample
+                    playbackPosition != null -> firstUnsigned // PCM has not reached the playback head yet.
+                    else -> legacySample
+                }
                 entry["streamConnectionID"] = unsignedPlistInteger(meta.connectionId ?: 0L)
                 entry["timestamp"] = session.syncedNtp()
                 entry["timestampRawNs"] = nowNs
                 entry["sampleTime"] = sampleTime
-                if (meta.type == 102 && meta.format.audioType == "media" && nowNs >= meta.nextFeedbackLogNs) {
+                if (diagnosticsEnabled && meta.type == 102 && meta.format.audioType == "media" &&
+                    (playbackPosition != null || nowNs >= meta.nextFeedbackLogNs)
+                ) {
                     meta.nextFeedbackLogNs = nowNs + 5_000_000_000L
-                    Log.i("DiPlay-AAC", "AAC: event=feedback_timing sampledAtNs=$nowNs " +
+                    val source = when {
+                        position != null -> "playback_head"
+                        playbackPosition != null -> "awaiting_playback"
+                        else -> "legacy"
+                    }
+                    val streamTag = position?.diagnosticStreamId?.let { "stream=$it " }.orEmpty()
+                    val rxAheadMs = if (latestReceived >= 0L) {
+                        ((latestReceived - sampleTime).toInt() * 1000L / meta.format.sampleRate).toString()
+                    } else "unknown"
+                    val legacyAheadMs = (legacySample - sampleTime).toInt() * 1000L / meta.format.sampleRate
+                    val line = "AAC: ${streamTag}event=feedback_timing sampledAtNs=$nowNs " +
                         "rate=${meta.format.sampleRate} firstRtpSample=$firstUnsigned " +
-                        "feedbackRtpSample=$sampleTime negotiatedLatencyMs=${meta.playoutLatencyMs}")
+                        "feedbackRtpSample=$sampleTime negotiatedLatencyMs=${meta.playoutLatencyMs} " +
+                        "legacyRtpSample=$legacySample feedbackSource=$source " +
+                        "playbackHeadFrames=${position?.playedFrames ?: -1L} " +
+                        "streamConnectionID=${unsignedPlistDecimal(meta.connectionId ?: 0L)} " +
+                        "latestReceivedRtpSample=$latestReceived rxAheadOfFeedbackMs=$rxAheadMs " +
+                        "legacyAheadOfFeedbackMs=$legacyAheadMs"
+                    Log.i("DiPlay-AAC", line)
+                    if (playbackPosition != null) sink.onAudioFeedbackDiagnostic(line)
                 }
             }
             entry

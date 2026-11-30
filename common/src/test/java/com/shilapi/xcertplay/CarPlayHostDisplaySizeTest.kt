@@ -16,6 +16,8 @@ import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
 import java.time.Duration
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import com.shilapi.xcertplay.host.R
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -52,6 +54,43 @@ class CarPlayHostDisplaySizeTest {
         CarPlayBackgroundSession.clear()
     }
 
+    @Test fun readyPictureExpandsPastTheHomeBarsWithoutRestartingTheSession() {
+        val displayShadow = shadowOf(activity.windowManager.defaultDisplay)
+        displayShadow.setRealWidth(1920)
+        displayShadow.setRealHeight(720)
+        setField("activeDisplaySize", size(1920, 590))
+        setField("airPlayIdentity", AirPlayIdentity.generate())
+        val config = activity.javaClass.getDeclaredMethod("createAirPlayConfig", sizeClass)
+            .apply { isAccessible = true }.invoke(activity, size(1920, 590)) as AirPlayConfig
+        assertEquals("negotiate the final projection canvas before the OEM bars hide", 720,
+            config.main.heightPixels)
+        val startup = activity.javaClass.getDeclaredMethod("projectionStartupSize", sizeClass)
+            .apply { isAccessible = true }.invoke(activity, size(1920, 590))
+        val startupHeight = sizeClass.getDeclaredField("height").apply { isAccessible = true }.getInt(startup)
+        val display = startSession(windowHeight = startupHeight,
+            canvasWidth = config.main.widthPixels, canvasHeight = config.main.heightPixels)
+        setField("activeDisplaySize", size(1920, 590))
+        scheduleSize(1920, 720)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+        assertSame("first-picture chrome expansion retains the session", display, getField("sessionDisplay"))
+        assertEquals(0, getField("restartGeneration"))
+        scheduleSize(1920, 590)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+        assertSame("manual home / restored bars also retain the session", display, getField("sessionDisplay"))
+        assertEquals(0, getField("restartGeneration"))
+    }
+
+    @Test fun projectionNegotiationPreservesNarrowWindowsAndExplicitVisibleBars() {
+        val displayShadow = shadowOf(activity.windowManager.defaultDisplay)
+        displayShadow.setRealWidth(1920)
+        displayShadow.setRealHeight(720)
+        val resolve = activity.javaClass.getDeclaredMethod("projectionStartupSize", sizeClass)
+            .apply { isAccessible = true }
+        assertEquals(size(700, 590), resolve.invoke(activity, size(700, 590)))
+        setField("hideBottomBar", false)
+        assertEquals(size(1920, 590), resolve.invoke(activity, size(1920, 590)))
+    }
+
     @Test fun surroundViewOpenAndCloseKeepsTheNegotiatedCanvas() {
         val display = startSession()
         applySize(1920, 942)
@@ -69,6 +108,63 @@ class CarPlayHostDisplaySizeTest {
         assertSame(display, getField("sessionDisplay"))
         assertEquals(0, getField("restartGeneration"))
         assertEquals(1, keepLogs())
+    }
+
+    @Test fun liveFpsSamplesMainOutputAndClearsWhenDisabledOrStopped() {
+        val overlay = CarPlayFpsOverlay(activity)
+        val sink = AndroidMediaSink()
+        val submitted = AndroidMediaSink::class.java.getDeclaredField("mainScreenSubmittedFrames")
+            .apply { isAccessible = true }.get(sink) as AtomicLong
+        val streams = getField("activeScreenStreamTypes") as MutableSet<*>
+        @Suppress("UNCHECKED_CAST")
+        val streamTypes = streams as MutableSet<Int>
+        setField("fpsOverlay", overlay)
+        setField("sink", sink)
+        val refresh = activity.javaClass.getDeclaredMethod("updateFpsOverlay").apply { isAccessible = true }
+        val looper = shadowOf(Looper.getMainLooper())
+
+        streamTypes.add(110)
+        refresh.invoke(activity)
+        assertEquals(View.GONE, overlay.visibility)
+
+        setField("showLiveFps", true)
+        refresh.invoke(activity)
+        assertEquals(View.VISIBLE, overlay.visibility)
+        assertEquals(activity.getString(R.string.carplay_fps_sampling), overlay.text.toString())
+        submitted.addAndGet(7)
+        looper.idleFor(Duration.ofMillis(249))
+        assertEquals(activity.getString(R.string.carplay_fps_sampling), overlay.text.toString())
+        looper.idleFor(Duration.ofMillis(1))
+        assertEquals(activity.getString(R.string.carplay_fps_value, 28), overlay.text.toString())
+
+        submitted.addAndGet(8)
+        looper.idleFor(Duration.ofMillis(250))
+        assertEquals(activity.getString(R.string.carplay_fps_value, 30), overlay.text.toString())
+        val steadyReading = overlay.text
+        submitted.addAndGet(7)
+        looper.idleFor(Duration.ofMillis(250))
+        assertSame(steadyReading, overlay.text)
+
+        looper.idleFor(Duration.ofMillis(250))
+        assertEquals(activity.getString(R.string.carplay_fps_value, 14), overlay.text.toString())
+        looper.idleFor(Duration.ofMillis(250))
+        assertEquals(activity.getString(R.string.carplay_fps_value, 0), overlay.text.toString())
+
+        setField("showLiveFps", false)
+        refresh.invoke(activity)
+        assertEquals(View.GONE, overlay.visibility)
+        submitted.addAndGet(40)
+        looper.idleFor(Duration.ofMillis(500))
+        assertEquals(activity.getString(R.string.carplay_fps_value, 0), overlay.text.toString())
+        setField("showLiveFps", true)
+        refresh.invoke(activity)
+        assertEquals(activity.getString(R.string.carplay_fps_sampling), overlay.text.toString())
+        looper.idleFor(Duration.ofMillis(250))
+        assertEquals(activity.getString(R.string.carplay_fps_value, 0), overlay.text.toString())
+
+        streamTypes.clear()
+        refresh.invoke(activity)
+        assertEquals(View.GONE, overlay.visibility)
     }
 
     @Test fun connectingInANarrowWindowRebuildsWhenTheCameraCloses() {
@@ -192,7 +288,8 @@ class CarPlayHostDisplaySizeTest {
             AirPlayIdentity.generate(), PairingStore(), object : AirPlaySessionListener {},
             object : AirPlayMediaHandler {}, {})
         try {
-            CarPlayBackgroundSession.store(controller, sink, 1920, 990, Any(), display) {}
+            val target = CarPlayBackgroundSession.Target(true, "02:00:00:00:00:03", "Test iPhone")
+            CarPlayBackgroundSession.store(controller, sink, 1920, 990, Any(), display, target) {}
             val adopted = activity.javaClass.getDeclaredMethod("adoptBackgroundSession")
                 .apply { isAccessible = true }.invoke(activity)
             assertEquals(true, adopted)
@@ -201,6 +298,7 @@ class CarPlayHostDisplaySizeTest {
             assertSame(sink, getField("sink"))
             assertEquals(display, getField("sessionDisplay"))
             assertEquals(display, CarPlayBackgroundSession.snapshot()?.display)
+            assertEquals(target, CarPlayBackgroundSession.connectionTarget())
             assertFalse(controller.isClosed())
             assertEquals(0, getField("restartGeneration"))
             applySize(1920, 990)

@@ -1,5 +1,6 @@
 package com.shilapi.xcertplay
 
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
@@ -27,8 +28,8 @@ import org.robolectric.android.controller.ActivityController
 import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowLog
-import org.robolectric.shadows.ShadowToast
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29])
@@ -63,14 +64,15 @@ class DiPlayStartupTest {
         val activity = controller.get()
 
         assertPreparing(controller)
-        assertTrue(text(activity, R.string.a_familiar_drive).isShown)
+        assertTrue(views(activity.window.decorView).filterIsInstance<TextView>().none {
+            it.text.toString() == activity.getString(R.string.diplay_connection_mode)
+        })
         assertTrue(text(activity, R.string.preparing_mfi_authentication).isShown)
-        assertTrue(button(activity, R.string.connect_phone).isEnabled)
-        assertTrue(button(activity, R.string.connect_with_usb).isEnabled)
+        assertTrue(modeButton(activity, wireless = true).isEnabled)
+        assertTrue(modeButton(activity, wireless = false).isEnabled)
         assertNoNavigation(activity)
 
         click(activity, R.string.settings)
-        assertTrue(text(activity, R.string.your_drive_your_way).isShown)
         assertTrue(button(activity, R.string.open_connection_setup).isShown)
         assertPreparing(controller)
         assertNoNavigation(activity)
@@ -80,11 +82,11 @@ class DiPlayStartupTest {
         val controller = createActivity()
         val activity = controller.get()
 
-        click(activity, R.string.connect_with_usb)
+        clickMode(activity, wireless = false)
         assertEquals(false, field(activity, "pendingConnection"))
         assertNoNavigation(activity)
         repeat(2) {
-            click(activity, R.string.connect_phone)
+            clickMode(activity, wireless = true)
             assertEquals(true, field(activity, "pendingConnection"))
             assertNoNavigation(activity)
         }
@@ -107,8 +109,8 @@ class DiPlayStartupTest {
         assertTrue(context.assets.list("offline-mfi").orEmpty().isEmpty())
         val controller = createActivity()
         val activity = controller.get()
-        click(activity, R.string.connect_with_usb)
-        click(activity, R.string.connect_phone)
+        clickMode(activity, wireless = false)
+        clickMode(activity, wireless = true)
         assertPreparing(controller)
         assertNoNavigation(activity)
 
@@ -120,12 +122,11 @@ class DiPlayStartupTest {
         assertNull(field(activity, "pendingConnection"))
         assertTrue(text(activity, R.string.setup_error_auth).isShown)
         assertTrue(text(activity, R.string.setup_needs_attention).isShown)
-        assertFalse(button(activity, R.string.connect_phone).isEnabled)
+        assertFalse(modeButton(activity, wireless = true).isEnabled)
         assertTrue(ShadowLog.getLogsForTag("DiPlaySetup").single().throwable is FileNotFoundException)
         assertNoNavigation(activity)
 
-        click(activity, R.string.connect_with_usb)
-        assertEquals(activity.getString(R.string.setup_error_auth), ShadowToast.getTextOfLatestToast())
+        assertFalse(modeButton(activity, wireless = false).isEnabled)
         controller.pause().resume()
         shadowOf(Looper.getMainLooper()).idle()
         assertNoNavigation(activity)
@@ -134,7 +135,7 @@ class DiPlayStartupTest {
     @Test fun authenticationWhilePausedWaitsForResumeBeforeOpeningProjection() {
         val controller = createActivity()
         val activity = controller.get()
-        click(activity, R.string.connect_with_usb)
+        clickMode(activity, wireless = false)
         controller.pause()
 
         completeAuthenticationSuccessfully(controller)
@@ -155,7 +156,7 @@ class DiPlayStartupTest {
     @Test fun authenticationCallbackDeliveredAfterDestroyIsIgnored() {
         val controller = createActivity()
         val activity = controller.get()
-        click(activity, R.string.connect_with_usb)
+        clickMode(activity, wireless = false)
         controller.pause().stop()
 
         // Finish the task before shutdown clears it, but deliver its callback after destruction.
@@ -175,8 +176,8 @@ class DiPlayStartupTest {
     @Test fun savedPendingUsbFalseSurvivesRecreationAndOverridesWirelessAutoConnect() {
         AirPlayPersistence.saveWirelessEnabled(context, true)
         val original = createActivity()
-        click(original.get(), R.string.connect_phone)
-        click(original.get(), R.string.connect_with_usb)
+        clickMode(original.get(), wireless = true)
+        clickMode(original.get(), wireless = false)
         assertEquals(false, field(original.get(), "pendingConnection"))
         assertNoNavigation(original.get())
         val state = Bundle()
@@ -283,7 +284,7 @@ class DiPlayStartupTest {
         assertNull(field(activity, "pendingConnection"))
         assertTrue(text(activity, R.string.carplay_connected).isShown)
         assertNoNavigation(activity)
-        click(activity, R.string.open_carplay)
+        click(activity, R.string.diplay_continue_carplay)
         assertProjection(activity, wireless = false)
         assertPreparing(controller)
         assertNull(field(activity, "pendingConnection"))
@@ -295,8 +296,71 @@ class DiPlayStartupTest {
         assertTrue(CarPlayBackgroundSession.active)
     }
 
-    private fun createActivity(state: Bundle? = null): ActivityController<DiPlayActivity> {
-        val controller = Robolectric.buildActivity(DiPlayActivity::class.java)
+    @Test fun switchingPairedPhonesWaitsForTheCurrentSessionToClose() {
+        var completedStop: (() -> Unit)? = null
+        val stopAction: (() -> Unit) -> Unit = { completedStop = it }
+        CarPlayBackgroundSession::class.java.getDeclaredField("stopAction")
+            .apply { isAccessible = true }.set(CarPlayBackgroundSession, stopAction)
+        CarPlayBackgroundSession::class.java.getDeclaredField("target").apply { isAccessible = true }
+            .set(CarPlayBackgroundSession, CarPlayBackgroundSession.Target(true, "02:00:00:00:00:01", "Test iPhone"))
+        CarPlayBackgroundSession.active = true
+        val controller = createActivity()
+        val activity = controller.get()
+        completeAuthenticationSuccessfully(controller)
+
+        val adapter = activity.getSystemService(BluetoothManager::class.java).adapter
+        adapter.enable()
+        val current = adapter.getRemoteDevice("02:00:00:00:00:01")
+        val replacement = adapter.getRemoteDevice("02:00:00:00:00:02")
+        shadowOf(current).setName("Test iPhone")
+        shadowOf(replacement).setName("Other iPhone")
+        shadowOf(adapter).setBondedDevices(setOf(current, replacement))
+
+        click(activity, R.string.diplay_switch_phone)
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        val buttons = views(dialog.window!!.decorView).filterIsInstance<Button>().toList()
+        assertTrue(buttons.any { it.text.contains(activity.getString(R.string.diplay_phone_current)) })
+        buttons.single { it.text == activity.getString(R.string.diplay_switch_to_phone, "Other iPhone") }.performClick()
+        assertTrue(CarPlayBackgroundSession.isStopping())
+        assertTrue(text(activity, R.string.diplay_disconnecting).isShown)
+        assertNoNavigation(activity)
+
+        CarPlayBackgroundSession.clear()
+        requireNotNull(completedStop).invoke()
+        assertProjection(activity, wireless = true)
+        assertEquals(replacement.address, DiPlayPreferences.phoneAddress(activity))
+    }
+
+    @Test fun switchPhoneExtraOpensTheHomePhonePickerAndIsConsumedOnce() {
+        // Host-side switch-phone emits an EXTRA_CHOOSE_PHONE intent (asserted in SingleWindowConnectingTest);
+        // here the home window consumes it on resume and opens the real picker (an in-home AlertDialog)
+        // without needing a transport change, and the one-shot extra is removed so a later resume cannot
+        // re-open it. Default (non-Geely) BT path keeps this adapter-state independent.
+        DiPlayPreferences.saveAutoConnect(context, false)   // isolate the switch-phone route from auto-connect
+        val intent = Intent(context, DiPlayActivity::class.java).putExtra(EXTRA_CHOOSE_PHONE, true)
+        val controller = createActivity(intent = intent)
+        val activity = controller.get()
+
+        assertNotNull("switch-phone must open the picker dialog", ShadowAlertDialog.getLatestAlertDialog())
+        assertFalse("the one-shot extra must be consumed", activity.intent.hasExtra(EXTRA_CHOOSE_PHONE))
+        assertNull("opening the picker must not launch projection", shadowOf(activity).nextStartedActivity)
+
+        // A second resume (e.g. return from the picker/background) must not re-trigger the route.
+        controller.pause().resume()
+        assertFalse("consumed extra must stay consumed across a later resume",
+            activity.intent.hasExtra(EXTRA_CHOOSE_PHONE))
+        assertNull("a later resume must not launch projection", shadowOf(activity).nextStartedActivity)
+    }
+
+    // NOTE: the former "connectRouteCurrentlyStartsASeparateHostActivity_inPlaceGap" anchor is removed.
+    // The persistent home is now CarPlayHostActivity (ADR-0015), so the in-place requirement — the home
+    // shows 打开连接 and connects without launching a separate Activity before a real MAIN frame — is
+    // verified at the host boundary in HostPersistentHomeTest. DiPlayActivity is now a secondary
+    // settings/phone-picker page reached from that host home.
+
+    private fun createActivity(state: Bundle? = null, intent: Intent? = null): ActivityController<DiPlayActivity> {
+        val controller = if (intent != null) Robolectric.buildActivity(DiPlayActivity::class.java, intent)
+            else Robolectric.buildActivity(DiPlayActivity::class.java)
         val activity = controller.get()
         (field(activity, "setupExecutor") as ExecutorService).shutdownNow()
         activity.javaClass.getDeclaredField("setupExecutor").apply { isAccessible = true }
@@ -335,6 +399,17 @@ class DiPlayStartupTest {
 
     private fun assertNoNavigation(activity: DiPlayActivity) {
         assertNull("Authentication must not launch an Activity here", shadowOf(activity).nextStartedActivity)
+    }
+
+    private fun modeButton(activity: DiPlayActivity, wireless: Boolean): Button =
+        views(activity.window.decorView).filterIsInstance<Button>()
+            .single { it.text.startsWith(if (wireless) "Wi-Fi" else "USB") }
+
+    private fun clickMode(activity: DiPlayActivity, wireless: Boolean) {
+        val button = modeButton(activity, wireless)
+        assertTrue(button.isShown)
+        assertTrue(button.isEnabled)
+        assertTrue(button.performClick())
     }
 
     private fun click(activity: DiPlayActivity, textId: Int) {

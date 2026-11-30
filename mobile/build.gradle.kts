@@ -65,8 +65,8 @@ android {
             if (geelyWifiLogComparison) isDebuggable = false
             applicationIdSuffix = ".repair1.geely8600"
             versionNameSuffix = when {
-                geelyWifiQuiet -> "-H53-NOLOG"
-                geelyWifiLogComparison -> "-H53-LOG"
+                geelyWifiQuiet -> null
+                geelyWifiLogComparison -> "-H53-FEEDBACK-HEAD-CAP520-20261119"
                 geelyWifiTrial -> "-H53"
                 geelyPerformanceStage == "off" -> "-H53-USB2"
                 else -> "-H53-USB3-$geelyPerformanceStage"
@@ -74,10 +74,13 @@ android {
             manifestPlaceholders["geelyMediaStage"] = geelyPerformanceStage
             manifestPlaceholders["geelyWifiTrial"] = geelyWifiTrial
             if (geelyWifiQuiet) proguardFiles("wifi-quiet.pro")
-            manifestPlaceholders["geelyTestLabel"] = if (geelyWifiTrial) {
-                "DiPlay 8600 1.1"
-            } else {
-                "@string/geely_usb_app_name"
+            manifestPlaceholders["geelyTestLabel"] = when {
+                geelyWifiQuiet -> "DiPlay 1.2 USB修复测试"
+                // Keep the launcher/display label in step with the shipped version identity. The prior
+                // "DiPlay 8600 1.1" was stale (the 38 LOG build still showed 1.1 on the car). The current
+                // accepted build is 1.2.11-INPLACE / 43 (scripts/geely-inplace-43.init.gradle).
+                geelyWifiTrial -> "DiPlay 8600 1.2.11"
+                else -> "@string/geely_usb_app_name"
             }
             matchingFallbacks += listOf("debug")
         }
@@ -91,6 +94,23 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("geelyUsb")) { variant ->
+        if (geelyWifiQuiet) {
+            variant.outputs.forEach {
+                it.versionCode.set(36)
+                it.versionName.set("1.2.4-USB-TEST")
+            }
+            // Remove only the packaged data for the unused Picnic implementation.
+            variant.packaging.resources.excludes.addAll(
+                "org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties",
+                "org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties",
+                "org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties",
+            )
+        }
     }
 }
 

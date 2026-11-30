@@ -289,13 +289,6 @@ internal class DiPlayTransportRail(
 
     init {
         orientation = VERTICAL
-        addView(context.diPlayLabel(
-            context.getString(R.string.diplay_connection_mode), if (wide) 23f else 17f, DiPlayText, true,
-        ).apply {
-            // Keep the transport tiles in place while omitting the decorative heading.
-            visibility = View.INVISIBLE
-            setPadding(0, 0, 0, context.diPlayDp(10))
-        })
         val modes = if (inline) context.diPlayRow() else context.diPlayColumn()
         listOf(usb, wifi).forEachIndexed { index, tile ->
             modes.addView(tile, if (inline) {

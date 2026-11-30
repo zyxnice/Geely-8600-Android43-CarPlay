@@ -103,6 +103,16 @@ class DiPlayConnectionViewTest {
             val usb = view.buttons().first { it.text.startsWith("USB") }
             val wifi = view.buttons().first { it.text.startsWith("Wi-Fi") }
             val action = view.buttons().first { it.text == context.getString(primary) }
+            val mainCard = (view.getChildAt(1) as ViewGroup).getChildAt(0)
+            val usbBounds = scroll.boundsOf(usb)
+            val wifiBounds = scroll.boundsOf(wifi)
+            val mainBounds = scroll.boundsOf(mainCard)
+            assertEquals("USB top aligns with the main card", mainBounds.top, usbBounds.top)
+            assertEquals("Wi-Fi bottom aligns with the main card", mainBounds.bottom, wifiBounds.bottom)
+            assertTrue("transport cards are equal height within pixel rounding",
+                kotlin.math.abs(usbBounds.height() - wifiBounds.height()) <= 1)
+            assertEquals("only the intended inter-card gap remains", context.diPlayDp(12),
+                wifiBounds.top - usbBounds.bottom)
             assertEquals(height - 20, scroll.boundsOf(wifi).bottom)
             assertTrue(scroll.boundsOf(usb).bottom < scroll.boundsOf(wifi).top)
             assertEquals(height - 20 - context.diPlayDp(32), scroll.boundsOf(action).bottom)

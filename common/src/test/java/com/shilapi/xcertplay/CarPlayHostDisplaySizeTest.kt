@@ -54,6 +54,43 @@ class CarPlayHostDisplaySizeTest {
         CarPlayBackgroundSession.clear()
     }
 
+    @Test fun readyPictureExpandsPastTheHomeBarsWithoutRestartingTheSession() {
+        val displayShadow = shadowOf(activity.windowManager.defaultDisplay)
+        displayShadow.setRealWidth(1920)
+        displayShadow.setRealHeight(720)
+        setField("activeDisplaySize", size(1920, 590))
+        setField("airPlayIdentity", AirPlayIdentity.generate())
+        val config = activity.javaClass.getDeclaredMethod("createAirPlayConfig", sizeClass)
+            .apply { isAccessible = true }.invoke(activity, size(1920, 590)) as AirPlayConfig
+        assertEquals("negotiate the final projection canvas before the OEM bars hide", 720,
+            config.main.heightPixels)
+        val startup = activity.javaClass.getDeclaredMethod("projectionStartupSize", sizeClass)
+            .apply { isAccessible = true }.invoke(activity, size(1920, 590))
+        val startupHeight = sizeClass.getDeclaredField("height").apply { isAccessible = true }.getInt(startup)
+        val display = startSession(windowHeight = startupHeight,
+            canvasWidth = config.main.widthPixels, canvasHeight = config.main.heightPixels)
+        setField("activeDisplaySize", size(1920, 590))
+        scheduleSize(1920, 720)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+        assertSame("first-picture chrome expansion retains the session", display, getField("sessionDisplay"))
+        assertEquals(0, getField("restartGeneration"))
+        scheduleSize(1920, 590)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(600))
+        assertSame("manual home / restored bars also retain the session", display, getField("sessionDisplay"))
+        assertEquals(0, getField("restartGeneration"))
+    }
+
+    @Test fun projectionNegotiationPreservesNarrowWindowsAndExplicitVisibleBars() {
+        val displayShadow = shadowOf(activity.windowManager.defaultDisplay)
+        displayShadow.setRealWidth(1920)
+        displayShadow.setRealHeight(720)
+        val resolve = activity.javaClass.getDeclaredMethod("projectionStartupSize", sizeClass)
+            .apply { isAccessible = true }
+        assertEquals(size(700, 590), resolve.invoke(activity, size(700, 590)))
+        setField("hideBottomBar", false)
+        assertEquals(size(1920, 590), resolve.invoke(activity, size(1920, 590)))
+    }
+
     @Test fun surroundViewOpenAndCloseKeepsTheNegotiatedCanvas() {
         val display = startSession()
         applySize(1920, 942)

@@ -3370,7 +3370,25 @@ class CarPlayHostActivity : ComponentActivity() {
             "Decoder capability query failed error=${error.javaClass.simpleName}")
     }
 
-    private fun createAirPlayConfig(size: DisplaySize): AirPlayConfig {
+    @Suppress("DEPRECATION")
+    private fun projectionStartupSize(windowSize: DisplaySize): DisplaySize {
+        // Home keeps OEM bars until MAIN readiness, but negotiating that temporary height would
+        // restart a working transport as soon as the first picture hides the bars (590 -> 720 on H53).
+        // Reserve the final full-screen canvas without changing the current window chrome. A narrow
+        // camera/multi-window view retains its existing sizing; rotation and explicit bar preferences
+        // still invalidate the session through displayLayoutChanged().
+        if (Build.VERSION.SDK_INT >= 20 && !(hideTopBar && hideBottomBar)) return windowSize
+        val real = android.graphics.Point()
+        windowManager.defaultDisplay.getRealSize(real)
+        return if (real.x == windowSize.width && real.y >= windowSize.height) {
+            DisplaySize(real.x, real.y)
+        } else {
+            windowSize
+        }
+    }
+
+    private fun createAirPlayConfig(windowSize: DisplaySize): AirPlayConfig {
+        val size = projectionStartupSize(windowSize)
         if (!com.shilapi.xcertplay.media.H52VideoCapabilities.supportsHevc()) hevcEnabled = false
         val physical = resolvePhysicalSize(size)
         val baseDisplay = AirPlayDisplayConfig(
@@ -3841,8 +3859,9 @@ class CarPlayHostActivity : ComponentActivity() {
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) return
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress || controller != null) return
         val controllerGeneration = restartGeneration
+        val projectionSize = projectionStartupSize(size)
         val prepared = try {
-            createRuntimeConfig() to createAirPlayConfig(size).copy(
+            createRuntimeConfig() to createAirPlayConfig(projectionSize).copy(
                 mediaPerformance = com.shilapi.xcertplay.compat.GeelyMediaPerformance.load(this),
             )
         } catch (error: IllegalArgumentException) {
@@ -3929,7 +3948,7 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayMediaKeys.attach(this, next)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && airPlayConfig.videoInCar) CarPlayVideo.attach(this, next)
         val display = CarPlaySessionDisplay(airPlayConfig.main.widthPixels, airPlayConfig.main.heightPixels,
-            displayRotation(), hideTopBar, hideBottomBar, size.width, size.height)
+            displayRotation(), hideTopBar, hideBottomBar, projectionSize.width, projectionSize.height)
         sessionDisplay = display
         videoView?.let { updateVideoLayout(it.width, it.height) }
         val target = CarPlayBackgroundSession.Target(

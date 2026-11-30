@@ -112,7 +112,11 @@ internal fun Context.diPlayPageHeader(
             setImageResource(R.drawable.ic_carplay)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(diPlayDp(28), diPlayDp(28)).apply { marginEnd = diPlayDp(8) })
-        addView(diPlayLabel(getString(R.string.diplay), if (wide) 33f else 23f, DiPlayText, true))
+        @Suppress("DEPRECATION")
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }
+            .getOrNull()?.substringBefore('-')?.takeIf { it.isNotBlank() }
+        val title = getString(R.string.diplay) + (version?.let { " $it" } ?: "")
+        addView(diPlayLabel(title, if (wide) 33f else 23f, DiPlayText, true))
     }
     val navigation = diPlayRow()
     listOf(

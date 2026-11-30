@@ -9,6 +9,8 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
+import org.robolectric.Shadows.shadowOf
 import com.shilapi.xcertplay.host.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +24,26 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], qualifiers = "w1280dp-h480dp-mdpi")
 class DiPlayConnectionViewTest {
+    @Suppress("DEPRECATION")
+    @Test fun headerShowsTheInstalledPackageVersionAndKeepsNavigationReachable() {
+        val context = RuntimeEnvironment.getApplication()
+        val info = context.packageManager.getPackageInfo(context.packageName, 0)
+        info.versionName = "9.8.7-QA"
+        shadowOf(context.packageManager).installPackage(info)
+        val header = context.diPlayPageHeader(true, false, {}, {}, {})
+        layout(header, 1920)
+        fun labels(view: View): Sequence<TextView> = when (view) {
+            is TextView -> sequenceOf(view)
+            is ViewGroup -> (0 until view.childCount).asSequence().flatMap { labels(view.getChildAt(it)) }
+            else -> emptySequence()
+        }
+        val title = labels(header).single { it.text.toString() == context.getString(R.string.diplay) + " 9.8.7" }
+        assertEquals(View.VISIBLE, title.visibility)
+        assertTrue(title.measuredWidth > 0)
+        assertTrue((header as ViewGroup).boundsOf(title).right <= header.width)
+        assertEquals(3, header.buttons().count())
+    }
+
     @Test fun widescreenKeepsBothModesAndSessionActionsTogether() {
         val context = RuntimeEnvironment.getApplication()
         val chosen = mutableListOf<Boolean>()

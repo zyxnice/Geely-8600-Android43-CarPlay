@@ -13,9 +13,10 @@ class BootReceiver : BroadcastReceiver() {
         StartupDiagnosticSnapshot.received(context, launchEnabled)
         if (!launchEnabled) return
 
-        // Boot auto-start opens the persistent home shell, which is now CarPlayHostActivity (ADR-0015).
-        // With no connect intent it shows the idle home (no auto-connect) exactly like the launcher icon.
+        // The persistent host owns saved auto-connect policy; mark boot so an already-open idle host
+        // can handle startup too, without treating ordinary returns from settings/home as a new boot.
         val launch = Intent(context, CarPlayHostActivity::class.java).apply {
+            putExtra(EXTRA_BOOT_AUTO_CONNECT, true)
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or

@@ -1,0 +1,18 @@
+// Fixed version identity for reproducing the startup auto-connect 44 build. Overrides the geelyUsb variant OUTPUT
+// identity to the accepted in-place build identity (versionCode 44 / versionName 1.2.12-AUTO) by registering
+// an onVariants callback AFTER the project's own. Does not alter runtime behavior.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(44)
+                        out.versionName.set('1.2.12-AUTO')
+                    }
+                }
+            }
+        }
+    }
+}

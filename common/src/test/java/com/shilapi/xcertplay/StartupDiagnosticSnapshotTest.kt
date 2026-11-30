@@ -38,9 +38,10 @@ class StartupDiagnosticSnapshotTest {
             override fun startActivity(intent: Intent) { launch = intent }
         }
         BootReceiver().onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
-        // Boot opens the persistent home shell, now CarPlayHostActivity (ADR-0015); with no connect
-        // intent it shows the idle home (no auto-connect), same as the launcher icon.
+        // Boot opens the persistent host and marks a startup request. The host owns the existing
+        // auto-connect preference and saved phone; launching alone still is not a successful connection.
         assertEquals(CarPlayHostActivity::class.java.name, launch!!.component!!.className)
+        assertTrue(launch!!.getBooleanExtra(EXTRA_BOOT_AUTO_CONNECT, false))
         assertTrue(launch!!.flags and Intent.FLAG_ACTIVITY_NEW_TASK != 0)
         assertTrue(StartupDiagnosticSnapshot.report(app).contains("launchResult=startActivity-returned"))
     }

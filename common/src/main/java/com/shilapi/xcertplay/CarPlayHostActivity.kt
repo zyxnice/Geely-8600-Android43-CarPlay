@@ -100,6 +100,8 @@ internal const val EXTRA_OFFER_TRANSPORT_SWITCH = "com.shilapi.xcertplay.OFFER_T
  * even when the transport is unchanged — unlike OFFER_TRANSPORT_SWITCH which no-ops on the same transport. */
 internal const val EXTRA_CHOOSE_PHONE = "com.shilapi.xcertplay.CHOOSE_PHONE"
 internal const val EXTRA_TRANSPORT_WIRELESS = "com.shilapi.xcertplay.TRANSPORT_WIRELESS"
+internal const val EXTRA_BOOT_AUTO_CONNECT = "com.shilapi.xcertplay.BOOT_AUTO_CONNECT"
+private const val STATE_STARTUP_AUTO_CONNECT_CONSUMED = "startup_auto_connect_consumed"
 internal const val EXTRA_RETURN_TO_HOST = "com.shilapi.xcertplay.RETURN_TO_HOST"
 
 /**
@@ -403,8 +405,10 @@ class CarPlayHostActivity : ComponentActivity() {
     private var hotspotStatus = HotspotStatus(state = "off")
     private var menuOpen = false
     // Persistent home (ADR-0015): true when the host is showing the idle home shell (launcher/boot entry
-    // with no connect request and no session) and must NOT auto-start a connection. "打开连接" clears it.
+    // with no active connection). Startup policy or "打开连接" leaves idle; resume alone never does.
     private var homeIdle = false
+    // Survives recreation so cancellation cannot be undone by a late/re-delivered boot request.
+    private var startupAutoConnectConsumed = false
     // The user manually returned to the home while a session is alive/ready (Back / return-home). A real
     // MAIN frame is then necessary but NOT sufficient to reveal: the home stays until the user explicitly
     // continues (ADR-0015 R2). Cleared by continue/new-connect/disconnect.
@@ -510,6 +514,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        startupAutoConnectConsumed = savedInstanceState?.getBoolean(STATE_STARTUP_AUTO_CONNECT_CONSUMED) ?: false
         NavigationWidgetUpdater.attach(applicationContext)
         CenterMapOverlay.requestShow = ::showCenterMap
         MapMirrors.sink = mirrorSink
@@ -565,22 +570,48 @@ class CarPlayHostActivity : ComponentActivity() {
         microphoneAvailable =
             com.shilapi.xcertplay.compat.ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         microphonePermissionResolved = microphoneAvailable
-        // Persistent home (ADR-0015): a fresh launcher/boot entry with no USB attach, no explicit connect
-        // request and no reused session shows the IDLE home and waits for 打开连接 — it must NOT auto-start
-        // a connection (that was the version-38 early-fullscreen page jump). USB attach and an explicit
-        // connect intent (EXTRA_TRANSPORT_WIRELESS) still connect immediately.
+        // Keep the same home while startup connects: connecting is independent of revealing projection.
+        // The existing "connect when opened" preference applies to launcher and boot entries too; only
+        // real MAIN readiness may hide the home/OEM bars. Restoring a cancelled home does not retry.
         val launchConnects = intent.action == "android.hardware.usb.action.USB_DEVICE_ATTACHED" ||
             intent.hasExtra(EXTRA_TRANSPORT_WIRELESS)
         if (reusedBackgroundSession) {
+            startupAutoConnectConsumed = true
+            intent.removeExtra(EXTRA_BOOT_AUTO_CONNECT)
             updateDebugOverlays()
         } else if (!launchConnects) {
             homeIdle = true
             updateDebugOverlays()
-        } else if (microphonePermissionResolved) {
-            requestStartupPrerequisites()
+            if (savedInstanceState == null || intent.getBooleanExtra(EXTRA_BOOT_AUTO_CONNECT, false)) {
+                autoConnectSavedPhoneOnStartup()
+            }
         } else {
-            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+            startupAutoConnectConsumed = true
+            intent.removeExtra(EXTRA_BOOT_AUTO_CONNECT)
+            if (microphonePermissionResolved) requestStartupPrerequisites()
+            else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    /** Reuse the saved transport/selected phone, without a second controller or an automatic picker. */
+    private fun autoConnectSavedPhoneOnStartup() {
+        intent.removeExtra(EXTRA_BOOT_AUTO_CONNECT)
+        if (startupAutoConnectConsumed || !DiPlayPreferences.autoConnect(this) || !homeIdle ||
+            CarPlayBackgroundSession.hasSession() || CarPlayBackgroundSession.isStopping() ||
+            handshakeResetInProgress || shuttingDown.get() || menuOpen ||
+            settingsPageSession != null || homePhonePicker.visible) return
+        val geelyBluetooth = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(this)
+        if (wirelessEnabled && !DiPlayPreferences.phoneSelectedForTransport(this, geelyBluetooth)) {
+            appendLog("Startup auto-connect skipped: no selected phone for the saved Bluetooth backend")
+            return
+        }
+        appendLog("Startup auto-connect: saved ${if (wirelessEnabled) "Wi-Fi" else "USB"} transport")
+        startConnection(wirelessEnabled)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(STATE_STARTUP_AUTO_CONNECT_CONSUMED, startupAutoConnectConsumed)
+        super.onSaveInstanceState(outState)
     }
 
     private fun loadPersistedSettings() {
@@ -747,10 +778,12 @@ class CarPlayHostActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val bootAutoConnect = intent.getBooleanExtra(EXTRA_BOOT_AUTO_CONNECT, false)
         // A re-delivered connect request (USB attach or an explicit transport intent, e.g. after the
         // phone picker) leaves the idle home and connects (ADR-0015).
         if (intent.action == "android.hardware.usb.action.USB_DEVICE_ATTACHED" ||
             intent.hasExtra(EXTRA_TRANSPORT_WIRELESS)) {
+            startupAutoConnectConsumed = true
             homeIdle = false
             userHoldingHome = false
         }
@@ -767,7 +800,8 @@ class CarPlayHostActivity : ComponentActivity() {
             finish()
             return
         }
-        syncTransport()
+        if (syncTransport()) return
+        if (bootAutoConnect) autoConnectSavedPhoneOnStartup()
     }
 
     override fun onStart() {
@@ -4246,6 +4280,7 @@ class CarPlayHostActivity : ComponentActivity() {
      * frame (ADR-0015 / ADR-0014). For wireless without a selected phone, open the real picker first. */
     private fun startConnection(wireless: Boolean) {
         if (CarPlayBackgroundSession.isStopping()) return
+        startupAutoConnectConsumed = true
         AirPlayPersistence.saveWirelessEnabled(this, wireless)
         wirelessEnabled = wireless
         wirelessPermissionsReady = !wirelessEnabled || hasRequiredWirelessPermissions()

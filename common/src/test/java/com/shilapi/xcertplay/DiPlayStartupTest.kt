@@ -64,7 +64,7 @@ class DiPlayStartupTest {
         val activity = controller.get()
 
         assertPreparing(controller)
-        assertTrue(text(activity, R.string.diplay_connection_mode).isShown)
+        assertFalse(text(activity, R.string.diplay_connection_mode).isShown)
         assertTrue(text(activity, R.string.preparing_mfi_authentication).isShown)
         assertTrue(modeButton(activity, wireless = true).isEnabled)
         assertTrue(modeButton(activity, wireless = false).isEnabled)

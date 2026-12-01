@@ -1,5 +1,7 @@
 # 吉利 8600 维护仓库
 
+- 2026-12-01 当前实装44/1.2.12-AUTO（业务源3d44ac2，APK767ba58951e4），桌面名diplay、首页DiPlay 1.2.12。Boot/launcher恢复既有auto_connect与已选手机/保存transport；取消、返回及重复启动请求不自动重连。本轮无代理Open点击，已实车自动连接Wi-Fi并提交MAIN首帧，590→720保留会话；用户明确暂不重启，整机冷启动下次验证。scripts/geely-startup-44.init.gradle、docs/AUTO-CONNECT-44-20261201.md；旧43记录仍作为已验收布局基线。
+
 - 2026-11-30 当前实装43/1.2.11-INPLACE（源6afd63a，APK9ecb73adc0e5），用户已确认此次界面验收通过；左侧USB/Wi-Fi总高度与右主卡对齐，标题及占位均移除。复现使用scripts/geely-inplace-43.init.gradle及docs/BUILD.md；发版边界见docs/RELEASE-43-20261130.md。下方旧版本实装状态为历史，不把此次UI验收扩写为USB稳定性通过。
 
 - 2026-11-29 原位首页候选39/1.2.7-INPLACE：launcher/boot为持久CarPlayHostActivity，连接/失败/重试/取消/选机只更新右卡，真实当前MAIN画面且前台/无编辑遮挡才揭示；普通断开排空旧owner后复用首页，忙态禁止切换transport。用户主动设置次页返回原Host，后台/手动home/设置替换session不自动揭示。Windows shared878/common232零失败（shared3跳过）、lint0错误6既有警告、同签名/API18/DEX035/native16字节门通过；实车尚未安装39。此前实装38已被用户否定为两页UI，USB runtime_no_verified_response真因仍需停车取证，诊断消息改善不等于USB已修复。见docs/INPLACE-HOME-20261129.md及ADR-0015；不得自动恢复实车/107操作。

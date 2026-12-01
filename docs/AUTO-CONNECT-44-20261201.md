@@ -17,3 +17,12 @@ BootReceiver只传内部启动标记；Host也支持已有实例收到本次开�
 versionCode44、versionName1.2.12-AUTO，保留API18、原签名、单DEX035及helper、native16字节一致、LOG/无认证固件载荷门禁；不改变USB模式、NCM超时、音频与HUD。BootReceiver→真实Host的回归覆盖已保存Wi-Fi目标、USB、auto关、无手机/后端改变、已有窗口开机请求、用户取消/恢复/重复请求与重建。标题回归使用实际PackageManager版本信息。
 
 离线回归只能证明连接请求和界面/生命周期边界；系统真正开机广播、原厂蓝牙/热点就绪、手机解锁/授权及最终CarPlay画面须实车核验。宿主安装后重新打开APP可以验证无手动Open的启动链路，不能替代实际整机冷启动；不自动重启车机。未安装或未取得实际画面前不宣称自动连接已实车验收。
+
+
+## 2026-12-01 本轮交付结果
+
+Windows shared878/common245零失败（shared3skip），Lint0错误6既有警告，同签名/API18/DEX035/helper/native16等严格门通过。业务源3d44ac25cad8c6f35f9bcf52bc68eb6d8c6e3bff，APK4,087,561字节，SHA-256 `767ba58951e4bba6e3b17a0a70875c04c61c1d55253f06c70390fffb44af60f3`；[已核验OSS包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/diplay-1.2.12-AUTO-44-20261201-767ba58951e4.apk)。上传及匿名完整下载均200并核SHA，车机从OSS下载后覆盖安装，实际/data/app安装包全SHA一致，UID10036/原有数据保留。
+
+启动后没有由代理点击“打开连接”或重新选机，右卡自行发起保存的Wi-Fi连接；用户确认手机在旁边、蓝牙/Wi-Fi开启并允许提示。实际当前进程提交MAIN首帧、进入WirelessActive，真实CarPlay画面已检查；590→720变化走保留1920x720会话路径。首页截图显示DiPlay 1.2.12，桌面应用标签由实际已装相同SHA APK核为diplay。布局沿用已验收43。
+
+用户明确“先不重启，保留新版，冷启动下次验证”，因此本轮只认定APP启动自动连接及本轮Wi-Fi画面通过，不将之描述为整机冷启动通过。未重启车机，不扩写USB重连/稳定性或长时间验证。车辆时钟约比电脑慢一小时，现场证据按当前boot/PID及截图哈希对应，不用主机墙钟时间误判日志陈旧。

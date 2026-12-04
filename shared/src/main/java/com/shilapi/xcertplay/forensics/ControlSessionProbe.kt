@@ -22,9 +22,17 @@ class ControlSessionProbe internal constructor(
     socket: Socket?,
 ) {
     private val socketReference = WeakReference(socket)
+    @Volatile private var threadReference: WeakReference<Thread>? = null
 
     /** The control socket in this process, for same-process TCP_INFO only. */
     fun socket(): Socket? = socketReference.get()
+
+    /** The control thread, for bounded off-thread stack snapshots only. */
+    fun controlThread(): Thread? = threadReference?.get()
+
+    internal fun bindControlThread(thread: Thread) {
+        threadReference = WeakReference(thread)
+    }
 
     @Volatile var localPort: Int = -1; private set
     @Volatile var remotePort: Int = -1; private set

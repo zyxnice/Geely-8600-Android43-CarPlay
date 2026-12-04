@@ -91,6 +91,39 @@ main 合入 `milestone/usb-smooth-userspace-ncm-20261108`，保留已归档的�
 
 产物目录为 `mobile/build/outputs/apk/geelyUsb/`。交付前核对 APK 中的包名、版本、签名、API18/ARMv7 兼容与所选本地认证输入。覆盖安装要求包名和签名一致；发布包及校验值以[本仓库 Releases](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases)说明为准。
 
+## 无人值守取证组件（ADR-0016，分支 feat/unattended-forensics-20261204）
+
+不改变既有构建参数：仍使用 `-PgeelyPerformanceStage=B` 与 geelyUsb 变体。新增内容均为独立产物：
+
+- `libdiplay_forensics.so`（4 ABI，`shared/src/main/jni/Android.mk` 末尾独立模块，`-fvisibility=hidden`）；
+- `assets/geely-forensics/helper.dex`（任务 `:shared:packageGeelyForensicsHelper`，仅 `GeelyForensics{Helper,Capture,Policy,Snapshot}`，
+  android-18 bootclasspath、min-api 18、DEX035）；既有 `assets/geely-usb/helper.dex` 的源码清单与任务未改。
+
+宿主验证（不需要车机）：
+
+```
+./gradlew :shared:testDebugUnitTest :common:testDebugUnitTest -PgeelyPerformanceStage=B
+cc -std=c99 -Wall -Wextra -Werror -I shared/src/main/jni shared/src/main/jni/forensics_socket.c \
+   shared/src/test/native/forensics_socket_test.c -o /tmp/fx_socket && /tmp/fx_socket
+cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -I shared/src/main/jni shared/src/main/jni/forensics_capture.c \
+   shared/src/test/native/forensics_capture_test.c -o /tmp/fx_capture && /tmp/fx_capture /tmp/fx-capture-test
+python3 -m unittest scripts/test_verify_geely_forensics_apk.py
+```
+
+发版门禁（在既有 `verify-geely-usb-apk.ps1` 等之外追加，不替代、不放宽）：
+
+```
+python3 scripts/verify-geely-forensics-apk.py --apk <候选.apk> --baseline-apk <基线.apk> --expect-protected 17 --report gate.json
+```
+
+基线须为同一台机器、同一检出路径构建的不含本组件版本（原生库嵌入构建路径与 build-id，跨机器/跨路径不可逐字节比较）。
+门禁要求：基线全部 `.so` 与 `geely-usb/helper.dex` 逐字节一致；新增仅 4×`libdiplay_forensics.so` + `geely-forensics/helper.dex`；
+forensics 库只导出两个 JNI 入口、导入在 API18 允许表内；helper dex 只含 forensics 四类。
+
+运行时：仅 `RuntimeDiagnostics.enabled()` 且完整 H53 构建时由 Host 启动；配置文件 `files/forensics/config.properties`
+（`limitBytes`、`freeReserveBytes`，缺省 256 MiB / 512 MiB，硬上限 3,000,000,000 字节）。未在车机执行：Dalvik/app_process、
+OEM 桥、AF_PACKET/BPF、降权、API18 dlopen、性能与业务验收；首装后以能力表（每个故障包 `*/capabilities.json`）确认各层状态。
+
 ## 继承的通用构建与打包说明
 
 以下保留源码构建、认证资产与签名边界；通用 debug/release 不替代上面的 8600 车测变体。

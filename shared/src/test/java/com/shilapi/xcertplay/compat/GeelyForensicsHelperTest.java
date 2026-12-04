@@ -304,8 +304,8 @@ public class GeelyForensicsHelperTest {
             assertTrue(first.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 2_000).startsWith("TIMEOUT:"));
             assertEquals("SKIPPED:bridge_busy", second.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 2_000));
             assertEquals("SKIPPED:bridge_busy", second.startCapture(
-                    new GeelyForensicsBridge.CaptureLease(folder.newFolder("c"), NONCE), "wlan0", 1 << 20,
-                    "/data/app-lib/" + GeelyForensicsPolicy.PACKAGE + "-1/libdiplay_forensics.so", 60_000));
+                    new GeelyForensicsBridge.CaptureLease(folder.newFolder("c"), NONCE), "wlan0", 4L << 20, 12, 7000,
+                    "/data/app-lib/" + GeelyForensicsPolicy.PACKAGE + "-1/libdiplay_capture.so", 60_000));
             assertEquals("at most one OEM call in flight", 1, calls.get());
             assertEquals(1, liveBridgeThreads());
         } finally {

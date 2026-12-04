@@ -37,7 +37,7 @@ interface PacketCapture {
      * Optional time-window export: records at or after [fromWallMs], at most [maxBytes] (oldest dropped
      * first). null = not supported, the recorder then copies [freeze] files whole.
      */
-    fun freezeWindow(fromWallMs: Long, maxBytes: Long): List<CaptureExtract>? = null
+    fun freezeWindow(fromMicros: Long, maxBytes: Long): List<CaptureExtract>? = null
 }
 
 /** Runs a fixed command with a deadline, returning its raw stdout (S5 uses `logcat -d`). */
@@ -60,7 +60,8 @@ data class RecorderSettings(
     val minimalBudgetBytes: Long = 1024L * 1024,
     val mediaGapMs: Long = 1_500L,
     val queueCapacity: Int = 512,
-    val sampleHistory: Int = 600,
+    /** >= (preWindow + maxIncident) / (sampleInterval / 2): the final freeze's whole window at incident rate. */
+    val sampleHistory: Int = 1000,
     val logcatTimeoutMs: Long = 3_000L,
     val helperDeadlineMs: Long = 5_000L,
     /** At stop, how long to wait for an unconfirmed helper writer before leaving its output withheld. */
@@ -106,8 +107,10 @@ class IncidentRecorder(
     @Volatile var wakeup: (() -> Unit)? = null
 
     // Worker-thread state below.
-    private val samples = ArrayDeque<String>()
-    private val events = ArrayDeque<String>()
+    private val samples = TimedHistory(settings.sampleHistory)
+    /** Nothing before this was recorded by this generation (a window reaching further back has a gap). */
+    private val recordingStartedNs = monotonic()
+    private val events = TimedHistory(SIGNAL_HISTORY)
     private val lastTrigger = HashMap<TriggerKind, Long>()
     private var lastSampleNs = Long.MIN_VALUE
     private var lastFlushNs = Long.MIN_VALUE
@@ -134,7 +137,9 @@ class IncidentRecorder(
         var maxSessionSerialAtOpen = 0
         val annotations = LinkedHashSet<String>()
         /** Wall time up to which capture records were already exported by the early freeze. */
-        var captureCoveredUntilWallMs = Long.MIN_VALUE
+        var captureCoveredUntilMicros = Long.MIN_VALUE
+        /** The pre-window start first requested (reused while nothing was saved yet). */
+        var captureRequestedFromMicros = Long.MIN_VALUE
     }
 
     val droppedSignals: Long get() = dropped.get()
@@ -183,7 +188,7 @@ class IncidentRecorder(
         while (true) {
             val signal = queue.poll() ?: return
             queued.decrementAndGet()
-            remember(events, "${signal.atNs},${signal.wallMs},${signal.kind},${signal.text.replace(',', ';')}", 400)
+            events.add(signal.atNs, "${signal.atNs},${signal.wallMs},${signal.kind},${signal.text.replace(',', ';')}")
             when (signal.kind) {
                 "connection" -> handleConnectionStage(signal.text)
                 "control_open" -> onJoinWindow(false)
@@ -258,7 +263,7 @@ class IncidentRecorder(
             sample.threadStates.forEach { append(" | ").append(it) }
             probes.forEach { append(" | probe ").append(it.state().describe(now)) }
         }
-        remember(samples, line, settings.sampleHistory)
+        samples.add(now, line)
         sample.triggers.forEach { handleTrigger(it, Signal(now, wall(), "trigger", it.detail, it)) }
     }
 
@@ -267,7 +272,7 @@ class IncidentRecorder(
         val snapshot = ring.snapshot()
         val fresh = snapshot.events.filter { it.sequence > lastFlushedSequence }
         if (fresh.isNotEmpty()) lastFlushedSequence = fresh.last().sequence
-        val lines = fresh.map { "stage," + it.csv() } + samples.toList().takeLast(10).map { "sample,$it" }
+        val lines = fresh.map { "stage," + it.csv() } + samples.lines().takeLast(10).map { "sample,$it" }
         blackBox.append(lines)
     }
 
@@ -285,7 +290,7 @@ class IncidentRecorder(
         if (trigger.kind != TriggerKind.SESSION_END) {
             val last = lastTrigger[trigger.kind]
             if (last != null && now - last < settings.cooldownNs) {
-                remember(events, "$now,${signal.wallMs},cooldown_suppressed,${trigger.kind}", 400)
+                events.add(now, "$now,${signal.wallMs},cooldown_suppressed,${trigger.kind}")
                 return
             }
         }
@@ -383,13 +388,20 @@ class IncidentRecorder(
         bundle.writeText("$phase/control-stages.csv", buildString {
             append(StageEvent.CSV_HEADER).append('\n')
             if (ring == null) append("# hub not installed\n") else {
+                append("# window_since_ns=$sinceNs covered=${ring.windowCovered} oldest_retained_ns=${ring.oldestRetainedNs ?: "UNKNOWN"}")
+                append(if (ring.windowCovered) "\n" else " GAP: events between window start and oldest_retained_ns were overwritten\n")
                 append("# droppedBeforeWindow=${ring.droppedBeforeWindow} unreadableSlots=${ring.unreadableSlots} ")
                 append("droppedByContention=${ring.droppedByContention} writtenTotal=${ring.writtenTotal}\n")
                 ring.events.forEach { append(it.csv()).append('\n') }
             }
         })
-        bundle.writeText("$phase/samples.txt", samples.joinToString("\n", postfix = "\n"))
-        bundle.writeText("$phase/signals.csv", "monotonic_ns,wall_ms,kind,text\n" + events.joinToString("\n", postfix = "\n"))
+        bundle.writeText("$phase/samples.txt", samples.coverage(sinceNs) + "\n" + samples.lines().joinToString("\n", postfix = "\n"))
+        bundle.writeText("$phase/signals.csv", events.coverage(sinceNs) + "\nmonotonic_ns,wall_ms,kind,text\n" +
+            events.lines().joinToString("\n", postfix = "\n"))
+        listOf("control-stages" to (ring?.windowCovered ?: false), "samples" to samples.covers(sinceNs), "signals" to events.covers(sinceNs))
+            .filterNot { it.second }.forEach { bundle.note("$phase/${it.first}", "WINDOW_GAP", "history did not reach window start $sinceNs") }
+        if (recordingStartedNs > sinceNs) bundle.note("$phase/window", "WINDOW_BEFORE_RECORDING_START",
+            "recording_started_ns=$recordingStartedNs window_since_ns=$sinceNs missing_ms=${(recordingStartedNs - sinceNs) / 1_000_000}")
         val probes = installation?.openProbes().orEmpty()
         bundle.writeText("$phase/probes.txt", probes.joinToString("\n", postfix = "\n") { probe ->
             val clock = probe.phoneClock()
@@ -445,25 +457,36 @@ class IncidentRecorder(
         }
         val packets = capture
         val window = packets?.let { source ->
-            // early: the pre-window before the trigger; final: only what the early freeze did not cover.
-            val covered = incident.captureCoveredUntilWallMs
-            val from = if (phase == "early" || covered == Long.MIN_VALUE) wall() - (now - sinceNs) / 1_000_000 else covered
+            // early: the pre-window before the trigger; final: only what was not yet SAVED (the watermark moves
+            // only after a successful copy, to the newest packet actually exported).
+            if (incident.captureRequestedFromMicros == Long.MIN_VALUE)
+                incident.captureRequestedFromMicros = (wall() - (now - sinceNs) / 1_000_000) * 1000
+            val covered = incident.captureCoveredUntilMicros
+            val from = if (covered == Long.MIN_VALUE) incident.captureRequestedFromMicros else covered
             val limit = minOf(bundle.remainingBytes / 2, CAPTURE_PHASE_MAX_BYTES)
-            val startedWall = wall()
             runCatching { source.freezeWindow(from, limit) }.getOrElse {
                 bundle.note("$phase/capture", "ERROR", "freezeWindow:${it.javaClass.simpleName}:${it.message ?: ""}")
                 emptyList()
-            }?.also { incident.captureCoveredUntilWallMs = startedWall }
+            }
         }
         if (packets == null) bundle.note("$phase/capture", "UNAVAILABLE", "no_capture_backend")
         else if (window != null) {
             if (window.isEmpty()) bundle.note("$phase/capture", "EMPTY", packets.status())
             window.forEach { extract ->
                 val relative = "$phase/capture/${extract.name}"
-                runCatching { extract.open().use { bundle.copyStream(relative, it, extract.status) } }
-                    .onFailure { bundle.note(relative, "READ_ERROR", "${it.javaClass.simpleName}:${it.message ?: ""}") }
-                runCatching { extract.postCheck() }.getOrElse { "POST_CHECK_ERROR:${it.javaClass.simpleName}" }
-                    ?.let { bundle.note(relative, "CHANGED_DURING_COPY", it) }
+                try {
+                    val copied = runCatching { extract.open().use { bundle.copyStream(relative, it, extract.status) } }
+                        .getOrElse { bundle.note(relative, "READ_ERROR", "${it.javaClass.simpleName}:${it.message ?: ""}"); "READ_ERROR" }
+                    val last = extract.lastMicros
+                    if ((copied == "OK" || copied.startsWith("OK_NOT_SYNCED")) && last != null) {
+                        incident.captureCoveredUntilMicros = maxOf(incident.captureCoveredUntilMicros, last + 1)
+                    } else if (extract.name == "capture-window.pcap") {
+                        bundle.note(relative, "WINDOW_GAP", "not_saved copy=$copied last=${last ?: "NONE"}; coverage not advanced")
+                    }
+                    if (extract.status.contains("GAP:")) bundle.note(relative, "WINDOW_GAP", extract.status.substringAfter("GAP:").take(200))
+                } finally {
+                    runCatching { extract.close() }
+                }
             }
         } else {
             val frozen = runCatching { packets.freeze() }
@@ -521,9 +544,29 @@ class IncidentRecorder(
         }
     }
 
-    private fun remember(target: ArrayDeque<String>, line: String, limit: Int) {
-        target.addLast(line)
-        while (target.size > limit) target.removeFirst()
+    /** Bounded history that knows what it evicted, so a window can be reported as complete or gapped. */
+    private class TimedHistory(private val limit: Int) {
+        private val times = ArrayDeque<Long>()
+        private val entries = ArrayDeque<String>()
+        var evicted = 0L; private set
+        private var newestEvictedNs = Long.MIN_VALUE
+
+        fun add(timeNs: Long, line: String) {
+            times.addLast(timeNs); entries.addLast(line)
+            while (entries.size > limit) {
+                newestEvictedNs = maxOf(newestEvictedNs, times.removeFirst())
+                entries.removeFirst()
+                evicted++
+            }
+        }
+
+        fun lines(): List<String> = entries.toList()
+
+        /** Nothing at or after [sinceNs] was evicted. */
+        fun covers(sinceNs: Long): Boolean = evicted == 0L || newestEvictedNs < sinceNs
+
+        fun coverage(sinceNs: Long): String = "# window_since_ns=$sinceNs covered=${covers(sinceNs)} evicted=$evicted " +
+            "oldest_retained_ns=${times.firstOrNull() ?: "NONE"} newest_evicted_ns=${if (evicted == 0L) "NONE" else newestEvictedNs}"
     }
 
     private fun myPid(): Int = try {
@@ -537,6 +580,8 @@ private val STAGE = Regex("stage=(?:CarPlayStatus\\$)?([A-Za-z]+)")
 
 /** Caps given to the root helper; it must not write more bytes/files than these. */
 const val HELPER_MAX_BYTES = 4L * 1024 * 1024
+/** Recent queued signals kept for the incident's signals.csv. */
+const val SIGNAL_HISTORY = 2000
 /** Upper bound of header-only pcap exported per freeze phase (also at most half the bundle's remainder). */
 const val CAPTURE_PHASE_MAX_BYTES = 12L * 1024 * 1024
 const val HELPER_MAX_FILES = 32

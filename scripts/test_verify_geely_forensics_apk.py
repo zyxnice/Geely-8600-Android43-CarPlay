@@ -41,7 +41,7 @@ class GateTest(unittest.TestCase):
 
     def baseline(self):
         return {name: data for name, data in self.entries.items()
-                if "diplay_forensics" not in name and "geely-forensics" not in name}
+                if "diplay_forensics" not in name and "diplay_capture" not in name and "geely-forensics" not in name}
 
     def run_gate(self, candidate, baseline=None):
         return gate.verify(self.apk("candidate.apk", candidate), self.apk("baseline.apk", baseline or self.baseline()))
@@ -91,9 +91,15 @@ class GateTest(unittest.TestCase):
         library = self.entries["lib/armeabi-v7a/libdiplay_forensics.so"]
         problems, detail = gate.check_library("armeabi-v7a", library)
         self.assertEqual(problems, [])
+        self.assertNotIn("unlinkat", detail["imports"])
+        capture = self.entries["lib/armeabi-v7a/libdiplay_capture.so"]
+        problems, detail = gate.check_library("armeabi-v7a", capture, library=gate.CAPTURE_LIBRARY)
+        self.assertEqual(problems, [])
         self.assertIn("socket", detail["imports"])
-        problems, _ = gate.check_library("armeabi-v7a", library, allow=gate.IMPORT_ALLOW - {"socket"})
+        problems, _ = gate.check_library("armeabi-v7a", capture, allow=gate.CAPTURE_IMPORT_ALLOW - {"socket"}, library=gate.CAPTURE_LIBRARY)
         self.assertTrue(any("allow-list" in problem and "socket" in problem for problem in problems))
+        problems, _ = gate.check_library("armeabi-v7a", capture)  # capture imports are NOT allowed in the app library
+        self.assertTrue(any("allow-list" in problem for problem in problems))
         problems, _ = gate.check_library("x86", library)
         self.assertTrue(any("does not match x86" in problem for problem in problems))
         other = self.entries["lib/armeabi-v7a/libxcertplay_i2c.so"]

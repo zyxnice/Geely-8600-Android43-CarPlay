@@ -20,7 +20,7 @@ class GeelyForensicsBackends(
     interface Bridge {
         fun status(): String
         fun snapshot(output: File, pid: Int, tids: IntArray, maxBytes: Long, timeoutMillis: Long): String
-        /** Capture launcher over the same bridge; [library] is the installed libdiplay_forensics.so. */
+        /** Capture launcher over the same bridge; [library] is the installed libdiplay_capture.so (root helper only). */
         fun captureLauncher(privateDirectory: File, library: String): GeelyPacketCapture.Launcher
         /** No OEM call of this process in flight (process-wide, across bridge instances). */
         fun writerIdle(): Boolean = GeelyForensicsBridge.flightIdle()
@@ -34,8 +34,10 @@ class GeelyForensicsBackends(
         override fun captureLauncher(privateDirectory: File, library: String) = object : GeelyPacketCapture.Launcher {
             override fun newNonce(): String = GeelyForensicsBridge.CaptureLease.newNonce()
             override fun lease(nonce: String): GeelyPacketCapture.Lease = LeaseAdapter(GeelyForensicsBridge.CaptureLease(privateDirectory, nonce))
-            override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, lifetimeMillis: Long): String =
-                bridge.startCapture((lease as LeaseAdapter).lease, interfaceName, segmentBytes, library, lifetimeMillis)
+            override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, maxSegments: Int,
+                controlPort: Int, lifetimeMillis: Long): String =
+                bridge.startCapture((lease as LeaseAdapter).lease, interfaceName, segmentBytes, maxSegments, controlPort, library, lifetimeMillis)
+            override fun alive(nonce: String): Boolean? = GeelyForensicsBridge.writerAlive(nonce)
         }
     }
 
@@ -92,7 +94,7 @@ class GeelyForensicsBackends(
         val bridge = bridge(context, store)
         val status = bridge.status()
         if (status != "OK") return UnavailableCapture(status)
-        val library = File(context.applicationInfo.nativeLibraryDir ?: "", "libdiplay_forensics.so").path
+        val library = File(context.applicationInfo.nativeLibraryDir ?: "", "libdiplay_capture.so").path
         return GeelyPacketCapture(store, bridge.captureLauncher(privateDirectory(context.filesDir), library))
     }
 

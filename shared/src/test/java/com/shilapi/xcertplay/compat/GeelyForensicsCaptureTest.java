@@ -20,12 +20,12 @@ import static org.junit.Assert.*;
 public class GeelyForensicsCaptureTest {
     private static final String NONCE = "0123456789abcdef0123456789abcdef";
     private static final String BOOT = "01234567-89ab-cdef-0123-456789abcdef";
-    private static final String LIBRARY = "/data/app-lib/" + GeelyForensicsPolicy.PACKAGE + "-1/libdiplay_forensics.so";
+    private static final String LIBRARY = "/data/app-lib/" + GeelyForensicsPolicy.PACKAGE + "-1/libdiplay_capture.so";
     @Rule public TemporaryFolder folder = new TemporaryFolder();
 
     private static String[] valid() {
         return new GeelyForensicsPolicy.Capture(GeelyForensicsPolicy.Capture.RUN, NONCE, BOOT, 10036, "wlan0",
-                24L << 20, new File(LIBRARY), 12L * 3600 * 1000).arguments();
+                4L << 20, new File(LIBRARY), 12L * 3600 * 1000, 7000, 12).arguments();
     }
 
     @Test public void captureProtocolAcceptsOnlyTheFixedForm() throws Exception {
@@ -41,10 +41,19 @@ public class GeelyForensicsCaptureTest {
                 + "/forensics/capture/capture-ffffffffffffffffffffffffffffffff"));
         assertRejected("forensics_segment", replace(valid(), 7, "1024"));
         assertRejected("forensics_segment", replace(valid(), 7, Long.toString((128L << 20) + 1)));
-        assertRejected("forensics_library_path", replace(valid(), 8, "/data/data/" + GeelyForensicsPolicy.PACKAGE + "/files/libdiplay_forensics.so"));
-        assertRejected("forensics_library_path", replace(valid(), 8, "/data/app-lib/other.pkg-1/libdiplay_forensics.so"));
+        assertRejected("forensics_library_path", replace(valid(), 8, "/data/data/" + GeelyForensicsPolicy.PACKAGE + "/files/libdiplay_capture.so"));
+        assertRejected("forensics_library_path", replace(valid(), 8, "/data/app-lib/other.pkg-1/libdiplay_capture.so"));
+        assertRejected("forensics_library_path", replace(valid(), 8, "/data/app-lib/" + GeelyForensicsPolicy.PACKAGE + "-1/libdiplay_forensics.so"));
         assertRejected("forensics_lifetime", replace(valid(), 9, Long.toString(24L * 3600 * 1000 + 1)));
         assertRejected("forensics_app_uid", replace(valid(), 4, "0"));
+        assertRejected("forensics_control_port", replace(valid(), 10, "0"));
+        assertRejected("forensics_control_port", replace(valid(), 10, "70000"));
+        assertRejected("forensics_segments", replace(valid(), 11, "1"));
+        assertRejected("forensics_segments", replace(valid(), 11, "65"));
+        assertRejected("forensics_segments", replace(replace(valid(), 7, Long.toString(128L << 20)), 11, "5")); // > 512 MiB live
+        assertRejected("forensics_arguments", java.util.Arrays.copyOf(valid(), 10));
+        assertEquals(7000, parsed.controlPort);
+        assertEquals(12, parsed.maxSegments);
     }
 
     @Test public void leaseIsRewrittenInPlaceWithAFixedWidthCounterAndCancelTruncatesFirst() throws Exception {
@@ -79,7 +88,7 @@ public class GeelyForensicsCaptureTest {
                     : GeelyForensicsPolicy.CAPTURE_LAUNCHED_TOKEN + "\n";
         });
         GeelyForensicsBridge.CaptureLease lease = new GeelyForensicsBridge.CaptureLease(directory, NONCE);
-        assertEquals("LAUNCHED", bridge.startCapture(lease, "wlan0", 24L << 20, LIBRARY, 3_600_000));
+        assertEquals("LAUNCHED", bridge.startCapture(lease, "wlan0", 4L << 20, 12, 7000, LIBRARY, 3_600_000));
         assertEquals(2, commands.size());
         assertTrue(commands.get(0), commands.get(0).contains(GeelyForensicsCapture.ENTRY_POINT + " 'capture-check' "));
         assertTrue(commands.get(0), commands.get(0).endsWith(" 2>/dev/null"));
@@ -98,23 +107,47 @@ public class GeelyForensicsCaptureTest {
             return GeelyForensicsPolicy.FAILED_TOKEN + "forensics_library_owner\n";
         });
         GeelyForensicsBridge.CaptureLease lease = new GeelyForensicsBridge.CaptureLease(directory, NONCE);
-        assertEquals("FAILED:forensics_library_owner", bridge.startCapture(lease, "wlan0", 24L << 20, LIBRARY, 3_600_000));
+        assertEquals("FAILED:forensics_library_owner", bridge.startCapture(lease, "wlan0", 4L << 20, 12, 7000, LIBRARY, 3_600_000));
         assertEquals(1, commands.size());
         assertFalse(lease.file().exists());
         assertEquals("ERROR:forensics_interface",
-                bridge.startCapture(new GeelyForensicsBridge.CaptureLease(directory, NONCE), "eth0", 24L << 20, LIBRARY, 3_600_000));
+                bridge.startCapture(new GeelyForensicsBridge.CaptureLease(directory, NONCE), "eth0", 4L << 20, 12, 7000, LIBRARY, 3_600_000));
         assertEquals("invalid requests never reach the OEM bridge", 1, commands.size());
     }
 
     @Test public void captureCommandsFitAtMaximumArgumentLengths() throws Exception {
         String[] arguments = new GeelyForensicsPolicy.Capture(GeelyForensicsPolicy.Capture.CHECK, NONCE, BOOT, 19999, "softap99",
-                128L << 20, new File("/data/app-lib/" + GeelyForensicsPolicy.PACKAGE + "-999/libdiplay_forensics.so"),
-                24L * 3600 * 1000).arguments();
+                8L << 20, new File("/data/app-lib/" + GeelyForensicsPolicy.PACKAGE + "-999/libdiplay_capture.so"),
+                24L * 3600 * 1000, 65535, 64).arguments();
         GeelyForensicsPolicy.Capture.parse(arguments);
         String launch = GeelyForensicsBridge.captureLaunchCommand(replace(arguments, 0, GeelyForensicsPolicy.Capture.RUN));
         assertTrue(launch.length() + " bytes", launch.length() + 1 <= 900);
         try { GeelyForensicsBridge.command("com.example.Other", arguments, ""); fail(); }
         catch (IOException expected) { assertEquals("helper_entry_point", expected.getMessage()); }
+    }
+
+    /** S7 P2: a launch that did not confirm is reported as such (a writer may exist), never as success. */
+    @Test public void aLaunchWithoutTheTokenIsUnconfirmedNotFailedOrLaunched() throws Exception {
+        File directory = folder.newFolder("geely-forensics");
+        GeelyForensicsBridge bridge = bridge(directory, command ->
+                command.contains(" 'capture-check' ") ? GeelyForensicsPolicy.CAPTURE_READY_TOKEN : "sh: something\n");
+        GeelyForensicsBridge.CaptureLease lease = new GeelyForensicsBridge.CaptureLease(directory, NONCE);
+        assertEquals("LAUNCH_UNCONFIRMED:no_token", bridge.startCapture(lease, "wlan0", 4L << 20, 12, 7000, LIBRARY, 3_600_000));
+        assertFalse("lease cancelled", lease.file().exists());
+    }
+
+    /** Liveness by the run's nonce in /proc/<pid>/cmdline (independent of a pid the shell may not report). */
+    @Test public void writerLivenessIsFoundByTheNonceInAnyProcessCommandLine() throws Exception {
+        File proc = folder.newFolder("proc");
+        File self = new File(proc, "1234");
+        self.mkdirs();
+        Files.write(new File(self, "cmdline").toPath(), ("/system/bin/app_process\0/system/bin\0"
+                + GeelyForensicsCapture.ENTRY_POINT + "\0capture\0" + GeelyForensicsPolicy.PRIVATE_DIRECTORY + "/capture-" + NONCE + ".lease\0").getBytes("UTF-8"));
+        new File(proc, "self").mkdirs();
+        assertEquals(Boolean.TRUE, GeelyForensicsBridge.writerAlive(proc, NONCE));
+        assertEquals(Boolean.FALSE, GeelyForensicsBridge.writerAlive(proc, "ffffffffffffffffffffffffffffffff"));
+        assertEquals("unknown is never 'gone'", null, GeelyForensicsBridge.writerAlive(new File(folder.getRoot(), "absent"), NONCE));
+        assertEquals(Boolean.FALSE, GeelyForensicsBridge.writerAlive(proc, "not-a-nonce"));
     }
 
     private static GeelyForensicsBridge bridge(File directory, GeelyForensicsBridge.Transport transport) {

@@ -104,10 +104,22 @@ class StageRing(capacityPowerOfTwo: Int = DEFAULT_CAPACITY) {
             if (time < sinceNs) continue
             events.add(StageEvent(sequence, time, (header ushr 32).toInt(), header.toInt(), a, b, c))
         }
+        // Coverage of [sinceNs, now]: complete only if nothing was ever overwritten, or the oldest
+        // retained event is not newer than the window start. An unreadable oldest slot is not proof.
+        val oldest = if (start < end) oldestTime(start) else null
+        val covered = start == 0L || (oldest != null && oldest <= sinceNs)
         return Snapshot(
             events, droppedBeforeWindow = start, unreadableSlots = torn, writtenTotal = end,
-            droppedByContention = contention.get(),
+            droppedByContention = contention.get(), oldestRetainedNs = oldest, windowCovered = covered,
         )
+    }
+
+    private fun oldestTime(sequence: Long): Long? {
+        val base = ((sequence and mask) * FIELDS).toInt()
+        val before = slots.get(base)
+        if (before != sequence + 1) return null
+        val time = slots.get(base + 1)
+        return if (slots.get(base) == before) time else null
     }
 
     data class Snapshot(
@@ -119,6 +131,10 @@ class StageRing(capacityPowerOfTwo: Int = DEFAULT_CAPACITY) {
         val writtenTotal: Long,
         /** Cumulative events a writer dropped instead of touching a busy/newer slot. */
         val droppedByContention: Long,
+        /** Time of the oldest event still in the ring (null if none or unreadable). */
+        val oldestRetainedNs: Long? = null,
+        /** True only if no event of the requested window was overwritten (otherwise: a gap). */
+        val windowCovered: Boolean = true,
     )
 
     companion object {

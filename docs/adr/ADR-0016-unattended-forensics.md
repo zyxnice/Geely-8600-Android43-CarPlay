@@ -1,9 +1,9 @@
 # ADR-0016：车机本地无人值守取证（控制阶段探针、受限存储、固定 helper 与仅报头抓包）
 
-- 状态：Proposed（宿主实现与测试中；实机能力、性能、真实业务验收未执行）
+- 状态：Proposed（S1–S8 宿主实现与测试完成，待父会话最终独立审查；实机能力、性能、真实业务验收未执行）
 - 日期：2026-12-04
 - 作者：Claude（zyx Mac，实现）
-- 最后修改：2026-12-04
+- 最后修改：2026-12-04（S8）
 - 关联：`docs/aegis/work/2026-12-04-unattended-forensics/20-checkpoint.md`；ADR-0001/0013（固定 helper 与租约模式）
 
 ## 上下文
@@ -22,16 +22,30 @@
    数据写入预分配的无锁环（原子序号 + 每槽戳），控制线程不加锁、不做 I/O、不分配字符串。
 2. **独立看门狗线程**只读原子状态，按控制进度与阶段耗时在 EOF 之前触发；触发只做读取（不重连、不发探针、
    不改 socket 选项、不碰蓝牙/热点）。
-3. **统一配额存储**：本模块所有文件位于 `files/forensics/` 下，写入前预留；预留总和 + 实测占用 + 既有诊断日志占用
-   ≤ 配置上限（默认 256 MiB，钳制在 3,000,000,000 字节以内），且分区可用空间 − 预留 ≥ 512 MiB。
-   故障包先写 `.tmp`，manifest 最后写，再原子 rename；启动时恢复遗留。清理只针对本模块命名规则内的非符号链接条目。
-4. **固定 uid0 helper**沿用既有 OEM 桥模式（固定入口、deadline、nonce、boot_id、路径校验、无任意命令），
-   以独立资产 `geely-forensics/helper.dex` 交付；只读取内核栈、dmesg、系统 logcat、`dumpsys wifi`、/proc/net 并原样保存。
-5. **独立 native 组件** `libdiplay_forensics.so`：同进程控制 socket 的 TCP_INFO（端点校验后才采用）；
-   由 helper 以 root 加载的 AF_PACKET 抓包：BPF 限目标，用户态再解析报头边界，**只保存到 TCP 头末尾**，
-   记录原始 wire length；pcap 双文件循环、预留计入配额、租约心跳超时即退出。
-6. **构建校验**：新增 `scripts/verify-geely-forensics-apk.py`，以基线 APK 对比既有全部 `.so` 和 `geely-usb/helper.dex`
-   必须逐字节一致，只允许新增声明的 forensics 资产并单独校验。既有校验脚本不修改、不放宽。
+3. **统一配额存储**：本模块所有文件位于 `files/forensics/` 下，写入前预留（物理块与目录项计费）；预留 + 实测 + 既有诊断
+   生产者 ≤ 配置上限（默认 256 MiB，钳制在 3,000,000,000 字节以内），且分区可用 − 全部开放承诺 − 生产者未兑现余量 ≥ 512 MiB。
+   既有生产者按 `max(实际, 正常上界)` 计（`LegacyProducers`，上界依据各自源码）：会话日志 8 份（写前阈值 512 KiB + 单条 ≤2101 B）、
+   wifi-disconnects（AtomicFile 新旧并存）、B 阶段 frame-trace（64 MiB 目录上限）、marker 启用的 audio-captures（生产者无跨会话上限，
+   如实报告 ENABLED_UNBOUNDED）。故障包先写 `.tmp`，manifest 最后写并 fsync，再原子 rename；启动恢复只重命名。
+   清理只针对本模块命名规则内的非符号链接条目。helper 程序文件（dex、VM 缓存、租约）界定为代码，不计入诊断上限，但打开前做
+   分区下限检查。
+4. **固定 uid0 helper**沿用既有 OEM 桥模式（固定入口、deadline、nonce、boot_id、路径校验、无任意命令），以独立资产
+   `geely-forensics/helper.dex` 交付；root 只读收集（线程栈/wchan/stat、dmesg、logcat main+system、`dumpsys wifi`、/proc/net）
+   进内存，降为 app uid 后以 O_EXCL|O_NOFOLLOW 写入 store 预留的 `forensics/helper/out-<nonce>`，每个文件前复查租约；
+   结果结构化为 OK/DEGRADED/FAILED。写者退出得到确认后才移入故障包；未确认则留在包外并保留预留，直到进程级在途调用结束。
+   OEM 调用进程级单飞（跨 Bridge 实例与 runtime 代次）。
+5. **独立 native 组件** `libdiplay_forensics.so`（仅导出两 JNI 入口，导入限 API18 已用符号）：同进程控制 socket 的 TCP_INFO
+   （dup 固定后校验完整四元组再取样，返回后复查 Java socket 未关闭）；helper 以 root 打开 AF_PACKET（cBPF 仅 IPv4/IPv6、
+   内核拷贝 ≤192 B）、绑定热点接口后完全降权（setgroups/setresgid/setresuid）再打开输出；用户态解析报头边界，
+   **只保存到最后一个已识别报头末尾**，记录原始 wire length；pcap（LINUX_SLL）A/B 段循环、预留计入配额、租约计数 10 s 不变即退出。
+   故障包按时间窗导出 pcap（early：触发前 120 s；final：early 未覆盖部分），超预算丢最旧并注明实际起点。
+6. **构建校验**：新增 `scripts/verify-geely-forensics-apk.py`（附自测），以基线 APK 对比既有全部 `.so` 和 `geely-usb/helper.dex`
+   必须逐字节一致，只允许新增声明的 forensics 资产并单独校验（ELF 导出/导入/DT_NEEDED、helper dex 类集合）。既有校验脚本不修改、不放宽。
+   原生库嵌入构建路径与 build-id，逐字节比较须在同一机器同一检出路径构建的基线与候选之间进行。
+7. **窗口完整性**：阶段环、采样与信号历史均报告窗口是否完整；被覆盖或早于记录开始的部分写为 WINDOW_GAP /
+   WINDOW_BEFORE_RECORDING_START，不以较短窗口冒充完整。
+8. **接线与门控**：仅 `RuntimeDiagnostics.enabled()` 且完整 H53 构建时由 Host `onCreate` 启动（进程级、幂等、在自身 worker 上初始化），
+   Host 真正结束时停止；控制器连接诊断与 Wi-Fi 媒体守卫报告以非阻塞入队转发。不改变 CarPlay 业务、蓝牙路由、USB、热点、固件与认证。
 
 ## 后果
 
@@ -56,3 +70,4 @@
 ## 变更历史
 
 - 2026-12-04：Claude 建立（Proposed），按 AUTHORIZATION.txt 修正方案中的预算、原日志与抓包报头要求。
+- 2026-12-04：按 S1–S8 实现与各轮独立审查整改更新决策 3–8（既有生产者预算、helper 输出确认、进程级单飞、抓包细节、门禁、窗口完整性、接线）。

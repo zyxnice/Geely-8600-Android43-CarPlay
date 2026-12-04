@@ -4,30 +4,43 @@ import java.io.File
 import java.net.NetworkInterface
 
 /**
- * Header-only capture managed by the app (S7). The root helper writes a two-segment pcap ring into
- * `forensics/capture/capture-<nonce>` (a store reservation sized 2 x segment + status + entries) and
- * keeps running only while [heartbeat] renews its lease (the runtime's dedicated heartbeat thread,
- * once per second); [stop] cancels the lease so the helper exits within ~250 ms.
+ * Header-only, target-only capture managed by the app (S7). Each run writes numbered append-only pcap
+ * segments into `forensics/capture/capture-<nonce>` under ONE store reservation that covers all live
+ * segments, the pinned-segment headroom of a freeze and the status file.
  *
- * A start that cannot run (no hotspot interface yet, helper refused, bridge busy) is retried from the
- * heartbeat every [retryMillis] with a new nonce and directory; the previous capture directory of this
- * module is removed first (owned names only, links never followed).
+ * Lifecycle (driven by [heartbeat] on the runtime's dedicated heartbeat thread):
+ * - STARTING: `LAUNCHED` only means the shell forked. The run is RUNNING only when the helper's
+ *   nonce-tagged status.txt says `state=RUNNING`; FAILED/EXITED or no confirmation within
+ *   [startConfirmMillis] ends it (with the helper's stage/errno).
+ * - RUNNING: the lease is renewed every heartbeat; the helper status is checked every 5 s; a changed
+ *   control port (listener fallback) retargets with a new run.
+ * - STOPPING: the lease is cancelled, but the reservation and directory are KEPT until the writer is
+ *   confirmed gone: a terminal status for this nonce and no live process carrying the nonce, or no such
+ *   process at all. If liveness is unknown (/proc unreadable) only the terminal status or the helper's
+ *   own lifetime backstop releases it. Leftover directories of earlier generations are adopted the same
+ *   way (by the nonce in their name) - never deleted while their writer may run.
  */
 class GeelyPacketCapture(
     private val store: ForensicsStore,
     private val launcher: Launcher,
-    private val segmentBytes: Long = defaultSegmentBytes(store.limitBytes),
+    private val segmentBytes: Long = DEFAULT_SEGMENT_BYTES,
+    private val maxSegments: Int = defaultSegments(store.limitBytes),
     private val retryMillis: Long = 30_000L,
     private val lifetimeMillis: Long = 12L * 60 * 60 * 1000,
+    private val startConfirmMillis: Long = 10_000L,
+    private val stopConfirmMillis: Long = 2_000L,
     private val interfaces: () -> List<String> = ::hotspotInterfaces,
+    private val controlPort: () -> Int = { com.shilapi.xcertplay.forensics.ForensicsHub.controlListenerPort },
     private val clock: () -> Long = System::currentTimeMillis,
 ) : ManagedCapture {
-    /** Seam over the bridge (start + lease) so the lifecycle is host-testable. */
+    /** Seam over the bridge so the lifecycle is host-testable. */
     interface Launcher {
         fun newNonce(): String
         fun lease(nonce: String): Lease
-        /** Returns "LAUNCHED" or a failure text. */
-        fun start(lease: Lease, interfaceName: String, segmentBytes: Long, lifetimeMillis: Long): String
+        /** "LAUNCHED", "LAUNCH_UNCONFIRMED:<why>" (a writer may exist) or a text meaning nothing was launched. */
+        fun start(lease: Lease, interfaceName: String, segmentBytes: Long, maxSegments: Int, controlPort: Int, lifetimeMillis: Long): String
+        /** Is a process carrying [nonce] alive? null = unknown. */
+        fun alive(nonce: String): Boolean?
     }
 
     interface Lease {
@@ -35,91 +48,156 @@ class GeelyPacketCapture(
         fun cancel()
     }
 
-    private class Active(val nonce: String, val directory: File, val lease: Lease, val reservation: Reservation, val interfaceName: String)
+    private enum class Phase { STARTING, RUNNING, STOPPING }
+
+    private class Run(
+        val nonce: String,
+        val directory: File,
+        val lease: Lease?,
+        val reservation: Reservation?,
+        val interfaceName: String,
+        val port: Int,
+        val startedMs: Long,
+    ) {
+        var phase = Phase.STARTING
+        var reason = ""
+        var stoppingSinceMs = 0L
+    }
 
     private val lock = Any()
-    @Volatile private var active: Active? = null
-    /** Ring of the most recent run; stays readable after the helper stopped, until the next start. */
-    @Volatile private var lastRun: Active? = null
+    private val runs = ArrayList<Run>()
+    @Volatile private var current: Run? = null
+    /** Directory of the newest run; readable after it stopped, until the next start removes it. */
+    @Volatile private var lastRun: Run? = null
     @Volatile private var state = "NOT_STARTED"
     @Volatile private var stopped = false
     private var nextAttemptMs = 0L
     private var lastStatusCheckMs = 0L
 
+    val reservedRuns: Int get() = synchronized(lock) { runs.count { it.reservation != null && !it.reservation.released } }
+
     override fun status(): String {
-        val current = active ?: return state
-        return "$state iface=${current.interfaceName} segmentBytes=$segmentBytes helper=[${helperStatus(current.directory)}]"
+        val run = current ?: return "$state unconfirmed_stopping=${synchronized(lock) { runs.size }}"
+        return "$state iface=${run.interfaceName} port=${run.port} segmentBytes=$segmentBytes maxSegments=$maxSegments " +
+            "helper=[${helperStatus(run.directory)}]"
     }
 
-    override fun start() {
-        synchronized(lock) { attempt() }
-    }
+    override fun start() = synchronized(lock) { attempt() }
 
     override fun heartbeat() {
         synchronized(lock) {
-            if (stopped) return
-            val current = active
-            if (current == null) {
-                if (clock() >= nextAttemptMs) attempt()
-                return
-            }
-            runCatching { current.lease.renew() }.onFailure { end(current, "LEASE_FAILED:${it.javaClass.simpleName}") }
             val now = clock()
-            if (now - lastStatusCheckMs >= 5_000L) {
-                lastStatusCheckMs = now
-                val helper = helperStatus(current.directory)
-                // The helper rewrites status.txt each second; STOPPED means its loop ended (lease, lifetime, error).
-                if (helper.startsWith("state=STOPPED")) end(current, "HELPER_STOPPED:" + field(helper, "reason"))
+            current?.let { run ->
+                if (run.phase != Phase.STOPPING) runCatching { run.lease?.renew() }.onFailure { stopping(run, "lease_failed:${it.javaClass.simpleName}") }
+                when (run.phase) {
+                    Phase.STARTING -> {
+                        val helper = parse(helperStatus(run.directory))
+                        when {
+                            helper["nonce"] == run.nonce && helper["state"] == "RUNNING" -> { run.phase = Phase.RUNNING; state = "RUNNING"; lastStatusCheckMs = now }
+                            helper["nonce"] == run.nonce && helper["state"] in TERMINAL ->
+                                stopping(run, "START_FAILED:stage=${helper["stage"]},errno=${helper["errno"]}")
+                            now - run.startedMs > startConfirmMillis -> stopping(run, "START_UNCONFIRMED:no_running_status_within_${startConfirmMillis}ms")
+                        }
+                    }
+                    Phase.RUNNING -> if (now - lastStatusCheckMs >= 5_000L) {
+                        lastStatusCheckMs = now
+                        val helper = parse(helperStatus(run.directory))
+                        when {
+                            helper["state"] in TERMINAL -> stopping(run, "HELPER_${helper["state"]}:${helper["stage"]}")
+                            launcher.alive(run.nonce) == false -> stopping(run, "WRITER_GONE")
+                            controlPort() != run.port -> { stopping(run, "RETARGET:port=${controlPort()}"); nextAttemptMs = now }
+                        }
+                    }
+                    Phase.STOPPING -> Unit
+                }
             }
+            confirmStopped(now)
+            if (!stopped && current == null && now >= nextAttemptMs) attempt()
         }
     }
 
+    /** Cancels the run; waits a bounded time for confirmation; unconfirmed runs stay reserved. */
     override fun stop() {
         synchronized(lock) {
             stopped = true
-            active?.let { end(it, "STOPPED") }
+            current?.let { stopping(it, "STOPPED") }
+        }
+        val end = clock() + stopConfirmMillis
+        while (clock() < end) {
+            synchronized(lock) { confirmStopped(clock()) }
+            if (synchronized(lock) { runs.isEmpty() }) break
+            Thread.sleep(50)
         }
     }
 
-    /** Whole current segments (diagnostic fallback); incidents use [freezeWindow]. */
+    /** Whole retained segments of the newest run (fallback only; incidents use [freezeWindow]). */
     override fun freeze(): List<File> {
-        val current = active ?: lastRun ?: return emptyList()
-        return segments(current.directory)
+        val run = current ?: lastRun ?: return emptyList()
+        return run.directory.listFiles().orEmpty().filter { it.name.startsWith("seg-") && it.isFile && !FileSafety.isSymlink(it) }.sortedBy { it.name }
     }
 
-    override fun freezeWindow(fromWallMs: Long, maxBytes: Long): List<CaptureExtract>? {
-        val current = active ?: lastRun ?: return null
-        val rotationsBefore = field(helperStatus(current.directory), "rotations")
-        val plan = PcapWindow.plan(segments(current.directory), fromWallMs, maxBytes)
-        val extract = CaptureExtract(
+    override fun freezeWindow(fromMicros: Long, maxBytes: Long): List<CaptureExtract>? {
+        val run = current ?: lastRun ?: return null
+        val plan = PcapWindow.plan(PcapWindow.pin(run.directory), fromMicros, maxBytes)
+        val window = CaptureExtract(
             name = "capture-window.pcap",
-            status = "${plan.status} records=${plan.records} bytes=${plan.bytes} iface=${current.interfaceName}",
-            open = { plan.open() },
-            postCheck = {
-                val after = field(helperStatus(current.directory), "rotations")
-                if (after != rotationsBefore) "ROTATED_DURING_COPY rotations_before=$rotationsBefore after=$after" else null
-            },
+            status = "${plan.status} records=${plan.records} bytes=${plan.bytes} iface=${run.interfaceName} port=${run.port} run=${run.phase}",
+            open = { if (plan.header == null) java.io.ByteArrayInputStream(ByteArray(0)) else plan.open() },
+            lastMicros = plan.lastMicros,
+            close = { plan.close() },
         )
-        val helperState = File(current.directory, "status.txt")
-        return if (plan.header == null) listOf(extract.copy(open = { java.io.ByteArrayInputStream(ByteArray(0)) }))
-        else listOf(extract) + listOfNotNull(helperState.takeIf { it.isFile }?.let { status ->
-            CaptureExtract("capture-helper-status.txt", "OK", { status.inputStream() }, { null })
+        val helperState = File(run.directory, "status.txt")
+        return listOf(window) + listOfNotNull(helperState.takeIf { it.isFile && !FileSafety.isSymlink(it) }?.let { status ->
+            CaptureExtract("capture-helper-status.txt", "OK", { status.inputStream() }, null, {})
         })
     }
 
-    private fun attempt() {
-        if (stopped || active != null) return
+    private fun stopping(run: Run, why: String) {
+        runCatching { run.lease?.cancel() }
+        run.phase = Phase.STOPPING
+        run.reason = why
+        run.stoppingSinceMs = clock()
+        if (current === run) current = null
+        state = why
         nextAttemptMs = clock() + retryMillis
+    }
+
+    /** Releases runs whose writer is confirmed gone; deletes their directory unless it is the newest run's. */
+    private fun confirmStopped(now: Long) {
+        val done = runs.filter { run ->
+            if (run.phase != Phase.STOPPING) return@filter false
+            val alive = launcher.alive(run.nonce)
+            val terminal = parse(helperStatus(run.directory))["state"] in TERMINAL
+            alive == false || (alive == null && (terminal || now - run.stoppingSinceMs > lifetimeMillis + 60_000L))
+        }
+        done.forEach { run ->
+            run.reservation?.release()
+            runs.remove(run)
+            if (run !== lastRun) FileSafety.deleteOwned(run.directory)
+        }
+    }
+
+    private fun attempt() {
+        if (stopped || current != null) return
+        val now = clock()
+        adoptLeftovers(now)
+        // Never stack runs: a new writer starts only after every earlier one is confirmed gone (capture is down
+        // meanwhile; the state says so and incident windows show the gap).
+        if (runs.any { it.phase == Phase.STOPPING }) {
+            state = "WAITING_FOR_PREVIOUS_WRITER_EXIT:" + runs.filter { it.phase == Phase.STOPPING }.joinToString(",") { it.reason }
+            return // re-checked every heartbeat: the new run starts as soon as the old writer is confirmed gone
+        }
+        nextAttemptMs = now + retryMillis
         val candidates = runCatching { interfaces() }.getOrElse { emptyList() }
         val chosen = choose(candidates)
         if (chosen == null) {
             state = "UNAVAILABLE:no_hotspot_interface candidates=${candidates.joinToString(",")}"
             return
         }
-        removeOwnStaleDirectories()
+        val port = controlPort()
         val nonce = launcher.newNonce()
         val directory = File(store.capture, "capture-$nonce")
-        val reservation = store.reserve(2 * segmentBytes + 8 * store.blockBytes + 4096, listOf(directory), "capture").reservation
+        val reservation = store.reserve(reservationBytes(), listOf(directory), "capture").reservation
         if (reservation == null) {
             state = "UNAVAILABLE:store_refused ${store.lastRefusal}"
             return
@@ -131,50 +209,69 @@ class GeelyPacketCapture(
         }
         val result = runCatching {
             reservation.mkdirs(directory)
-            launcher.start(lease, chosen, segmentBytes, lifetimeMillis)
+            launcher.start(lease, chosen, segmentBytes, maxSegments, port, lifetimeMillis)
         }.getOrElse { "ERROR:${it.javaClass.simpleName}" }
-        if (result != "LAUNCHED") {
-            runCatching { lease.cancel() }
-            reservation.release()
-            FileSafety.deleteOwned(directory)
-            state = "START_FAILED:$result"
-            return
+        val run = Run(nonce, directory, lease, reservation, chosen, port, now)
+        when {
+            result == "LAUNCHED" -> {
+                // The previous run's directory is only removed once a new run exists and its writer is gone.
+                lastRun?.takeIf { old -> runs.none { it === old } && old.directory != directory }?.let { FileSafety.deleteOwned(it.directory) }
+                runs += run
+                current = run
+                lastRun = run
+                state = "STARTING"
+            }
+            result.startsWith("LAUNCH_UNCONFIRMED") -> {
+                runs += run
+                stopping(run, "START_FAILED:$result")
+            }
+            else -> {
+                runCatching { lease.cancel() }
+                reservation.release()
+                FileSafety.deleteOwned(directory)
+                state = "START_FAILED:$result"
+            }
         }
-        active = Active(nonce, directory, lease, reservation, chosen).also { lastRun = it }
-        lastStatusCheckMs = clock()
-        state = "RUNNING"
     }
 
-    private fun end(current: Active, why: String) {
-        runCatching { current.lease.cancel() }
-        // The directory stays (counted by the store scan) until the next start removes it.
-        current.reservation.release()
-        active = null
-        state = why
-        nextAttemptMs = clock() + retryMillis
+    /** Capture directories of earlier generations: removed only when their writer is confirmed gone. */
+    private fun adoptLeftovers(now: Long) {
+        val known = runs.map { it.directory.name }.toSet() + listOfNotNull(lastRun?.directory?.name)
+        store.capture.listFiles().orEmpty()
+            .filter { OwnedNames.capture.matches(it.name) && it.name !in known && !FileSafety.isSymlink(it) }
+            .forEach { directory ->
+                val nonce = directory.name.removePrefix("capture-")
+                when (launcher.alive(nonce)) {
+                    false -> FileSafety.deleteOwned(directory)
+                    else -> {
+                        val hold = store.reserve(reservationBytes(), listOf(directory), "capture:leftover").reservation
+                        runs += Run(nonce, directory, null, hold, "unknown", 0, now).also {
+                            it.phase = Phase.STOPPING
+                            it.reason = "LEFTOVER_WRITER_MAY_RUN"
+                            it.stoppingSinceMs = now
+                        }
+                    }
+                }
+            }
     }
 
-    private fun removeOwnStaleDirectories() {
-        store.capture.listFiles()?.filter { OwnedNames.capture.matches(it.name) && it.name != active?.directory?.name }
-            ?.forEach { FileSafety.deleteOwned(it) }
-        lastRun = null
-    }
-
-    private fun segments(directory: File): List<File> =
-        listOf(File(directory, "ring-A.pcap"), File(directory, "ring-B.pcap"))
-            .filter { it.isFile && !FileSafety.isSymlink(it) }
+    /** Live segments + pinned headroom of one freeze (phase max + one segment) + status/entries. */
+    fun reservationBytes(): Long =
+        maxSegments * segmentBytes + CAPTURE_PHASE_MAX_BYTES + segmentBytes + (maxSegments + 4) * store.blockBytes + 4096
 
     private fun helperStatus(directory: File): String = runCatching {
         val file = File(directory, "status.txt")
-        if (!file.isFile || FileSafety.isSymlink(file)) "MISSING" else file.readText().take(600).trim()
+        if (!file.isFile || FileSafety.isSymlink(file)) "MISSING" else file.readText().take(1200).trim()
     }.getOrElse { "UNREADABLE:${it.javaClass.simpleName}" }
 
     companion object {
         private val PREFERENCE = listOf("ap", "softap", "swlan", "wlan")
         private val NAME = Regex("^(wlan|ap|softap|swlan)[0-9]{1,2}$")
+        private val TERMINAL = setOf("EXITED", "FAILED")
+        const val DEFAULT_SEGMENT_BYTES = 4L * 1024 * 1024
 
-        /** At 256 MiB: 24 MiB segments (two = 48 MiB, about 10 min of header-only CarPlay traffic). */
-        fun defaultSegmentBytes(limitBytes: Long): Long = (limitBytes * 3 / 32).coerceIn(1L shl 20, 64L shl 20)
+        /** Live segments: about 3/16 of the budget (48 MiB at 256 MiB = 12 x 4 MiB), 2..64 segments. */
+        fun defaultSegments(limitBytes: Long): Int = (limitBytes * 3 / 16 / DEFAULT_SEGMENT_BYTES).toInt().coerceIn(2, 64)
 
         internal fun choose(candidates: List<String>): String? {
             val valid = candidates.filter { NAME.matches(it) }
@@ -182,8 +279,8 @@ class GeelyPacketCapture(
             return null
         }
 
-        internal fun field(status: String, key: String): String =
-            status.split(' ').firstOrNull { it.startsWith("$key=") }?.substringAfter('=') ?: "MISSING"
+        internal fun parse(status: String): Map<String, String> =
+            status.split(' ', '\n').mapNotNull { token -> token.indexOf('=').takeIf { it > 0 }?.let { token.substring(0, it) to token.substring(it + 1) } }.toMap()
 
         /** Up, non-loopback interfaces with an IPv4 address and a hotspot-style name. */
         fun hotspotInterfaces(): List<String> = runCatching {
@@ -196,10 +293,14 @@ class GeelyPacketCapture(
     }
 }
 
-/** One stream to place in an incident (`<phase>/capture/<name>`), with a check run after the copy. */
-data class CaptureExtract(
+/**
+ * One stream to place in an incident (`<phase>/capture/<name>`). [lastMicros] is the newest packet it
+ * contains (coverage advances to it only after a successful copy); [close] releases pinned segments.
+ */
+class CaptureExtract(
     val name: String,
     val status: String,
     val open: () -> java.io.InputStream,
-    val postCheck: () -> String?,
+    val lastMicros: Long?,
+    val close: () -> Unit,
 )

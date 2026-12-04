@@ -530,6 +530,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         initializeSessionLog()
+        startForensics()
         lastConfiguration = Configuration(resources.configuration)
         darkMode = nightModeOrNull(resources.configuration.uiMode) ?: false
         advancedAudioChannelMappingSupported =
@@ -1168,6 +1169,8 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // Only a Host that is really closing ends the forensics generation (not a configuration change).
+        if (isFinishing && !isChangingConfigurations) runCatching { com.shilapi.xcertplay.forensics.ForensicsRuntime.stop() }
         homePhonePicker.dispose()
         vpnConsentRecovery?.stop()
         clusterMonitor?.stop()
@@ -5179,6 +5182,19 @@ class CarPlayHostActivity : ComponentActivity() {
             if (text.toString() != summary) text = summary
             visibility = if (summary.isEmpty()) View.GONE else View.VISIBLE
         }
+    }
+
+    /**
+     * Unattended forensics (ADR-0016): process-wide, idempotent, setup on its own worker thread.
+     * Only with runtime diagnostics on the verified H53 build; never touches CarPlay behaviour.
+     */
+    private fun startForensics() {
+        if (!RuntimeDiagnostics.enabled() || !com.shilapi.xcertplay.compat.GeelyForensicsBridge.platformSupported()) return
+        runCatching {
+            com.shilapi.xcertplay.forensics.ForensicsRuntime.start(
+                applicationContext, com.shilapi.xcertplay.forensics.GeelyForensicsBackends(),
+            )
+        }.onFailure { Log.w(TAG, "Forensics runtime unavailable: ${it.javaClass.simpleName}") }
     }
 
     private fun initializeSessionLog() {

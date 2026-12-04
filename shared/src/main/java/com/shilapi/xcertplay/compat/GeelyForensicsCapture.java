@@ -22,7 +22,7 @@ public final class GeelyForensicsCapture {
     private GeelyForensicsCapture() { }
 
     static native int nativeRun(String interfaceName, String directory, String lease, String nonce, int appUid,
-            long segmentBytes, long leaseTimeoutMs, long maxLifetimeMs, byte[] reason);
+            int controlPort, long segmentBytes, int maxSegments, long leaseTimeoutMs, long maxLifetimeMs, byte[] reason);
 
     public static void main(String[] arguments) {
         final long backstop = arguments.length == GeelyForensicsPolicy.Capture.ARGUMENTS
@@ -48,7 +48,7 @@ public final class GeelyForensicsCapture {
             } else {
                 byte[] reason = new byte[64];
                 int result = nativeRun(request.interfaceName, request.directory.getPath(), request.lease.getPath(),
-                        request.nonce, request.appUid, request.segmentBytes,
+                        request.nonce, request.appUid, request.controlPort, request.segmentBytes, request.maxSegments,
                         GeelyForensicsPolicy.CAPTURE_LEASE_TIMEOUT_MS, request.maxLifetimeMs, reason);
                 line = (result == 0 ? GeelyForensicsPolicy.OK_TOKEN : GeelyForensicsPolicy.FAILED_TOKEN) + reason(reason);
             }

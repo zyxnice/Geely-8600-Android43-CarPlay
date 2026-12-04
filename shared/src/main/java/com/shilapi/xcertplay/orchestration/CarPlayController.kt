@@ -1065,6 +1065,8 @@ class CarPlayController(
                 // Only the selected wireless phone is isolated; USB never enters this path.
                 wirelessMediaGuard = com.shilapi.xcertplay.media.GeelyWifiMediaGuard(targetAddress) {
                     debugLog("Wi-Fi media: $it")
+                    // Forensics: non-blocking enqueue (Bluetooth media restore correlation).
+                    com.shilapi.xcertplay.forensics.ForensicsHub.mediaRouteEvent(it)
                 }
             }
             val hostBluetoothMac = vendorBackend?.localAddress() ?: accessoryBluetoothMac(adapter!!)
@@ -1096,6 +1098,8 @@ class CarPlayController(
             }
             val listenerPort = service.boundPort() ?: wirelessAirPlayConfig.port
             val advertisedAirPlayConfig = wirelessAirPlayConfig.copy(port = listenerPort)
+            // Forensics capture target (a plain volatile write; no effect on the session).
+            com.shilapi.xcertplay.forensics.ForensicsHub.controlListenerPort = listenerPort
             debugLog(
                 "wireless AirPlay listener attached bind=$hostAddressText " +
                     "port=$listenerPort" +
@@ -2437,6 +2441,8 @@ class CarPlayController(
             // The redactor reserves "PHONE " for private phone-side log captures.
             val diagnosticPhase = if (phase == Phase.IPHONE) "USB_DISCOVERY" else phase.name
             debugLog("$CONNECTION_DIAGNOSTIC_PREFIX attempt=$diagnosticAttempt run=${diagnosticRun.get()} phase=$diagnosticPhase $message")
+            // Forensics: non-blocking enqueue (no-op when no runtime is installed).
+            com.shilapi.xcertplay.forensics.ForensicsHub.connectionEvent("phase=$diagnosticPhase $message")
         } catch (_: Exception) {
             // Optional diagnostics must not change transport or shutdown behavior.
         }

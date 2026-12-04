@@ -15,52 +15,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <sys/types.h>
 
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { fprintf(stderr, "FAIL %s:%d %s\n", __FILE__, __LINE__, #cond); failures++; } } while (0)
 
-/* --- minimal classic-BPF interpreter for the opcodes the filter may use --------------------- */
-static uint32_t run_bpf(const fx_bpf_insn *program, int count, uint16_t protocol, int *ok) {
-    uint32_t a = 0;
-    *ok = 1;
-    for (int pc = 0; pc < count; pc++) {
-        const fx_bpf_insn *insn = &program[pc];
-        switch (insn->code) {
-            case 0x20: /* ld [k] (word, absolute) */
-                if (insn->k == (uint32_t) (FX_SKF_AD_OFF + FX_SKF_AD_PROTOCOL)) a = protocol;
-                else { *ok = 0; return 0; } /* filter must not read packet bytes */
-                break;
-            case 0x15: /* jeq #k */
-                pc += a == insn->k ? insn->jt : insn->jf;
-                break;
-            case 0x06: /* ret #k */
-                return insn->k;
-            default:
-                *ok = 0;
-                return 0;
-        }
-    }
-    *ok = 0; /* fell off the end: invalid program */
-    return 0;
-}
-
-static void test_filter(void) {
-    fx_bpf_insn program[8];
-    int count = fx_filter_program(program, 8);
-    CHECK(count > 0 && count <= 8);
-    CHECK(fx_filter_program(program, 2) == -EINVAL);
-    int ok;
-    CHECK(run_bpf(program, count, 0x0800, &ok) == FX_SNAP && ok);
-    CHECK(run_bpf(program, count, 0x86dd, &ok) == FX_SNAP && ok);
-    CHECK(run_bpf(program, count, 0x0806, &ok) == 0 && ok);  /* ARP dropped */
-    CHECK(run_bpf(program, count, 0x888e, &ok) == 0 && ok);  /* EAPOL dropped */
-    for (int index = 0; index < count; index++) { /* every jump stays inside the program */
-        if ((program[index].code & 0x07) == 0x05) {
-            CHECK(index + 1 + program[index].jt < count);
-            CHECK(index + 1 + program[index].jf < count);
-        }
-    }
-}
+/* filter tests follow the packet builders below */
 
 /* --- packet builders ------------------------------------------------------------------------ */
 static size_t ipv4(uint8_t *p, int ihl_words, int protocol, size_t total, int fragment_offset) {
@@ -263,50 +223,183 @@ static int walk(const uint8_t *data, size_t length, size_t expected_keep, size_t
     return count;
 }
 
-static void test_ring(const char *directory) {
-    mkdir(directory, 0700);
-    char path_a[512], path_b[512];
-    snprintf(path_a, sizeof(path_a), "%s/ring-A.pcap", directory);
-    snprintf(path_b, sizeof(path_b), "%s/ring-B.pcap", directory);
-    int a = open(path_a, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    int b = open(path_b, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    CHECK(a >= 0 && b >= 0);
-    fx_ring ring;
-    CHECK(fx_ring_open(&ring, a, b, 100) == -EINVAL);
-    CHECK(fx_ring_open(&ring, a, b, 4096) == 0);
+static void tcp_ports(uint8_t *p, uint16_t source, uint16_t destination, int data_offset_words) {
+    tcp(p, data_offset_words);
+    p[0] = (uint8_t) (source >> 8); p[1] = (uint8_t) source;
+    p[2] = (uint8_t) (destination >> 8); p[3] = (uint8_t) destination;
+}
+
+/* --- classic-BPF interpreter over real packet bytes (opcodes the filter may use) ------------ */
+static uint32_t run_bpf(const fx_bpf_insn *program, int count, uint16_t protocol, const uint8_t *p, size_t length, int *ok) {
+    uint32_t a = 0, x = 0;
+    *ok = 1;
+    for (int pc = 0; pc < count; pc++) {
+        const fx_bpf_insn *insn = &program[pc];
+        switch (insn->code) {
+            case 0x20: /* ld [k] word: only the ancillary protocol is allowed */
+                if (insn->k == (uint32_t) (FX_SKF_AD_OFF + FX_SKF_AD_PROTOCOL)) a = protocol;
+                else { *ok = 0; return 0; }
+                break;
+            case 0x30: if (insn->k + 1 > length) return 0; a = p[insn->k]; break;                          /* ldb [k] */
+            case 0x28: if (insn->k + 2 > length) return 0; a = (uint32_t) (p[insn->k] << 8 | p[insn->k + 1]); break; /* ldh [k] */
+            case 0xb1: if (insn->k + 1 > length) return 0; x = (uint32_t) (p[insn->k] & 0x0f) * 4u; break; /* ldxb msh */
+            case 0x48: if (x + insn->k + 2 > length) return 0; a = (uint32_t) (p[x + insn->k] << 8 | p[x + insn->k + 1]); break;
+            case 0x15: pc += a == insn->k ? insn->jt : insn->jf; break;                                    /* jeq */
+            case 0x45: pc += (a & insn->k) ? insn->jt : insn->jf; break;                                   /* jset */
+            case 0x06: return insn->k;                                                                      /* ret */
+            default: *ok = 0; return 0;
+        }
+        if (pc + 1 > count) { *ok = 0; return 0; }
+    }
+    *ok = 0;
+    return 0;
+}
+
+/* Kernel filter + user-space target decision, exactly as the loop applies them. Returns 1 if written. */
+static int decide(const fx_bpf_insn *program, int count, uint16_t protocol, const uint8_t *p, size_t length, uint16_t port, int *target) {
+    int ok;
+    uint32_t snap = run_bpf(program, count, protocol, p, length, &ok);
+    CHECK(ok);
+    *target = -1;
+    if (snap == 0) return 0;
+    size_t caplen = length < snap ? length : snap;
+    fx_header h = parse(p, caplen, length, protocol);
+    *target = fx_target_match(p, caplen, protocol, &h, port);
+    return *target == FX_TARGET_YES;
+}
+
+static void test_target_and_filter(void) {
+    const uint16_t port = 7000;
+    fx_bpf_insn program[24];
+    CHECK(fx_filter_program(program, 4, port) == -EINVAL);
+    CHECK(fx_filter_program(program, 24, 0) == -EINVAL);
+    int count = fx_filter_program(program, 24, port);
+    CHECK(count > 0 && count <= 24);
+    for (int index = 0; index < count; index++) {
+        if ((program[index].code & 0x07) == 0x05) { /* every jump stays inside the program */
+            CHECK(index + 1 + program[index].jt < count);
+            CHECK(index + 1 + program[index].jf < count);
+        }
+    }
+    uint8_t p[512];
+    int target;
+    /* IPv4 control TCP both directions (handshake/ACK/FIN/RST are the same 4-tuple; flags do not matter) */
+    for (int direction = 0; direction < 2; direction++) {
+        for (int flags = 0; flags < 4; flags++) {
+            size_t off = ipv4(p, 5, 6, 40, 0);
+            tcp_ports(p + off, direction ? 7000 : 51234, direction ? 51234 : 7000, 5);
+            p[off + 13] = (uint8_t[]) {0x02, 0x12, 0x11, 0x04}[flags]; /* SYN, SYN-ACK, FIN-ACK, RST */
+            CHECK(decide(program, count, 0x0800, p, 40, port, &target) == 1 && target == FX_TARGET_YES);
+        }
+    }
+    /* IPv4 with options: the port is found behind the IHL */
+    size_t off = ipv4(p, 7, 6, 28 + 20, 0);
+    tcp_ports(p + off, 51234, 7000, 5);
+    CHECK(decide(program, count, 0x0800, p, 48, port, &target) == 1);
+    /* negatives: other TCP port, UDP to the control port (media/other), ICMP, non-first fragment, ARP */
+    off = ipv4(p, 5, 6, 40, 0); tcp_ports(p + off, 51234, 7001, 5);
+    CHECK(decide(program, count, 0x0800, p, 40, port, &target) == 0 && target == -1); /* dropped in the kernel */
+    off = ipv4(p, 5, 17, 28, 0); p[off] = 0x1b; p[off + 1] = 0x58; p[off + 2] = 0x1b; p[off + 3] = 0x58;
+    CHECK(decide(program, count, 0x0800, p, 28, port, &target) == 0 && target == -1);
+    off = ipv4(p, 5, 1, 28, 0);
+    CHECK(decide(program, count, 0x0800, p, 28, port, &target) == 0);
+    off = ipv4(p, 5, 6, 60, 100); tcp_ports(p + off, 51234, 7000, 5);
+    CHECK(decide(program, count, 0x0800, p, 60, port, &target) == 0 && target == FX_TARGET_FRAGMENT); /* counted, not written */
+    CHECK(decide(program, count, 0x0806, p, 28, port, &target) == 0 && target == -1);
+    /* VLAN-tagged frames: counted as unsupported, never written */
+    CHECK(decide(program, count, 0x8100, p, 60, port, &target) == 0 && target == FX_TARGET_VLAN);
+    /* IPv6: kernel accepts, user space decides - through extension headers */
+    off = ipv6(p, 0, 8 + 20);
+    p[off] = 6; p[off + 1] = 0; off += 8;
+    tcp_ports(p + off, 7000, 51234, 5);
+    CHECK(decide(program, count, 0x86dd, p, 68, port, &target) == 1 && target == FX_TARGET_YES);
+    off = ipv6(p, 6, 20); tcp_ports(p + off, 51234, 443, 5);
+    CHECK(decide(program, count, 0x86dd, p, 60, port, &target) == 0 && target == FX_TARGET_OTHER_PORT);
+    off = ipv6(p, 17, 8); p[off] = 0x1b; p[off + 1] = 0x58;
+    CHECK(decide(program, count, 0x86dd, p, 48, port, &target) == 0 && target == FX_TARGET_NOT_TCP);
+    off = ipv6(p, 44, 8 + 20); p[off] = 6; p[off + 2] = 0x01; off += 8; tcp_ports(p + off, 51234, 7000, 5);
+    CHECK(decide(program, count, 0x86dd, p, 68, port, &target) == 0 && target == FX_TARGET_FRAGMENT);
+    off = ipv6(p, 6, 20); /* truncated before the ports */
+    CHECK(decide(program, count, 0x86dd, p, 42, port, &target) == 0 && target == FX_TARGET_UNPARSED);
+}
+
+static void test_lengths(void) {
+    uint8_t p[256];
+    size_t caplen = 0, origlen = 0;
+    ipv4(p, 5, 6, 1059, 0);
+    /* BPF trimmed to 192; recvmsg(MSG_TRUNC) returns 192 (Linux v3.4 and 5.15 alike); auxdata has 1059. */
+    CHECK(fx_packet_lengths(192, 192, 1, 1059, p, 0x0800, &caplen, &origlen) == FX_ORIG_AUXDATA && caplen == 192 && origlen == 1059);
+    /* without auxdata: the IP-declared length, never the trimmed 192 */
+    CHECK(fx_packet_lengths(192, 192, 0, 0, p, 0x0800, &caplen, &origlen) == FX_ORIG_IP_DECLARED && origlen == 1059);
+    /* received longer than the buffer: the parser may only read the buffer */
+    CHECK(fx_packet_lengths(1059, 192, 1, 1059, p, 0x0800, &caplen, &origlen) == FX_ORIG_AUXDATA && caplen == 192);
+    /* nonsense auxdata smaller than what was captured is not trusted */
+    CHECK(fx_packet_lengths(100, 192, 1, 40, p, 0x0800, &caplen, &origlen) == FX_ORIG_IP_DECLARED && caplen == 100);
+    ipv6(p, 6, 1000);
+    CHECK(fx_packet_lengths(192, 192, 0, 0, p, 0x86dd, &caplen, &origlen) == FX_ORIG_IP_DECLARED && origlen == 1040);
+    memset(p, 0, 16);
+    CHECK(fx_packet_lengths(10, 192, 0, 0, p, 0x0806, &caplen, &origlen) == FX_ORIG_CAPTURED_ONLY && origlen == 10);
+    CHECK(fx_packet_lengths(-1, 192, 0, 0, p, 0x0800, &caplen, &origlen) == FX_ORIG_CAPTURED_ONLY && caplen == 0);
+}
+
+static int file_exists(const char *path) { struct stat info; return stat(path, &info) == 0; }
+
+/* Segments: append-only numbered files; retention unlinks the oldest; a reader's pinned fd keeps its bytes. */
+static void test_segments(const char *root) {
+    mkdir(root, 0700);
+    char command[600];
+    snprintf(command, sizeof(command), "rm -f %s/seg-*.pcap", root);
+    if (system(command) != 0) { CHECK(!"cleanup"); }
+    int directory = open(root, O_RDONLY);
+    CHECK(directory >= 0);
+    fx_segments segments;
+    CHECK(fx_segments_open(&segments, directory, 100, 3) == -EINVAL);
+    CHECK(fx_segments_open(&segments, directory, 4096, 1) == -EINVAL);
+    CHECK(fx_segments_open(&segments, directory, 4096, 3) == 0);
+    fx_segments second;
+    CHECK(fx_segments_open(&second, directory, 4096, 3) == -EEXIST); /* never reuses an existing segment */
 
     uint8_t packet[512];
     size_t off = ipv4(packet, 5, 6, 20 + 20 + 1400, 0);
-    off += tcp(packet + off, 5);
-    fill_payload(packet + off, 150);
+    tcp_ports(packet + off, 50000, 7000, 5);
+    fill_payload(packet + off + 20, 150);
     fx_header h = parse(packet, FX_SNAP, 1440, 0x0800);
     CHECK(h.status == FX_HDR_OK && h.keep == 40);
     uint8_t mac[8] = {1, 2, 3, 4, 5, 6, 0, 0};
     uint8_t sll[FX_SLL_LEN];
     fx_sll_header(sll, 4, 1, 6, mac, 0x0800);
     CHECK(sll[0] == 0 && sll[1] == 4 && sll[3] == 1 && sll[5] == 6 && sll[6] == 1 && sll[11] == 6 && sll[14] == 0x08 && sll[15] == 0);
-    CHECK(fx_ring_write(&ring, 1, 2, sll, packet, FX_SNAP + 1, 2000) == -EINVAL);
-    CHECK(fx_ring_write(&ring, 1, 2, sll, packet, 50, 40) == -EINVAL); /* keep > wire */
-    int written = 0;
-    for (int index = 0; index < 120; index++)
-        if (fx_ring_write(&ring, 1700000000u + (uint32_t) index, 0, sll, packet, h.keep, 1440) == 0) written++;
-    CHECK(written == 120);
-    CHECK(ring.rotations >= 2);
-    CHECK(ring.write_errors == 0);
-    fx_ring_close(&ring);
+    CHECK(fx_segments_write(&segments, 1, 2, sll, packet, FX_SNAP + 1, 2000) == -EINVAL);
+    CHECK(fx_segments_write(&segments, 1, 2, sll, packet, 50, 40) == -EINVAL); /* keep > orig */
 
-    static uint8_t data[8192];
-    size_t length_a = read_file(path_a, data, sizeof(data));
-    CHECK(length_a <= 4096);
-    int records_a = walk(data, length_a, 40, 1440);
-    CHECK(records_a >= 0);
-    for (size_t index = 0; index < length_a; index++) if (data[index] == 0xEE) { CHECK(!"payload byte on disk"); break; }
-    size_t length_b = read_file(path_b, data, sizeof(data));
-    CHECK(length_b <= 4096);
-    int records_b = walk(data, length_b, 40, 1440);
-    CHECK(records_b >= 0);
-    /* each segment holds (4096-24)/(16+16+40)=56 records; 120 = 56 + 56 + 8: latest two segments kept */
-    CHECK(records_a + records_b == 56 + 8);
+    /* 56 records fill a 4096-byte segment ((4096-24)/72). Write 56 + 10, pin segment 0, then rotate past retention. */
+    for (int index = 0; index < 66; index++)
+        CHECK(fx_segments_write(&segments, 1700000000u + (uint32_t) index, 0, sll, packet, h.keep, 1440) == 0);
+    char path[600];
+    snprintf(path, sizeof(path), "%s/seg-0000000000.pcap", root);
+    static uint8_t before[8192], after[8192];
+    size_t pinned_length = read_file(path, before, sizeof(before));
+    int pinned = open(path, O_RDONLY);
+    CHECK(pinned >= 0 && pinned_length == 24 + 56 * 72);
+    for (int index = 66; index < 66 + 3 * 56; index++)
+        CHECK(fx_segments_write(&segments, 1700000000u + (uint32_t) index, 0, sll, packet, h.keep, 1440) == 0);
+    CHECK(segments.rotations == 4 && segments.removed == 2);
+    CHECK(!file_exists(path)); /* retention removed it ... */
+    ssize_t reread = pread(pinned, after, sizeof(after), 0);
+    CHECK(reread == (ssize_t) pinned_length && memcmp(before, after, pinned_length) == 0); /* ... the pinned reader still sees the planned bytes */
+    close(pinned);
+    CHECK(walk(before, pinned_length, 40, 1440) == 56);
+    for (int sequence = 2; sequence <= 4; sequence++) {
+        char name[32], full[600];
+        fx_segment_name(name, (uint64_t) sequence);
+        snprintf(full, sizeof(full), "%s/%s", root, name);
+        CHECK(file_exists(full));
+        size_t length = read_file(full, after, sizeof(after));
+        CHECK(length <= 4096 && walk(after, length, 40, 1440) >= 0);
+        for (size_t index = 0; index < length; index++) if (after[index] == 0xEE) { CHECK(!"payload byte on disk"); break; }
+    }
+    fx_segments_close(&segments);
+    close(directory);
 }
 
 static void test_lease(void) {
@@ -344,11 +437,12 @@ static void test_capture_entry_on_host(void) {
 }
 
 int main(int argc, char **argv) {
-    test_filter();
     test_ipv4();
     test_ipv6();
     test_fuzz();
-    test_ring(argc > 1 ? argv[1] : "/tmp/fx-capture-test");
+    test_segments(argc > 1 ? argv[1] : "/tmp/fx-capture-test");
+    test_target_and_filter();
+    test_lengths();
     test_lease();
     test_capture_entry_on_host();
     if (failures != 0) {

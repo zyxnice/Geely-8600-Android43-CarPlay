@@ -96,6 +96,11 @@ public final class GeelyForensicsBridge {
 
     public String status() { return status; }
 
+    /** The verified H53 build (API 18 / C3ALFUS / 06.03.08600.H53.00060) the forensics module runs on. */
+    public static boolean platformSupported() {
+        return GeelyForensicsPolicy.platform(Build.VERSION.SDK_INT, Build.BOARD, Build.DISPLAY);
+    }
+
     /**
      * Requests one snapshot into [output] (an open incident's helper directory). Returns
      * {@code OK:<summary>}, {@code DEGRADED:<summary> first_failure=..}, {@code FAILED:<reason>},
@@ -204,40 +209,76 @@ public final class GeelyForensicsBridge {
     }
 
     /**
-     * Starts header-only capture into {@code directory} (= files/forensics/capture/capture-<nonce>, already
-     * created by the app). Writes the lease, runs the synchronous "capture-check" (bounded like a
-     * snapshot), then launches the detached loop. Returns {@code LAUNCHED}, or a failure text; on
-     * failure the lease is cancelled. The caller keeps the lease alive with {@link CaptureLease#renew}.
+     * Starts header-only capture into files/forensics/capture/capture-<nonce> (created by the app). Writes the
+     * lease, runs the synchronous "capture-check" (validation only, writes nothing), then launches the detached
+     * loop. Returns:
+     * <ul>
+     * <li>{@code LAUNCHED} - the shell reported the detached start; RUNNING is NOT implied: the caller
+     *     confirms it from the nonce-tagged status.txt;</li>
+     * <li>{@code LAUNCH_UNCONFIRMED:<reason>} - the launch call did not confirm; a writer MAY exist (the lease
+     *     is cancelled; the caller must confirm its absence with {@link #writerAlive} before releasing);</li>
+     * <li>anything else - nothing was launched (lease cancelled).</li>
+     * </ul>
      */
-    public String startCapture(CaptureLease lease, String interfaceName, long segmentBytes, String library,
-            long lifetimeMillis) {
+    public String startCapture(CaptureLease lease, String interfaceName, long segmentBytes, int maxSegments, int controlPort,
+            String library, long lifetimeMillis) {
         if (!"OK".equals(status)) return status;
         try {
             GeelyForensicsPolicy.Capture check = new GeelyForensicsPolicy.Capture(GeelyForensicsPolicy.Capture.CHECK,
-                    lease.nonce, bootId, appUid, interfaceName, segmentBytes, new File(library), lifetimeMillis);
+                    lease.nonce, bootId, appUid, interfaceName, segmentBytes, new File(library), lifetimeMillis, controlPort, maxSegments);
             GeelyForensicsPolicy.Capture.parse(check.arguments()); // local pre-check, same rules as the helper
             GeelyForensicsPolicy.Capture run = new GeelyForensicsPolicy.Capture(GeelyForensicsPolicy.Capture.RUN,
-                    lease.nonce, bootId, appUid, interfaceName, segmentBytes, new File(library), lifetimeMillis);
+                    lease.nonce, bootId, appUid, interfaceName, segmentBytes, new File(library), lifetimeMillis, controlPort, maxSegments);
             final String checkCommand = command(GeelyForensicsCapture.ENTRY_POINT, check.arguments(), "");
             final String launchCommand = captureLaunchCommand(run.arguments());
             lease.renew();
             String checked = call(checkCommand, GeelyForensicsPolicy.MAX_WINDOW_MS);
             if (!checked.contains(GeelyForensicsPolicy.CAPTURE_READY_TOKEN)) {
                 lease.cancel();
-                return checked.startsWith("TIMEOUT") || checked.startsWith("SKIPPED") || checked.startsWith("ERROR")
-                        ? checked : parse(checked).replace("OK:", "FAILED:unexpected_");
+                if (checked.startsWith("SKIPPED")) return checked;
+                return checked.startsWith("TIMEOUT") || checked.startsWith("ERROR")
+                        ? "CHECK_" + checked : parse(checked).replace("OK:", "FAILED:unexpected_");
             }
             String launched = call(launchCommand, MIN_WINDOW_MS);
+            if (launched.startsWith("SKIPPED:")) { lease.cancel(); return launched; } // never sent
             if (!launched.contains(GeelyForensicsPolicy.CAPTURE_LAUNCHED_TOKEN)) {
                 lease.cancel();
-                return launched.startsWith("TIMEOUT") || launched.startsWith("SKIPPED") || launched.startsWith("ERROR")
-                        ? launched : "FAILED:capture_launch_response";
+                String reason = launched.startsWith("TIMEOUT") || launched.startsWith("ERROR") ? launched.replace(':', '_') : "no_token";
+                return "LAUNCH_UNCONFIRMED:" + reason;
             }
             return "LAUNCHED";
         } catch (Exception failure) {
             lease.cancel();
             return "ERROR:" + GeelyForensicsPolicy.reason(failure, failure.getClass().getSimpleName());
         }
+    }
+
+    /**
+     * Is a helper process carrying [nonce] in its command line alive? Scans /proc/[pid]/cmdline (readable
+     * for every process on API 18). Returns null if /proc cannot be listed (unknown, never "dead").
+     */
+    public static Boolean writerAlive(String nonce) { return writerAlive(new File("/proc"), nonce); }
+
+    static Boolean writerAlive(File proc, String nonce) {
+        if (nonce == null || !GeelyForensicsPolicy.NONCE.matcher(nonce).matches()) return Boolean.FALSE;
+        String[] entries = proc.list();
+        if (entries == null) return null;
+        byte[] needle = nonce.getBytes(GeelyForensicsSnapshot.UTF8);
+        for (String entry : entries) {
+            if (!entry.matches("[0-9]{1,9}")) continue;
+            GeelyForensicsSnapshot.Read read = GeelyForensicsSnapshot.readFile(new File(proc, entry + "/cmdline"), 4096);
+            if (read.data != null && contains(read.data, needle)) return Boolean.TRUE;
+        }
+        return Boolean.FALSE;
+    }
+
+    private static boolean contains(byte[] haystack, byte[] needle) {
+        outer:
+        for (int start = 0; start + needle.length <= haystack.length; start++) {
+            for (int index = 0; index < needle.length; index++) if (haystack[start + index] != needle[index]) continue outer;
+            return true;
+        }
+        return false;
     }
 
     /** Bounded single-flight raw call; returns the raw output, or TIMEOUT:/SKIPPED:/ERROR: text. */

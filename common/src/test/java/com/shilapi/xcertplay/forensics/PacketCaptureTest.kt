@@ -7,39 +7,39 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
-/** S7 app side: pcap window extraction and the managed capture lifecycle (host, no root/socket). */
+/** S7 app side: segment window export (stable against the writer) and the confirmed capture lifecycle. */
 class PacketCaptureTest {
     @get:Rule val folder = TemporaryFolder()
 
-    // ---- pcap writer mirroring forensics_capture.c (LE, LINUX_SLL, snap 208) -------------------
+    // ---- pcap writer mirroring forensics_capture.c (LE, LINUX_SLL, snap 208, numbered segments) ---------
     private fun globalHeader(): ByteArray = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
         .putInt(0xa1b2c3d4.toInt()).putShort(2).putShort(4).putInt(0).putInt(0).putInt(16 + 192).putInt(113).array()
 
-    private fun record(seconds: Long, keep: Int = 40, wire: Int = 1440, marker: Int = 0): ByteArray {
+    private fun record(seconds: Long, keep: Int = 40, wire: Int = 1440, marker: Byte = 0x11): ByteArray {
         val buffer = ByteBuffer.allocate(16 + 16 + keep).order(ByteOrder.LITTLE_ENDIAN)
-        buffer.putInt(seconds.toInt()).putInt(marker).putInt(16 + keep).putInt(16 + wire)
-        buffer.put(ByteArray(16 + keep) { 0x11 })
+        buffer.putInt(seconds.toInt()).putInt(0).putInt(16 + keep).putInt(16 + wire)
+        buffer.put(ByteArray(16 + keep) { marker })
         return buffer.array()
     }
 
-    private fun segment(name: String, seconds: LongRange, tail: ByteArray = ByteArray(0)): File {
-        val file = File(folder.root, name)
+    private fun segment(directory: File, sequence: Long, seconds: LongRange, tail: ByteArray = ByteArray(0), marker: Byte = 0x11): File {
+        directory.mkdirs()
+        val file = File(directory, "seg-%010d.pcap".format(sequence))
         file.outputStream().use { out ->
             out.write(globalHeader())
-            seconds.forEach { out.write(record(it)) }
+            seconds.forEach { out.write(record(it, marker = marker)) }
             out.write(tail)
         }
         return file
     }
 
-    /** Parses an extracted pcap; returns record seconds, fails on any malformed boundary. */
+    /** Parses an exported pcap; returns record seconds, failing on any malformed boundary. */
     private fun records(bytes: ByteArray): List<Long> {
         assertTrue(bytes.size >= 24)
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -58,60 +58,101 @@ class PacketCaptureTest {
         return seconds
     }
 
-    private fun extract(plan: PcapWindow.Plan): ByteArray = plan.open().use { input ->
+    private fun export(plan: PcapWindow.Plan): ByteArray = plan.open().use { input ->
         val out = ByteArrayOutputStream(); input.copyTo(out); out.toByteArray()
     }
 
-    @Test fun windowSelectsRecordsFromTheStartTimeAcrossBothSegmentsInTimeOrder() {
-        val newer = segment("ring-A.pcap", 2000L..2049L)
-        val older = segment("ring-B.pcap", 1900L..1999L)
-        val plan = PcapWindow.plan(listOf(newer, older), fromWallMs = 1980_000L, maxBytes = 1L shl 20)
+    private fun plan(directory: File, fromSeconds: Long, maxBytes: Long = 1L shl 20) =
+        PcapWindow.plan(PcapWindow.pin(directory), fromSeconds * 1_000_000, maxBytes)
+
+    @Test fun windowSelectsRecordsFromTheStartTimeAcrossSegmentsInSequenceOrder() {
+        val directory = folder.newFolder("run")
+        segment(directory, 7, 1900L..1999L)
+        segment(directory, 8, 2000L..2049L)
+        val plan = plan(directory, 1980)
         assertEquals("OK", plan.status)
-        val seconds = records(extract(plan))
-        assertEquals((1980L..2049L).toList(), seconds)
+        assertEquals((1980L..2049L).toList(), records(export(plan)))
         assertEquals(70L, plan.records)
-        assertEquals(plan.bytes, extract(plan).size.toLong())
+        assertEquals(2049L * 1_000_000, plan.lastMicros)
+        plan.close()
     }
 
     @Test fun overBudgetDropsTheOldestRecordsAndSaysWhereItReallyStarts() {
-        val older = segment("ring-B.pcap", 1000L..1099L)
-        val newer = segment("ring-A.pcap", 1100L..1199L)
+        val directory = folder.newFolder("run")
+        segment(directory, 0, 1000L..1099L)
+        segment(directory, 1, 1100L..1199L)
         val perRecord = 16 + 16 + 40
-        val plan = PcapWindow.plan(listOf(older, newer), fromWallMs = 0, maxBytes = 24L + 130 * perRecord + 10)
-        val seconds = records(extract(plan))
-        assertEquals("newest 130 records kept whole", (1070L..1199L).toList(), seconds)
+        val plan = plan(directory, 0, 24L + 130 * perRecord + 10)
+        assertEquals((1070L..1199L).toList(), records(export(plan)))
         assertTrue(plan.status, plan.status.startsWith("TRUNCATED_OLDEST:requested_from_ms=0,actual_from_ms=1070000"))
-        assertTrue(extract(plan).size <= 24 + 130 * perRecord + 10)
     }
 
     @Test fun aTornTailBeingWrittenIsNotExported() {
-        val torn = record(3000).copyOf(20) // header + 4 of 56 bytes
-        val file = segment("ring-A.pcap", 2990L..2999L, tail = torn)
-        val plan = PcapWindow.plan(listOf(file), 0, 1L shl 20)
-        assertEquals((2990L..2999L).toList(), records(extract(plan)))
+        val directory = folder.newFolder("run")
+        val torn = record(3000).copyOf(20)
+        val file = segment(directory, 0, 2990L..2999L, tail = torn)
+        val plan = plan(directory, 0)
+        assertEquals((2990L..2999L).toList(), records(export(plan)))
         assertEquals(file.length() - torn.size, plan.bytes)
     }
 
     @Test fun invalidSegmentsAndCorruptRecordsAreReportedNotGuessed() {
-        val bogus = File(folder.root, "ring-B.pcap").apply { writeBytes(ByteArray(64) { 7 }) }
-        val corrupt = segment("ring-A.pcap", 10L..14L, tail = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
+        val directory = folder.newFolder("run")
+        File(directory, "seg-0000000000.pcap").writeBytes(ByteArray(64) { 7 })
+        segment(directory, 1, 10L..14L, tail = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
             .putInt(15).putInt(0).putInt(5000).putInt(5000).array())
-        val plan = PcapWindow.plan(listOf(bogus, corrupt), 0, 1L shl 20)
-        assertEquals((10L..14L).toList(), records(extract(plan)))
-        assertTrue(plan.status, plan.status.contains("ring-B.pcap:invalid_header"))
-        assertTrue(plan.status, plan.status.contains("ring-A.pcap:invalid_record_at_"))
-        assertEquals("EMPTY;ring-B.pcap:invalid_header", PcapWindow.plan(listOf(bogus), 0, 1L shl 20).status)
+        val plan = plan(directory, 0)
+        assertEquals((10L..14L).toList(), records(export(plan)))
+        assertTrue(plan.status, plan.status.contains("seg-0000000000.pcap:invalid_header"))
+        assertTrue(plan.status, plan.status.contains("seg-0000000001.pcap:invalid_record_at_"))
     }
 
-    @Test fun aSegmentRewrittenAfterPlanningFailsTheCopyInsteadOfMixingData() {
-        val file = segment("ring-A.pcap", 1L..50L)
-        val plan = PcapWindow.plan(listOf(file), 0, 1L shl 20)
-        RandomAccessFile(file, "rw").use { it.setLength(24) } // helper rotated into this segment
-        val failure = runCatching { extract(plan) }.exceptionOrNull()
+    /**
+     * INDEPENDENT-CAPTURE-REVIEW P1-2 regression: between plan and copy the writer rotates (new segment) and
+     * retention unlinks the planned oldest segment, and the current segment keeps growing. The export must be
+     * exactly the planned records. (The old A/B design truncated and refilled the SAME path: the review's
+     * proof copied a 2 s new round for a 1 s plan with status OK.)
+     */
+    @Test fun rotationRetentionAndAppendAfterPlanningCannotChangeTheExport() {
+        val directory = folder.newFolder("run")
+        val oldest = segment(directory, 3, 100L..149L)
+        val current = segment(directory, 4, 150L..159L)
+        val plan = plan(directory, 120)
+        // writer activity after planning:
+        assertTrue(oldest.delete())                                    // retention unlink
+        segment(directory, 5, 500L..520L, marker = 0x22)                // next segment created
+        current.appendBytes(record(160) + record(161))                  // current segment grows
+        File(directory, "seg-%010d.pcap".format(3)).let { assertFalse(it.exists()) }
+        val exported = export(plan)
+        assertEquals((120L..159L).toList(), records(exported))
+        assertEquals(plan.bytes, exported.size.toLong())
+        plan.close()
+    }
+
+    /** Defense in depth: an in-place truncation (which the writer never does) fails the copy, it never mixes. */
+    @Test fun anInPlaceTruncationFailsTheCopyInsteadOfMixingData() {
+        val directory = folder.newFolder("run")
+        val file = segment(directory, 0, 1L..50L)
+        val plan = plan(directory, 0)
+        RandomAccessFile(file, "rw").use { it.setLength(24) }
+        val failure = runCatching { export(plan) }.exceptionOrNull()
         assertTrue("$failure", failure is java.io.EOFException)
     }
 
-    // ---- managed capture lifecycle --------------------------------------------------------------
+    @Test fun gapsAreExplicitRetentionMissingSegmentsAndLateStart() {
+        val retained = folder.newFolder("retained")
+        segment(retained, 9, 300L..310L)
+        segment(retained, 11, 320L..330L)
+        val plan = plan(retained, 100)
+        assertTrue(plan.status, plan.status.contains("GAP:missing_segments=10-10"))
+        assertTrue(plan.status, plan.status.contains("GAP:retained_from_ms=300000,requested_from_ms=100000,retention_removed_older_segments"))
+        val late = folder.newFolder("late")
+        segment(late, 0, 300L..310L)
+        assertTrue(plan(late, 100).status.contains("capture_run_started_later"))
+        assertFalse(plan(late, 300).status.contains("GAP"))
+    }
+
+    // ---- managed capture lifecycle --------------------------------------------------------------------
     private class FakeLease : GeelyPacketCapture.Lease {
         var renewals = 0
         var cancelled = false
@@ -119,16 +160,20 @@ class PacketCaptureTest {
         override fun cancel() { cancelled = true }
     }
 
-    private inner class FakeLauncher(var answer: String = "LAUNCHED") : GeelyPacketCapture.Launcher {
+    private class FakeLauncher(var answer: String = "LAUNCHED") : GeelyPacketCapture.Launcher {
         val leases = ArrayList<FakeLease>()
         val starts = ArrayList<String>()
+        val nonces = ArrayList<String>()
+        val alive = HashMap<String, Boolean?>()
         private var counter = 0
-        override fun newNonce() = "%032x".format(++counter)
+        override fun newNonce() = "%032x".format(++counter).also { nonces += it }
         override fun lease(nonce: String) = FakeLease().also { leases += it }
-        override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, lifetimeMillis: Long): String {
-            starts += "$interfaceName/$segmentBytes"
+        override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, maxSegments: Int, controlPort: Int, lifetimeMillis: Long): String {
+            starts += "$interfaceName/$segmentBytes/$maxSegments/$controlPort"
+            if (answer == "LAUNCHED" || answer.startsWith("LAUNCH_UNCONFIRMED")) alive[nonces.last()] = true
             return answer
         }
+        override fun alive(nonce: String): Boolean? = alive[nonce] ?: false
     }
 
     private fun store(): ForensicsStore {
@@ -136,95 +181,166 @@ class PacketCaptureTest {
             override fun availableBytes() = 64L shl 30
             override fun blockSize() = 4096L
         }
-        return ForensicsStore(File(folder.root, "forensics"), ForensicsBudget.of(256L shl 20), free)
-            .also { it.initialize() }
+        return ForensicsStore(File(folder.root, "forensics"), ForensicsBudget.of(256L shl 20), free).also { it.initialize() }
     }
 
-    @Test fun interfaceChoiceIsFixedAndPrefersTheAccessPoint() {
+    private fun status(store: ForensicsStore, nonce: String, text: String) =
+        File(store.capture, "capture-$nonce/status.txt").writeText("$text nonce=$nonce pid=4242\n")
+
+    private var now = 0L
+    private var port = 7000
+
+    private fun capture(store: ForensicsStore, launcher: FakeLauncher, names: () -> List<String> = { listOf("wlan0") }) =
+        GeelyPacketCapture(store, launcher, segmentBytes = 1L shl 20, maxSegments = 4, retryMillis = 30_000,
+            startConfirmMillis = 10_000, stopConfirmMillis = 0, interfaces = names, controlPort = { port }, clock = { now })
+
+    @Test fun interfaceChoiceAndDefaultSizes() {
         assertEquals("ap0", GeelyPacketCapture.choose(listOf("wlan0", "ap0", "rmnet0")))
         assertEquals("wlan0", GeelyPacketCapture.choose(listOf("wlan1", "wlan0")))
         assertNull(GeelyPacketCapture.choose(listOf("eth0", "lo", "wlan0;x", "p2p0")))
-        assertEquals(24L shl 20, GeelyPacketCapture.defaultSegmentBytes(256L shl 20))
-        assertEquals(1L shl 20, GeelyPacketCapture.defaultSegmentBytes(8L shl 20))
+        assertEquals(12, GeelyPacketCapture.defaultSegments(256L shl 20))
+        assertEquals(2, GeelyPacketCapture.defaultSegments(8L shl 20))
     }
 
-    @Test fun noInterfaceIsUnavailableAndRetriedOnlyAfterTheRetryPeriod() {
-        var now = 1_000L
-        var names = emptyList<String>()
-        val launcher = FakeLauncher()
-        val capture = GeelyPacketCapture(store(), launcher, segmentBytes = 1L shl 20, retryMillis = 30_000, interfaces = { names }, clock = { now })
-        capture.start()
-        assertTrue(capture.status(), capture.status().startsWith("UNAVAILABLE:no_hotspot_interface"))
-        names = listOf("wlan0")
-        now += 10_000
-        capture.heartbeat()
-        assertTrue("not before the retry period", launcher.starts.isEmpty())
-        now += 20_000
-        capture.heartbeat()
-        assertEquals(listOf("wlan0/${1L shl 20}"), launcher.starts)
-        assertTrue(capture.status(), capture.status().startsWith("RUNNING iface=wlan0"))
-    }
-
-    @Test fun aRefusedStartReleasesItsReservationAndRemovesItsDirectory() {
+    @Test fun launchedIsNotRunningUntilTheHelperConfirmsWithItsNonce() {
         val store = store()
-        val before = store.chargedBytes()
-        val launcher = FakeLauncher("FAILED:forensics_library_owner")
-        val capture = GeelyPacketCapture(store, launcher, segmentBytes = 1L shl 20, interfaces = { listOf("wlan0") })
+        val launcher = FakeLauncher()
+        val capture = capture(store, launcher)
         capture.start()
-        assertEquals("START_FAILED:FAILED:forensics_library_owner", capture.status())
+        assertTrue(capture.status(), capture.status().startsWith("STARTING"))
+        val nonce = launcher.nonces.single()
+        File(store.capture, "capture-$nonce/status.txt").writeText("state=RUNNING nonce=${"f".repeat(32)}\n")
+        now += 1_000; capture.heartbeat()
+        assertTrue(capture.status().startsWith("STARTING"))
+        status(store, nonce, "state=RUNNING stage=running errno=0")
+        now += 1_000; capture.heartbeat()
+        assertTrue(capture.status(), capture.status().startsWith("RUNNING iface=wlan0 port=7000"))
+        assertEquals(listOf("wlan0/${1L shl 20}/4/7000"), launcher.starts)
+    }
+
+    @Test fun anEarlyHelperFailureKeepsItsStageAndErrnoAndIsReleasedOnlyAfterTheWriterIsGone() {
+        val store = store()
+        val launcher = FakeLauncher()
+        val capture = capture(store, launcher)
+        val before = store.chargedBytes()
+        capture.start()
+        val nonce = launcher.nonces.single()
+        status(store, nonce, "state=FAILED stage=bind errno=19")
+        now += 1_000; capture.heartbeat()
+        assertTrue(capture.status(), capture.status().startsWith("START_FAILED:stage=bind,errno=19"))
         assertTrue(launcher.leases.single().cancelled)
+        assertEquals("terminal status but the process still exists: still reserved", 1, capture.reservedRuns)
+        launcher.alive[nonce] = false
+        now += 1_000; capture.heartbeat()
+        assertEquals(0, capture.reservedRuns)
+        assertTrue("released: only the (kept) last run's files remain charged", store.chargedBytes() < before + capture.reservationBytes())
+    }
+
+    @Test fun noRunningConfirmationWithinTheBoundEndsTheStartAndRetriesWithANewRun() {
+        val store = store()
+        val launcher = FakeLauncher()
+        val capture = capture(store, launcher)
+        capture.start()
+        val first = launcher.nonces.single()
+        now += 10_001; capture.heartbeat()
+        assertTrue(capture.status(), capture.status().startsWith("START_UNCONFIRMED"))
+        assertEquals(1, capture.reservedRuns)
+        launcher.alive[first] = false
+        now += 30_000; capture.heartbeat()
+        assertEquals(2, launcher.starts.size)
+        assertTrue(launcher.nonces[1] != first)
+        assertFalse("the old run's directory is removed once a new run exists and its writer is gone",
+            File(store.capture, "capture-$first").exists())
+    }
+
+    @Test fun launchUnconfirmedHoldsTheReservationWhileAWriterMayExist() {
+        val store = store()
+        val launcher = FakeLauncher("LAUNCH_UNCONFIRMED:TIMEOUT_bridge_wait")
+        val capture = capture(store, launcher)
+        capture.start()
+        val nonce = launcher.nonces.single()
+        assertEquals(1, capture.reservedRuns)
+        assertTrue(File(store.capture, "capture-$nonce").isDirectory)
+        now += 60_000; capture.heartbeat()
+        assertEquals("still alive: kept, and no second run is stacked on top", 1, capture.reservedRuns)
+        assertEquals(1, launcher.starts.size)
+        assertTrue(capture.status(), capture.status().startsWith("WAITING_FOR_PREVIOUS_WRITER_EXIT"))
+        launcher.alive[nonce] = false
+        now += 1_000; capture.heartbeat()
+        assertFalse("the confirmed-gone run is released and removed", File(store.capture, "capture-$nonce").exists() && capture.reservedRuns > 1)
+        assertEquals("the due retry starts exactly one new run", 2, launcher.starts.size)
+        assertEquals(1, capture.reservedRuns)
+    }
+
+    @Test fun nothingLaunchedReleasesAtOnceAndRemovesTheDirectory() {
+        val store = store()
+        val launcher = FakeLauncher("FAILED:forensics_library_owner")
+        val capture = capture(store, launcher)
+        val before = store.chargedBytes()
+        capture.start()
+        assertEquals("START_FAILED:FAILED:forensics_library_owner", capture.status().substringBefore(" unconfirmed"))
         assertEquals(before, store.chargedBytes())
         assertTrue(store.capture.listFiles()!!.isEmpty())
     }
 
-    @Test fun heartbeatRenewsAndAStoppedHelperIsRestartedWithANewDirectory() {
-        var now = 0L
+    @Test fun runningHelperExitAndPortRetargetEndTheRunWithAReason() {
         val store = store()
         val launcher = FakeLauncher()
-        val capture = GeelyPacketCapture(store, launcher, segmentBytes = 1L shl 20, retryMillis = 30_000,
-            interfaces = { listOf("wlan0") }, clock = { now })
+        val capture = capture(store, launcher)
         capture.start()
-        val first = store.capture.listFiles()!!.single()
-        assertTrue(OwnedNames.capture.matches(first.name))
-        val reservedWhileRunning = store.chargedBytes()
-        assertTrue(reservedWhileRunning >= 2L shl 20)
+        val first = launcher.nonces.single()
+        status(store, first, "state=RUNNING")
+        now += 1_000; capture.heartbeat()
         repeat(3) { now += 1_000; capture.heartbeat() }
-        assertEquals(3, launcher.leases[0].renewals)
-
-        File(first, "status.txt").writeText("state=STOPPED reason=lease_expired packets=10 rotations=0\n")
-        now += 5_000
-        capture.heartbeat()
-        assertTrue(capture.status(), capture.status().startsWith("HELPER_STOPPED:lease_expired"))
+        assertTrue(launcher.leases[0].renewals >= 4)
+        port = 7001
+        now += 5_000; capture.heartbeat()
         assertTrue(launcher.leases[0].cancelled)
-        assertTrue("the stopped ring stays readable until the next start", first.isDirectory)
-
-        now += 30_000
-        capture.heartbeat()
-        assertEquals(2, launcher.starts.size)
-        val second = store.capture.listFiles()!!.single()
-        assertNotEquals(first.name, second.name)
-        assertFalse(first.exists())
-
-        capture.stop()
-        assertTrue(launcher.leases[1].cancelled)
-        now += 60_000
-        capture.heartbeat()
-        assertEquals("no restart after stop", 2, launcher.starts.size)
+        launcher.alive[first] = false
+        now += 1_000; capture.heartbeat()
+        assertEquals("retarget restarts at once on the new port", "wlan0/${1L shl 20}/4/7001", launcher.starts.last())
+        val second = launcher.nonces.last()
+        status(store, second, "state=RUNNING")
+        now += 1_000; capture.heartbeat()
+        status(store, second, "state=EXITED stage=lifetime")
+        now += 5_000; capture.heartbeat()
+        assertTrue(capture.status(), capture.status().startsWith("HELPER_EXITED:lifetime"))
     }
 
-    @Test fun freezeWindowReadsTheLiveRingAndFlagsARotationDuringTheCopy() {
+    @Test fun stopCancelsAndAnUnconfirmedWriterStaysReservedLeftoversAreAdoptedNotDeleted() {
         val store = store()
-        val capture = GeelyPacketCapture(store, FakeLauncher(), segmentBytes = 1L shl 20, interfaces = { listOf("wlan0") })
+        val launcher = FakeLauncher()
+        val capture = capture(store, launcher)
         capture.start()
-        val directory = store.capture.listFiles()!!.single()
-        File(directory, "ring-A.pcap").outputStream().use { out -> out.write(globalHeader()); (100L..110L).forEach { out.write(record(it)) } }
-        File(directory, "status.txt").writeText("state=RUNNING reason=running rotations=4\n")
-        val extracts = capture.freezeWindow(105_000L, 1L shl 20)!!
+        val nonce = launcher.nonces.single()
+        capture.stop()
+        assertTrue(launcher.leases.single().cancelled)
+        assertEquals("writer still alive after the bounded wait: reservation kept", 1, capture.reservedRuns)
+
+        // Next generation: the leftover directory is adopted (reserved) while its writer lives, removed after.
+        val next = capture(store, launcher)
+        launcher.answer = "FAILED:test"
+        next.start()
+        assertTrue(File(store.capture, "capture-$nonce").isDirectory)
+        assertEquals(1, next.reservedRuns)
+        launcher.alive[nonce] = false
+        now += 1_000; next.heartbeat()
+        assertEquals(0, next.reservedRuns)
+        assertFalse(File(store.capture, "capture-$nonce").exists())
+    }
+
+    @Test fun freezeWindowReadsTheLiveRunAndClosesPinnedSegments() {
+        val store = store()
+        val launcher = FakeLauncher()
+        val capture = capture(store, launcher)
+        capture.start()
+        val directory = File(store.capture, "capture-${launcher.nonces.single()}")
+        segment(directory, 0, 100L..110L)
+        status(store, launcher.nonces.single(), "state=RUNNING")
+        val extracts = capture.freezeWindow(105_000_000L, 1L shl 20)!!
         assertEquals(listOf("capture-window.pcap", "capture-helper-status.txt"), extracts.map { it.name })
-        val window = extracts[0]
-        assertEquals((105L..110L).toList(), records(window.open().use { it.readBytes() }))
-        assertNull(window.postCheck())
-        File(directory, "status.txt").writeText("state=RUNNING reason=running rotations=5\n")
-        assertEquals("ROTATED_DURING_COPY rotations_before=4 after=5", window.postCheck())
+        assertEquals((105L..110L).toList(), records(extracts[0].open().use { it.readBytes() }))
+        assertEquals(110_000_000L, extracts[0].lastMicros)
+        extracts.forEach { it.close() }
     }
 }

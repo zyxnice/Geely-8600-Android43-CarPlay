@@ -84,21 +84,24 @@ class GeelyForensicsBackendsTest {
     private val noLaunch = object : GeelyPacketCapture.Launcher {
         override fun newNonce() = "0".repeat(32)
         override fun lease(nonce: String) = object : GeelyPacketCapture.Lease { override fun renew() {}; override fun cancel() {} }
-        override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, lifetimeMillis: Long) = "FAILED:test"
+        override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, maxSegments: Int,
+            controlPort: Int, lifetimeMillis: Long) = "FAILED:test"
+        override fun alive(nonce: String): Boolean? = false
     }
 
-    @Test fun captureWindowsCoverThePreWindowThenOnlyWhatTheEarlyFreezeDidNotCover() {
-        class Call(val phaseWallMs: Long, val fromWallMs: Long, val maxBytes: Long)
-        val calls = CopyOnWriteArrayList<Call>()
-        var rotation = 0
+    private class WindowCall(val fromMicros: Long, val maxBytes: Long)
+
+    /** Runs one incident against a capture whose early export ends at [earlyLast] (null = nothing saved). */
+    private fun runWindowIncident(earlyLast: Long?): Triple<List<WindowCall>, File, Long> {
+        val calls = CopyOnWriteArrayList<WindowCall>()
         val capture = object : ManagedCapture {
             override fun status() = "RUNNING test"
             override fun freeze(): List<File> = error("whole-file freeze must not be used when a window is offered")
-            override fun freezeWindow(fromWallMs: Long, maxBytes: Long): List<CaptureExtract> {
-                calls += Call(System.currentTimeMillis(), fromWallMs, maxBytes)
+            override fun freezeWindow(fromMicros: Long, maxBytes: Long): List<CaptureExtract> {
+                calls += WindowCall(fromMicros, maxBytes)
                 val content = "pcap-${calls.size}".toByteArray()
-                return listOf(CaptureExtract("capture-window.pcap", "OK records=1", { content.inputStream() },
-                    { if (calls.size == 2) "ROTATED_DURING_COPY rotations_before=$rotation after=${rotation + 1}" else null }))
+                val last = if (calls.size == 1) earlyLast else fromMicros + 10_000_000
+                return listOf(CaptureExtract("capture-window.pcap", "OK records=1", { content.inputStream() }, last, {}))
             }
             override fun start() {}
             override fun heartbeat() {}
@@ -116,19 +119,26 @@ class GeelyForensicsBackendsTest {
         Thread.sleep(50)
         ForensicsRuntime.stop()
         await { !ForensicsRuntime.ownerPresent() }
+        return Triple(calls, incidents.listFiles()!!.single { OwnedNames.incident.matches(it.name) }, triggerWall)
+    }
+
+    @Test fun finalCaptureWindowStartsRightAfterTheLastPacketTheEarlyFreezeActuallySaved() {
+        val earlyLast = (System.currentTimeMillis() - 5_000) * 1000
+        val (calls, bundle, triggerWall) = runWindowIncident(earlyLast)
         assertEquals(2, calls.size)
-        val early = calls[0]
-        val final = calls[1]
-        assertTrue("early from = trigger - 120 s (±2 s): ${triggerWall - early.fromWallMs}",
-            kotlin.math.abs(triggerWall - 120_000 - early.fromWallMs) < 2_000)
-        assertTrue("final starts where the early export started reading", final.fromWallMs in early.fromWallMs + 119_000..early.phaseWallMs)
-        assertTrue(early.maxBytes in 1..CAPTURE_PHASE_MAX_BYTES)
-        val bundle = incidents.listFiles()!!.single { OwnedNames.incident.matches(it.name) }
+        assertTrue("early from = trigger - 120 s (±2 s)", kotlin.math.abs(triggerWall * 1000 - 120_000_000 - calls[0].fromMicros) < 2_000_000)
+        assertEquals("final continues after the newest saved packet", earlyLast + 1, calls[1].fromMicros)
+        assertTrue(calls[0].maxBytes in 1..CAPTURE_PHASE_MAX_BYTES)
         assertEquals("pcap-1", File(bundle, "early/capture/capture-window.pcap").readText())
         assertEquals("pcap-2", File(bundle, "final/capture/capture-window.pcap").readText())
+    }
+
+    /** INDEPENDENT-CAPTURE-REVIEW P1-2: an empty/unsaved early export must not move the watermark. */
+    @Test fun anUnsavedEarlyWindowDoesNotAdvanceCoverageAndIsRecordedAsAGap() {
+        val (calls, bundle, _) = runWindowIncident(null)
+        assertEquals("final re-requests the same window", calls[0].fromMicros, calls[1].fromMicros)
         val manifest = JSONObject(File(bundle, "manifest.json").readText())
-        assertEquals("CHANGED_DURING_COPY", problem(manifest, "final/capture/capture-window.pcap", "CHANGED_DURING_COPY")?.getString("status"))
-        assertEquals(null, problem(manifest, "early/capture/capture-window.pcap", "CHANGED_DURING_COPY"))
+        assertTrue(problem(manifest, "early/capture/capture-window.pcap", "WINDOW_GAP")!!.getString("detail").startsWith("not_saved"))
     }
 
     private fun problem(manifest: JSONObject, file: String, status: String): JSONObject? {
@@ -226,7 +236,9 @@ class GeelyForensicsBackendsTest {
                 override fun renew() { renewals.incrementAndGet() }
                 override fun cancel() {}
             }
-            override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, lifetimeMillis: Long) = "LAUNCHED"
+            override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, maxSegments: Int,
+                controlPort: Int, lifetimeMillis: Long) = "LAUNCHED"
+            override fun alive(nonce: String): Boolean? = true
         }
         val slow = object : PrivilegedEvidence {
             override fun status() = "OK"
@@ -243,7 +255,11 @@ class GeelyForensicsBackendsTest {
                 GeelyPacketCapture(store, launcher, segmentBytes = 1L shl 20, interfaces = { listOf("wlan0") })
         })!!
         await { runtime.startupStatus == "RUNNING" }
-        assertTrue(runtime.capabilities().getString("capture"), runtime.capabilities().getString("capture").startsWith("RUNNING iface=wlan0"))
+        assertTrue(runtime.capabilities().getString("capture"), runtime.capabilities().getString("capture").startsWith("STARTING"))
+        // The helper confirms with its nonce-tagged status; only then is the run RUNNING.
+        val nonce = "a".repeat(32)
+        File(app.filesDir, "forensics/capture/capture-$nonce/status.txt").writeText("state=RUNNING nonce=$nonce pid=1\n")
+        await { renewals.get() >= 2 }
         ForensicsHub.current()!!.sink.onTrigger(ForensicsTriggerFactory.stall())
         await { renewalsDuringSnapshot.get() >= 0 }
         assertTrue("lease renewed during the 3.2 s freeze: ${renewalsDuringSnapshot.get()}", renewalsDuringSnapshot.get() >= 2)

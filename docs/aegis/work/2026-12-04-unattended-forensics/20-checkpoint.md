@@ -194,3 +194,28 @@
   5) groups_after_drop 改为降权后采样，不可读记 UNKNOWN_*。
   预期契约变更（非放宽）：成功 token 增加 truncated/skipped 字段；传输错误前缀 transport_；helper 输出路径断言改为 helper/out-<nonce>。
   全量：shared 935（4 跳过同前）、common 313，0 失败；门禁自测 8/8。
+- 续接（2026-12-04 15:49Z 读取 PARENT-REVIEW-PENDING.md sha256 57675d05a3aa…934a8c；INDEPENDENT-CAPTURE-REVIEW.md bba3ccc2…83c1；
+  linux-packet-length-proof.json；16:01Z 额度重置后复核 hash 未变）。S7 早审四项整改：
+  1) P1 仅目标：cBPF 改为 IPv4 TCP 且源/目的端口=控制监听端口才 192 B（非首分片、802.1Q/ad 仅 64 B 计数不写）；IPv6 内核宽收，
+     用户态解析扩展头后 `fx_target_match` 写盘前判定；非目标（其他端口/UDP/ICMP/分片/VLAN/未解析）只计数。控制器把实际
+     监听端口（7000 或回退端口）发布到 `ForensicsHub.controlListenerPort`，端口变化即换代重启抓包。宿主 cBPF 解释器按真实报文执行：
+     双向 SYN/SYN-ACK/FIN/RST、IPv4 选项、IPv6 扩展链正例；其他端口、UDP 到控制端口、ICMP、分片、ARP、VLAN 负例。
+  2) P1 稳定冻结：A/B 同路径截断重写改为追加式编号段 `seg-<10位>.pcap`（O_EXCL|O_NOFOLLOW 新建、永不原地截断、保留数超限 unlinkat 最旧、
+     写失败即弃段）；导出先 pin（每段只打开一次），扫描与复制均用同一描述符定位读取。回归：plan 后删除最旧段、创建新段、当前段追加，
+     导出与计划逐字节一致；原地截断（写者不再做）则复制报 EOF 而非混写。抓包预留 = 段数×段长 + 冻结钉住余量（12 MiB+1 段）+ 状态/条目。
+     覆盖水位改为微秒，仅在 copyStream 成功后按已导出最新包时间 +1 µs 前移；空/失败/NO_BUDGET 不前移并记 WINDOW_GAP；
+     首次请求的窗口起点保存复用（修正两时钟重算漂移）；保留/缺号/晚启动均写 GAP。
+  3) P2 原始长度：启用 PACKET_AUXDATA，orig=tp_len；无 auxdata 用 IP 声明长度（计数 orig_ip_declared），再无则 caplen（orig_unknown）；
+     caplen=min(recv 返回, 缓冲)，parser 只读 caplen。宿主用例按父会话真实原语（BPF 192 → recv 192，aux 1059）。新增 Linux root
+     集成测试 `forensics_capture_linux_test.c`（真实 fx_capture_run 于 lo：目标/非目标、SYN/FIN、orig=IP 总长、仅报头、EXITED）——Mac 仅 NDK
+     语法检查，未运行（交父会话 WSL）。
+  4) P2 启动/退出确认：native 先以 root 打开属主校验目录并 O_EXCL|O_NOFOLLOW 建 status.txt 后 fchown 给 app，再做 lease/接口/socket/过滤/bind，
+     每阶段失败写 FAILED stage/errno，运行 RUNNING，退出 EXITED，均带 nonce/pid；排空有界（4096 包/200 ms）。App：LAUNCHED 只是 STARTING，
+     须见本 nonce RUNNING（10 s 内）；FAILED/EXITED/超时/写者消失/换端口 → STOPPING：取消租约但保留预留与目录，直到确认写者不在
+     （/proc/*/cmdline 不含该 nonce；未知时仅终态或寿命兜底）；LAUNCH_UNCONFIRMED 同样保留；从未启动才立即释放；上一写者未确认前
+     不叠加新 run（WAITING_FOR_PREVIOUS_WRITER_EXIT）；下一代按目录名 nonce 认领遗留，存活则保留预留。
+  另：抓包代码拆为独立 `libdiplay_capture.so`（只由 root helper 加载），App 加载的 `libdiplay_forensics.so` 仅导入 close/dup/getpeername/
+  getsockname/getsockopt/memcmp 与已在车上使用的 fortify 符号；capture 库 *at 调用（openat/unlinkat）未在车上验证，失败只影响抓包。
+  门禁改为两库各自导出/导入表，新增声明条目 8 个 .so + helper dex。测试：宿主 C ASan/UBSan PASS；shared forensics 59 全过；
+  common forensics 79/79；门禁自测 8/8；NDK 4 ABI -Werror。S8：Host 接线、控制器事件转发、窗口覆盖/缺口报告与 WindowSpanTest 4/4。
+  未执行：真实 AF_PACKET/降权/API18 dlopen/车机。

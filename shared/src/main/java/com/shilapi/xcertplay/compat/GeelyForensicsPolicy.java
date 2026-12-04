@@ -111,11 +111,13 @@ final class GeelyForensicsPolicy {
 
     static final long MIN_SEGMENT_BYTES = 64L * 1024;
     static final long MAX_SEGMENT_BYTES = 128L * 1024 * 1024;
+    /** Ceiling of all live segments of one capture run (the app reserves this plus freeze headroom). */
+    static final long MAX_CAPTURE_TOTAL_BYTES = 512L * 1024 * 1024;
     static final long MAX_LIFETIME_MS = 24L * 60 * 60 * 1000;
     static final long CAPTURE_LEASE_TIMEOUT_MS = 10_000L;
     static final Pattern CAPTURE_INTERFACE = Pattern.compile("(wlan|ap|softap|swlan)[0-9]{1,2}");
     static final Pattern CAPTURE_LIBRARY = Pattern.compile(
-            "/data/app-lib/" + Pattern.quote(PACKAGE) + "-[0-9]{1,3}/libdiplay_forensics\\.so");
+            "/data/app-lib/" + Pattern.quote(PACKAGE) + "-[0-9]{1,3}/libdiplay_capture\\.so");
     static final String CAPTURE_READY_TOKEN = "GEELY_FORENSICS_CAPTURE_READY";
     static final String CAPTURE_LAUNCHED_TOKEN = "GEELY_FORENSICS_CAPTURE_LAUNCHED";
 
@@ -126,7 +128,9 @@ final class GeelyForensicsPolicy {
     static final class Capture {
         static final String CHECK = "capture-check";
         static final String RUN = "capture";
-        static final int ARGUMENTS = 10;
+        static final int ARGUMENTS = 12;
+        static final int MIN_SEGMENTS = 2;
+        static final int MAX_SEGMENTS = 64;
         final String mode;
         final File lease;
         final String nonce;
@@ -137,9 +141,13 @@ final class GeelyForensicsPolicy {
         final long segmentBytes;
         final File library;
         final long maxLifetimeMs;
+        final int controlPort;
+        final int maxSegments;
 
         Capture(String mode, String nonce, String boot, int appUid, String interfaceName, long segmentBytes,
-                File library, long maxLifetimeMs) {
+                File library, long maxLifetimeMs, int controlPort, int maxSegments) {
+            this.controlPort = controlPort;
+            this.maxSegments = maxSegments;
             this.mode = mode;
             this.lease = captureLease(nonce);
             this.nonce = nonce;
@@ -154,7 +162,8 @@ final class GeelyForensicsPolicy {
 
         String[] arguments() {
             return new String[] {mode, lease.getPath(), nonce, boot, Integer.toString(appUid), interfaceName,
-                    directory.getPath(), Long.toString(segmentBytes), library.getPath(), Long.toString(maxLifetimeMs)};
+                    directory.getPath(), Long.toString(segmentBytes), library.getPath(), Long.toString(maxLifetimeMs),
+                    Integer.toString(controlPort), Integer.toString(maxSegments)};
         }
 
         static Capture parse(String[] arguments) throws IOException {
@@ -173,8 +182,13 @@ final class GeelyForensicsPolicy {
             if (!CAPTURE_LIBRARY.matcher(arguments[8]).matches()) throw new IOException("forensics_library_path");
             long lifetime = number(arguments[9], 9, "forensics_lifetime");
             if (lifetime < 1_000 || lifetime > MAX_LIFETIME_MS) throw new IOException("forensics_lifetime");
+            long port = number(arguments[10], 5, "forensics_control_port");
+            if (port < 1 || port > 65535) throw new IOException("forensics_control_port");
+            long segments = number(arguments[11], 2, "forensics_segments");
+            if (segments < MIN_SEGMENTS || segments > MAX_SEGMENTS || segments * segment > MAX_CAPTURE_TOTAL_BYTES)
+                throw new IOException("forensics_segments");
             return new Capture(arguments[0], nonce, arguments[3], (int) appUid, arguments[5], segment,
-                    new File(arguments[8]), lifetime);
+                    new File(arguments[8]), lifetime, (int) port, (int) segments);
         }
     }
 

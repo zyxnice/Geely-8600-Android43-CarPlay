@@ -82,10 +82,12 @@ class IncidentBundle internal constructor(
     }
 
     /** Raw copy from a stream with an explicit status from the producer (e.g. command output). */
-    fun copyStream(relative: String, input: InputStream, producerStatus: String = "OK") {
-        val target = target(relative) ?: return
+    /** Returns the copy's own status ("OK", "OK_NOT_SYNCED:..", TRUNCATED_*, READ_ERROR:.., "INVALID"). */
+    fun copyStream(relative: String, input: InputStream, producerStatus: String = "OK"): String {
+        val target = target(relative) ?: return "INVALID"
         val (written, status) = runCatching { copy(input, target) }.getOrElse { 0L to "READ_ERROR:${it.javaClass.simpleName}" }
         record(relative, target, if (status == "OK") producerStatus else status, -1L, written)
+        return status
     }
 
     /**

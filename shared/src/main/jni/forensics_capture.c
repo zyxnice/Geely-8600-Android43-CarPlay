@@ -5,6 +5,8 @@
 #include "forensics_capture.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -33,6 +35,7 @@ static void set(fx_header *out, int status, size_t keep) {
 /* Transport header at `off`; `avail` = captured bytes inside the IP-declared `end`. */
 static void transport(const uint8_t *p, size_t off, size_t avail, size_t end, int protocol, fx_header *out) {
     out->l4_protocol = protocol;
+    out->l4_offset = (long) off;
     size_t fixed;
     switch (protocol) {
         case 6: { /* TCP */
@@ -136,6 +139,7 @@ void fx_header_parse(const uint8_t *packet, size_t caplen, size_t wirelen, uint1
     out->status = FX_HDR_NON_IP;
     out->l4_protocol = -1;
     out->fragment = 0;
+    out->l4_offset = -1;
     if (packet == NULL) return;
     if (caplen > wirelen) caplen = wirelen;
     if (ethertype == 0x0800) parse_ipv4(packet, caplen, wirelen, out);
@@ -143,16 +147,60 @@ void fx_header_parse(const uint8_t *packet, size_t caplen, size_t wirelen, uint1
     if (out->keep > caplen) out->keep = caplen; /* invariant, independent of the branches above */
 }
 
-int fx_filter_program(fx_bpf_insn *out, int capacity) {
-    static const fx_bpf_insn program[] = {
-        {0x20, 0, 0, (uint32_t) (FX_SKF_AD_OFF + FX_SKF_AD_PROTOCOL)}, /* ld  proto (ancillary, host order) */
-        {0x15, 2, 0, 0x0800},                                         /* jeq IPv4 -> accept */
-        {0x15, 1, 0, 0x86dd},                                         /* jeq IPv6 -> accept */
-        {0x06, 0, 0, 0},                                              /* ret 0: drop */
-        {0x06, 0, 0, FX_SNAP},                                        /* ret FX_SNAP: header-sized snapshot */
+
+int fx_target_match(const uint8_t *l3, size_t caplen, uint16_t ethertype, const fx_header *header, uint16_t port) {
+    if (ethertype == 0x8100 || ethertype == 0x88a8) return FX_TARGET_VLAN;
+    if (ethertype != 0x0800 && ethertype != 0x86dd) return FX_TARGET_NON_IP;
+    if (header->fragment) return FX_TARGET_FRAGMENT;
+    if (header->l4_protocol < 0) return FX_TARGET_UNPARSED;
+    if (header->l4_protocol != 6) return FX_TARGET_NOT_TCP;
+    if (header->l4_offset < 0 || (size_t) header->l4_offset + 4 > caplen) return FX_TARGET_UNPARSED;
+    uint16_t source = be16(l3 + header->l4_offset);
+    uint16_t destination = be16(l3 + header->l4_offset + 2);
+    return source == port || destination == port ? FX_TARGET_YES : FX_TARGET_OTHER_PORT;
+}
+
+int fx_packet_lengths(long received, size_t buffer_size, int have_aux, uint32_t aux_len, const uint8_t *l3,
+                      uint16_t ethertype, size_t *caplen, size_t *origlen) {
+    size_t captured = received <= 0 ? 0 : ((size_t) received < buffer_size ? (size_t) received : buffer_size);
+    *caplen = captured;
+    if (have_aux && aux_len > 0 && aux_len >= captured) {
+        *origlen = aux_len;
+        return FX_ORIG_AUXDATA;
+    }
+    size_t declared = 0;
+    if (ethertype == 0x0800 && captured >= 4 && (l3[0] >> 4) == 4) declared = be16(l3 + 2);
+    else if (ethertype == 0x86dd && captured >= 6 && (l3[0] >> 4) == 6 && be16(l3 + 4) != 0) declared = 40u + be16(l3 + 4);
+    if (declared >= captured && declared > 0) {
+        *origlen = declared;
+        return FX_ORIG_IP_DECLARED;
+    }
+    *origlen = captured;
+    return FX_ORIG_CAPTURED_ONLY;
+}
+
+int fx_filter_program(fx_bpf_insn *out, int capacity, uint16_t port) {
+    const fx_bpf_insn program[] = {
+        /* 0 */ {0x20, 0, 0, (uint32_t) (FX_SKF_AD_OFF + FX_SKF_AD_PROTOCOL)}, /* ld proto (host order) */
+        /* 1 */ {0x15, 3, 0, 0x0800},       /* IPv4 -> 5 */
+        /* 2 */ {0x15, 13, 0, 0x86dd},      /* IPv6 -> 16 accept (user space filters) */
+        /* 3 */ {0x15, 11, 0, 0x8100},      /* 802.1Q -> 15 count only */
+        /* 4 */ {0x15, 10, 9, 0x88a8},      /* 802.1ad -> 15 count only, else 14 drop */
+        /* 5 */ {0x30, 0, 0, 9},            /* ldb [9] protocol */
+        /* 6 */ {0x15, 0, 7, 6},            /* TCP? else 14 drop */
+        /* 7 */ {0x28, 0, 0, 6},            /* ldh [6] flags/fragment offset */
+        /* 8 */ {0x45, 6, 0, 0x1fff},       /* non-first fragment -> 15 count only */
+        /* 9 */ {0xb1, 0, 0, 0},            /* ldxb 4*([0]&0xf) */
+        /* 10 */ {0x48, 0, 0, 0},           /* ldh [x+0] source port */
+        /* 11 */ {0x15, 4, 0, port},        /* -> 16 accept */
+        /* 12 */ {0x48, 0, 0, 2},           /* ldh [x+2] destination port */
+        /* 13 */ {0x15, 2, 0, port},        /* -> 16 accept, else 14 drop */
+        /* 14 */ {0x06, 0, 0, 0},           /* drop */
+        /* 15 */ {0x06, 0, 0, FX_SNAP_COUNT_ONLY},
+        /* 16 */ {0x06, 0, 0, FX_SNAP},
     };
     int count = (int) (sizeof(program) / sizeof(program[0]));
-    if (out == NULL || capacity < count) return -EINVAL;
+    if (out == NULL || capacity < count || port == 0) return -EINVAL;
     memcpy(out, program, sizeof(program));
     return count;
 }
@@ -171,10 +219,16 @@ static int write_all(int fd, const uint8_t *data, size_t length) {
     return 0;
 }
 
-static int start_segment(fx_ring *ring) {
-    int fd = ring->fd[ring->current];
-    if (ftruncate(fd, 0) != 0) return -errno;
-    if (lseek(fd, 0, SEEK_SET) < 0) return -errno;
+void fx_segment_name(char out[32], uint64_t sequence) {
+    snprintf(out, 32, "seg-%010llu.pcap", (unsigned long long) sequence);
+}
+
+/* Creates segment `sequence` (never an existing file, never through a link) and applies retention. */
+static int create_segment(fx_segments *segments) {
+    char name[32];
+    fx_segment_name(name, segments->sequence);
+    int fd = openat(segments->directory, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0) return -errno;
     uint8_t header[FX_PCAP_GLOBAL_LEN];
     put_le32(header, 0xa1b2c3d4u);
     header[4] = 2; header[5] = 0; header[6] = 4; header[7] = 0; /* version 2.4 (LE) */
@@ -183,50 +237,66 @@ static int start_segment(fx_ring *ring) {
     put_le32(header + 16, FX_SLL_LEN + FX_SNAP);
     put_le32(header + 20, FX_LINKTYPE_LINUX_SLL);
     int result = write_all(fd, header, sizeof(header));
-    if (result == 0) ring->used = FX_PCAP_GLOBAL_LEN;
-    return result;
+    if (result != 0) { close(fd); return result; }
+    segments->fd = fd;
+    segments->used = FX_PCAP_GLOBAL_LEN;
+    if (segments->sequence >= segments->max_segments) {
+        fx_segment_name(name, segments->sequence - segments->max_segments);
+        if (unlinkat(segments->directory, name, 0) == 0) segments->removed++;
+    }
+    return 0;
 }
 
-int fx_ring_open(fx_ring *ring, int fd_a, int fd_b, size_t segment_limit) {
-    if (ring == NULL || fd_a < 0 || fd_b < 0 || segment_limit < 4096) return -EINVAL;
-    memset(ring, 0, sizeof(*ring));
-    ring->fd[0] = fd_a;
-    ring->fd[1] = fd_b;
-    ring->segment_limit = segment_limit;
-    if (ftruncate(fd_b, 0) != 0) return -errno;
-    return start_segment(ring);
+static int rotate(fx_segments *segments) {
+    if (segments->fd >= 0) close(segments->fd);
+    segments->fd = -1;
+    segments->sequence++;
+    segments->rotations++;
+    return create_segment(segments);
 }
 
-int fx_ring_write(fx_ring *ring, uint32_t seconds, uint32_t micros, const uint8_t sll[FX_SLL_LEN],
-                  const uint8_t *l3, size_t keep, size_t wirelen) {
-    if (keep > FX_SNAP || keep > wirelen) return -EINVAL;
+int fx_segments_open(fx_segments *segments, int directory_fd, size_t segment_limit, uint32_t max_segments) {
+    if (segments == NULL || directory_fd < 0 || segment_limit < 4096 || max_segments < 2) return -EINVAL;
+    memset(segments, 0, sizeof(*segments));
+    segments->directory = directory_fd;
+    segments->fd = -1;
+    segments->segment_limit = segment_limit;
+    segments->max_segments = max_segments;
+    return create_segment(segments);
+}
+
+int fx_segments_write(fx_segments *segments, uint32_t seconds, uint32_t micros, const uint8_t sll[FX_SLL_LEN],
+                      const uint8_t *l3, size_t keep, size_t origlen) {
+    if (keep > FX_SNAP || keep > origlen) return -EINVAL;
     size_t record = FX_PCAP_RECORD_LEN + FX_SLL_LEN + keep;
-    if (ring->used + record > ring->segment_limit) {
-        ring->current ^= 1;
-        ring->rotations++;
-        int started = start_segment(ring);
-        if (started != 0) { ring->write_errors++; return started; }
+    if (segments->fd < 0 || segments->used + record > segments->segment_limit) {
+        int started = rotate(segments);
+        if (started != 0) { segments->write_errors++; return started; }
     }
     uint8_t buffer[FX_PCAP_RECORD_LEN + FX_SLL_LEN + FX_SNAP];
     put_le32(buffer, seconds);
     put_le32(buffer + 4, micros);
     put_le32(buffer + 8, (uint32_t) (FX_SLL_LEN + keep));
-    uint64_t original = (uint64_t) FX_SLL_LEN + wirelen;
+    uint64_t original = (uint64_t) FX_SLL_LEN + origlen;
     put_le32(buffer + 12, original > 0xffffffffu ? 0xffffffffu : (uint32_t) original);
     memcpy(buffer + FX_PCAP_RECORD_LEN, sll, FX_SLL_LEN);
     if (keep > 0) memcpy(buffer + FX_PCAP_RECORD_LEN + FX_SLL_LEN, l3, keep);
-    int result = write_all(ring->fd[ring->current], buffer, record);
-    if (result != 0) { ring->write_errors++; return result; }
-    ring->used += record;
-    ring->records++;
+    int result = write_all(segments->fd, buffer, record);
+    if (result != 0) {
+        /* A partial record may be on disk: abandon this segment so nothing is ever appended after it. */
+        segments->write_errors++;
+        close(segments->fd);
+        segments->fd = -1;
+        return result;
+    }
+    segments->used += record;
+    segments->records++;
     return 0;
 }
 
-void fx_ring_close(fx_ring *ring) {
-    for (int index = 0; index < 2; index++) {
-        if (ring->fd[index] >= 0) close(ring->fd[index]);
-        ring->fd[index] = -1;
-    }
+void fx_segments_close(fx_segments *segments) {
+    if (segments->fd >= 0) close(segments->fd);
+    segments->fd = -1;
 }
 
 void fx_sll_header(uint8_t out[FX_SLL_LEN], uint16_t pkttype, uint16_t hatype, uint16_t halen,
@@ -267,7 +337,6 @@ static void set_reason(char *reason, size_t size, const char *text) {
 
 #ifdef __linux__
 #include <arpa/inet.h>
-#include <fcntl.h>
 #include <grp.h>
 #include <linux/filter.h>
 #include <linux/if_ether.h>
@@ -275,13 +344,18 @@ static void set_reason(char *reason, size_t size, const char *text) {
 #include <net/if.h>
 #include <poll.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
 #include <sys/time.h>
-#include <sys/types.h>
 #include <sys/uio.h>
 #include <time.h>
 
 typedef char fx_insn_layout_check[(sizeof(fx_bpf_insn) == sizeof(struct sock_filter)) ? 1 : -1];
+
+#ifndef PACKET_AUXDATA
+#define PACKET_AUXDATA 8
+#endif
+#define FX_CMSG_ALIGN(length) (((length) + sizeof(size_t) - 1) & ~(sizeof(size_t) - 1))
+#define FX_DRAIN_MAX_PACKETS 4096
+#define FX_DRAIN_MAX_MS 200
 
 static uint64_t monotonic_ms(void) {
     struct timespec now;
@@ -289,26 +363,33 @@ static uint64_t monotonic_ms(void) {
     return (uint64_t) now.tv_sec * 1000u + (uint64_t) now.tv_nsec / 1000000u;
 }
 
-
-
 typedef struct {
-    uint64_t packets, written, kernel_packets, kernel_drops, truncated, invalid, non_ip, lease_counter;
+    uint64_t packets, written, other_port, not_tcp, fragments, vlan, unparsed, non_ip;
+    uint64_t orig_aux, orig_ip, orig_unknown, kernel_packets, kernel_drops, drained, truncated, invalid, lease_counter;
+    int aux_enabled;
 } fx_stats;
 
-static void write_status(int fd, const char *state, const char *reason, const fx_stats *stats, const fx_ring *ring,
-                         uint64_t uptime_ms) {
-    char text[512];
+static void write_status(int fd, const fx_capture_config *config, const char *state, const char *stage, int error,
+                         const fx_stats *stats, const fx_segments *segments, uint64_t uptime_ms) {
+    char text[1024];
     int length = snprintf(text, sizeof(text),
-        "state=%s reason=%s packets=%llu written=%llu kernel_packets=%llu kernel_drops=%llu rotations=%llu "
-        "write_errors=%llu hdr_truncated=%llu hdr_invalid=%llu non_ip=%llu lease_counter=%llu uptime_ms=%llu "
-        "segment_limit=%lu current=%c snap=%u\n",
-        state, reason, (unsigned long long) stats->packets, (unsigned long long) stats->written,
+        "state=%s nonce=%s pid=%d stage=%s errno=%d port=%u packets=%llu written=%llu other_port=%llu not_tcp=%llu "
+        "fragments=%llu vlan_unsupported=%llu unparsed=%llu non_ip=%llu orig_auxdata=%llu orig_ip_declared=%llu "
+        "orig_unknown=%llu auxdata=%s kernel_packets=%llu kernel_drops=%llu drained=%llu hdr_truncated=%llu "
+        "hdr_invalid=%llu segment=%llu rotations=%llu removed=%llu write_errors=%llu lease_counter=%llu uptime_ms=%llu "
+        "segment_limit=%lu max_segments=%u snap=%u\n",
+        state, config->nonce, (int) getpid(), stage, error, (unsigned) config->control_port,
+        (unsigned long long) stats->packets, (unsigned long long) stats->written, (unsigned long long) stats->other_port,
+        (unsigned long long) stats->not_tcp, (unsigned long long) stats->fragments, (unsigned long long) stats->vlan,
+        (unsigned long long) stats->unparsed, (unsigned long long) stats->non_ip, (unsigned long long) stats->orig_aux,
+        (unsigned long long) stats->orig_ip, (unsigned long long) stats->orig_unknown, stats->aux_enabled ? "on" : "off",
         (unsigned long long) stats->kernel_packets, (unsigned long long) stats->kernel_drops,
-        (unsigned long long) ring->rotations, (unsigned long long) ring->write_errors,
-        (unsigned long long) stats->truncated, (unsigned long long) stats->invalid,
-        (unsigned long long) stats->non_ip, (unsigned long long) stats->lease_counter,
-        (unsigned long long) uptime_ms, (unsigned long) ring->segment_limit, ring->current == 0 ? 'A' : 'B', FX_SNAP);
-    if (length <= 0) return;
+        (unsigned long long) stats->drained, (unsigned long long) stats->truncated, (unsigned long long) stats->invalid,
+        (unsigned long long) (segments ? segments->sequence : 0), (unsigned long long) (segments ? segments->rotations : 0),
+        (unsigned long long) (segments ? segments->removed : 0), (unsigned long long) (segments ? segments->write_errors : 0),
+        (unsigned long long) stats->lease_counter, (unsigned long long) uptime_ms,
+        (unsigned long) config->segment_limit, (unsigned) config->max_segments, FX_SNAP);
+    if (fd < 0 || length <= 0) return;
     if ((size_t) length >= sizeof(text)) length = (int) sizeof(text) - 1;
     if (pwrite(fd, text, (size_t) length, 0) == length) (void) ftruncate(fd, length);
 }
@@ -326,78 +407,98 @@ static int drop_privileges(int uid) {
 int fx_capture_run(const fx_capture_config *config, char *reason, size_t reason_size) {
     set_reason(reason, reason_size, "starting");
     if (config == NULL || config->interface_name == NULL || config->directory == NULL || config->lease_path == NULL
-            || config->nonce == NULL || config->app_uid < 10000 || config->segment_limit < 4096
-            || config->lease_timeout_ms == 0 || config->max_lifetime_ms == 0) {
+            || config->nonce == NULL || config->app_uid < 10000 || config->segment_limit < 4096 || config->max_segments < 2
+            || config->control_port == 0 || config->lease_timeout_ms == 0 || config->max_lifetime_ms == 0) {
         set_reason(reason, reason_size, "bad_config");
         return FX_CAPTURE_BAD_CONFIG;
     }
-    unsigned int interface_index = if_nametoindex(config->interface_name);
-    if (interface_index == 0) { set_reason(reason, reason_size, "no_interface"); return -ENODEV; }
-
     int result = 0;
-    int sock = -1, directory = -1, lease = -1, segment_a = -1, segment_b = -1, status = -1;
-    fx_ring ring;
-    memset(&ring, 0, sizeof(ring));
-    ring.fd[0] = ring.fd[1] = -1;
+    int sock = -1, directory = -1, lease = -1, status = -1;
+    const char *stage = "open";
+    fx_segments segments;
+    memset(&segments, 0, sizeof(segments));
+    segments.fd = -1;
+    int segments_open = 0;
     fx_stats stats;
     memset(&stats, 0, sizeof(stats));
+    uint64_t start = monotonic_ms();
+    struct stat info;
 
+    directory = open(config->directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (directory < 0 || fstat(directory, &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != (uid_t) config->app_uid) {
+        set_reason(reason, reason_size, "directory_owner");
+        result = FX_CAPTURE_OWNER;
+        goto done; /* not our directory: nothing may be written into it */
+    }
+    (void) fcntl(directory, F_SETFD, FD_CLOEXEC);
+    /* Status first (exclusive, no link following, handed to the app uid), so every later failure is visible. */
+    status = openat(directory, "status.txt", O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (status < 0 || fchown(status, (uid_t) config->app_uid, (gid_t) config->app_uid) != 0) {
+        set_reason(reason, reason_size, "status_create");
+        result = status < 0 ? -errno : -EPERM;
+        if (status >= 0) { close(status); status = -1; }
+        goto done;
+    }
+    write_status(status, config, "STARTING", stage, 0, &stats, NULL, 0);
+
+    stage = "lease";
+    lease = open(config->lease_path, O_RDONLY | O_NOFOLLOW);
+    if (lease < 0 || fstat(lease, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != (uid_t) config->app_uid) {
+        result = lease < 0 ? -errno : FX_CAPTURE_OWNER;
+        goto failed;
+    }
+    (void) fcntl(lease, F_SETFD, FD_CLOEXEC);
+
+    stage = "interface";
+    unsigned int interface_index = if_nametoindex(config->interface_name);
+    if (interface_index == 0) { result = -ENODEV; goto failed; }
+
+    stage = "socket";
     sock = socket(AF_PACKET, SOCK_DGRAM, htons(ETH_P_ALL));
-    if (sock < 0) { result = -errno; set_reason(reason, reason_size, "socket"); goto done; }
+    if (sock < 0) { result = -errno; goto failed; }
     (void) fcntl(sock, F_SETFD, FD_CLOEXEC);
-    fx_bpf_insn program[8];
-    int count = fx_filter_program(program, 8);
+    stage = "filter";
+    fx_bpf_insn program[24];
+    int count = fx_filter_program(program, 24, config->control_port);
     struct sock_fprog filter;
     filter.len = (unsigned short) count;
     filter.filter = (struct sock_filter *) program;
-    if (setsockopt(sock, SOL_SOCKET, SO_ATTACH_FILTER, &filter, sizeof(filter)) != 0) {
-        result = -errno; set_reason(reason, reason_size, "filter"); goto done;
-    }
+    if (count <= 0 || setsockopt(sock, SOL_SOCKET, SO_ATTACH_FILTER, &filter, sizeof(filter)) != 0) { result = -errno; goto failed; }
+    int on = 1;
+    /* Original (pre-filter) length; without it the IP-declared length is used and counted. */
+    stats.aux_enabled = setsockopt(sock, SOL_PACKET, PACKET_AUXDATA, &on, sizeof(on)) == 0;
+    (void) setsockopt(sock, SOL_SOCKET, SO_TIMESTAMP, &on, sizeof(on)); /* our capture socket only */
+    stage = "bind";
     struct sockaddr_ll bind_address;
     memset(&bind_address, 0, sizeof(bind_address));
     bind_address.sll_family = AF_PACKET;
     bind_address.sll_protocol = htons(ETH_P_ALL);
     bind_address.sll_ifindex = (int) interface_index;
-    if (bind(sock, (struct sockaddr *) &bind_address, sizeof(bind_address)) != 0) {
-        result = -errno; set_reason(reason, reason_size, "bind"); goto done;
-    }
-    int on = 1;
-    (void) setsockopt(sock, SOL_SOCKET, SO_TIMESTAMP, &on, sizeof(on)); /* our capture socket only */
-    /* Discard anything queued before the filter/bind took effect. */
+    if (bind(sock, (struct sockaddr *) &bind_address, sizeof(bind_address)) != 0) { result = -errno; goto failed; }
+    /* Discard what was queued before the filter/bind took effect: bounded by count and time. */
     {
         uint8_t scratch[64];
-        while (recv(sock, scratch, sizeof(scratch), MSG_DONTWAIT) >= 0) { }
+        uint64_t drain_end = monotonic_ms() + FX_DRAIN_MAX_MS;
+        while (stats.drained < FX_DRAIN_MAX_PACKETS && monotonic_ms() < drain_end
+                && recv(sock, scratch, sizeof(scratch), MSG_DONTWAIT) >= 0) stats.drained++;
     }
 
-    directory = open(config->directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
-    lease = open(config->lease_path, O_RDONLY | O_NOFOLLOW);
-    struct stat info;
-    if (directory < 0 || fstat(directory, &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != (uid_t) config->app_uid) {
-        result = FX_CAPTURE_OWNER; set_reason(reason, reason_size, "directory_owner"); goto done;
-    }
-    if (lease < 0 || fstat(lease, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != (uid_t) config->app_uid) {
-        result = FX_CAPTURE_OWNER; set_reason(reason, reason_size, "lease_owner"); goto done;
-    }
-    (void) fcntl(directory, F_SETFD, FD_CLOEXEC);
-    (void) fcntl(lease, F_SETFD, FD_CLOEXEC);
-
+    stage = "drop_privileges";
     result = drop_privileges(config->app_uid);
-    if (result != 0) { set_reason(reason, reason_size, "drop_privileges"); goto done; }
+    if (result != 0) goto failed;
 
-    /* From here on everything runs as the app uid: files are the app's own. */
-    segment_a = openat(directory, "ring-A.pcap", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-    segment_b = openat(directory, "ring-B.pcap", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-    status = openat(directory, "status.txt", O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
-    if (segment_a < 0 || segment_b < 0 || status < 0) { result = -EACCES; set_reason(reason, reason_size, "output_open"); goto done; }
-    result = fx_ring_open(&ring, segment_a, segment_b, config->segment_limit);
-    segment_a = segment_b = -1; /* owned by the ring now */
-    if (result != 0) { set_reason(reason, reason_size, "ring_open"); goto done; }
+    /* From here on everything runs as the app uid. */
+    stage = "segments";
+    result = fx_segments_open(&segments, directory, config->segment_limit, config->max_segments);
+    if (result != 0) goto failed;
+    segments_open = 1;
 
-    uint64_t start = monotonic_ms();
-    uint64_t last_change = start, last_lease_check = 0, last_status = 0;
+    stage = "running";
+    write_status(status, config, "RUNNING", stage, 0, &stats, &segments, monotonic_ms() - start);
+    set_reason(reason, reason_size, "running");
+    uint64_t last_change = monotonic_ms(), last_lease_check = 0, last_status = monotonic_ms();
     uint64_t last_counter = 0;
     int have_counter = 0;
-    set_reason(reason, reason_size, "running");
     for (;;) {
         struct pollfd wait;
         wait.fd = sock;
@@ -408,7 +509,10 @@ int fx_capture_run(const fx_capture_config *config, char *reason, size_t reason_
         for (int budget = 0; ready > 0 && budget < 512; budget++) {
             uint8_t packet[FX_SNAP];
             struct sockaddr_ll from;
-            union { struct cmsghdr header; uint8_t data[CMSG_SPACE(sizeof(struct timeval))]; } control;
+            union {
+                struct cmsghdr header;
+                uint8_t data[CMSG_SPACE(sizeof(struct timeval)) + CMSG_SPACE(sizeof(struct tpacket_auxdata)) + 64];
+            } control;
             struct iovec vector;
             vector.iov_base = packet;
             vector.iov_len = sizeof(packet);
@@ -420,30 +524,53 @@ int fx_capture_run(const fx_capture_config *config, char *reason, size_t reason_
             message.msg_iovlen = 1;
             message.msg_control = &control;
             message.msg_controllen = sizeof(control);
-            ssize_t length = recvmsg(sock, &message, MSG_TRUNC | MSG_DONTWAIT);
-            if (length < 0) break;
+            ssize_t received = recvmsg(sock, &message, MSG_TRUNC | MSG_DONTWAIT);
+            if (received < 0) break;
             stats.packets++;
             struct timeval stamp;
-            int stamped = 0;
-            /* Only SO_TIMESTAMP is enabled: inspect the first header (CMSG_NXTHDR needs __cmsg_nxthdr, API 21+). */
-            struct cmsghdr *item = CMSG_FIRSTHDR(&message);
-            if (item != NULL && item->cmsg_level == SOL_SOCKET && item->cmsg_type == SCM_TIMESTAMP
-                    && item->cmsg_len >= CMSG_LEN(sizeof(stamp))) {
-                memcpy(&stamp, CMSG_DATA(item), sizeof(stamp));
-                stamped = 1;
+            int stamped = 0, have_aux = 0;
+            uint32_t aux_len = 0;
+            /* Manual cmsg walk (CMSG_NXTHDR needs __cmsg_nxthdr, API 21+). */
+            size_t offset = 0, total = message.msg_controllen;
+            while (offset + sizeof(struct cmsghdr) <= total) {
+                struct cmsghdr *item = (struct cmsghdr *) (control.data + offset);
+                if (item->cmsg_len < sizeof(struct cmsghdr) || offset + item->cmsg_len > total) break;
+                if (item->cmsg_level == SOL_SOCKET && item->cmsg_type == SCM_TIMESTAMP && item->cmsg_len >= CMSG_LEN(sizeof(stamp))) {
+                    memcpy(&stamp, CMSG_DATA(item), sizeof(stamp));
+                    stamped = 1;
+                } else if (item->cmsg_level == SOL_PACKET && item->cmsg_type == PACKET_AUXDATA
+                        && item->cmsg_len >= CMSG_LEN(sizeof(struct tpacket_auxdata))) {
+                    struct tpacket_auxdata aux;
+                    memcpy(&aux, CMSG_DATA(item), sizeof(aux));
+                    aux_len = aux.tp_len;
+                    have_aux = 1;
+                }
+                offset += FX_CMSG_ALIGN(item->cmsg_len);
             }
             if (!stamped) gettimeofday(&stamp, NULL);
-            size_t wire = (size_t) length;
-            size_t captured = wire < FX_SNAP ? wire : FX_SNAP;
             uint16_t protocol = ntohs(from.sll_protocol);
+            size_t caplen = 0, origlen = 0;
+            int source = fx_packet_lengths((long) received, sizeof(packet), have_aux, aux_len, packet, protocol, &caplen, &origlen);
+            if (source == FX_ORIG_AUXDATA) stats.orig_aux++;
+            else if (source == FX_ORIG_IP_DECLARED) stats.orig_ip++;
+            else stats.orig_unknown++;
             fx_header header;
-            fx_header_parse(packet, captured, wire, protocol, &header);
+            fx_header_parse(packet, caplen, origlen, protocol, &header);
+            int target = fx_target_match(packet, caplen, protocol, &header, config->control_port);
+            if (target != FX_TARGET_YES) {
+                if (target == FX_TARGET_OTHER_PORT) stats.other_port++;
+                else if (target == FX_TARGET_NOT_TCP) stats.not_tcp++;
+                else if (target == FX_TARGET_FRAGMENT) stats.fragments++;
+                else if (target == FX_TARGET_VLAN) stats.vlan++;
+                else if (target == FX_TARGET_UNPARSED) stats.unparsed++;
+                else stats.non_ip++;
+                continue; /* never written */
+            }
             if (header.status == FX_HDR_TRUNCATED) stats.truncated++;
             else if (header.status == FX_HDR_INVALID) stats.invalid++;
-            else if (header.status == FX_HDR_NON_IP) stats.non_ip++;
             uint8_t sll[FX_SLL_LEN];
             fx_sll_header(sll, from.sll_pkttype, from.sll_hatype, from.sll_halen, from.sll_addr, protocol);
-            if (fx_ring_write(&ring, (uint32_t) stamp.tv_sec, (uint32_t) stamp.tv_usec, sll, packet, header.keep, wire) == 0)
+            if (fx_segments_write(&segments, (uint32_t) stamp.tv_sec, (uint32_t) stamp.tv_usec, sll, packet, header.keep, origlen) == 0)
                 stats.written++;
         }
         uint64_t now = monotonic_ms();
@@ -473,15 +600,19 @@ int fx_capture_run(const fx_capture_config *config, char *reason, size_t reason_
                 stats.kernel_packets += kernel.tp_packets; /* reading resets the kernel counters */
                 stats.kernel_drops += kernel.tp_drops;
             }
-            write_status(status, "RUNNING", "running", &stats, &ring, now - start);
+            write_status(status, config, "RUNNING", "running", 0, &stats, &segments, now - start);
         }
     }
-    write_status(status, "STOPPED", reason, &stats, &ring, monotonic_ms() - start);
+    if (segments_open) fx_segments_close(&segments);
+    write_status(status, config, "EXITED", reason, result < 0 ? -result : 0, &stats, &segments, monotonic_ms() - start);
+    goto done;
 
+failed:
+    set_reason(reason, reason_size, stage);
+    write_status(status, config, "FAILED", stage, result < 0 ? -result : result, &stats, segments_open ? &segments : NULL,
+                 monotonic_ms() - start);
+    if (segments_open) fx_segments_close(&segments);
 done:
-    fx_ring_close(&ring);
-    if (segment_a >= 0) close(segment_a);
-    if (segment_b >= 0) close(segment_b);
     if (status >= 0) close(status);
     if (lease >= 0) close(lease);
     if (directory >= 0) close(directory);

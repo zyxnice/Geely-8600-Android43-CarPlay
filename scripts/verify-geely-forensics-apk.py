@@ -8,12 +8,13 @@ Checks (pure Python, no SDK tools, Windows/macOS/Linux):
   1. Every native library in the baseline (the protected media/USB/hotspot/i2c libraries, e.g. 4 modules
      x 4 ABIs = 16) and assets/geely-usb/helper.dex are present and byte-identical (SHA-256).
   2. Entries that exist only in the candidate are exactly the declared additions:
-     lib/<abi>/libdiplay_forensics.so for each baseline ABI and assets/geely-forensics/helper.dex.
+     lib/<abi>/libdiplay_forensics.so and lib/<abi>/libdiplay_capture.so for each baseline ABI and
+     assets/geely-forensics/helper.dex.
      No baseline entry outside META-INF/ may disappear.
-  3. libdiplay_forensics.so (per ABI): ELF machine matches the ABI directory; exports exactly the two
-     declared JNI entry points; DT_NEEDED limited to libc/libdl/libm; every imported symbol is on the
-     API-18 allow-list below (fortified symbols only where the protected libraries already import them
-     on the car).
+  3. Each forensics library (per ABI): ELF machine matches the ABI directory; exports exactly its one
+     declared JNI entry point; DT_NEEDED limited to libc/libdl/libm; every imported symbol is on that
+     library's allow-list (fortified symbols only where the protected libraries already import them on
+     the car; the app-loaded TCP_INFO library only classic socket calls).
   4. assets/geely-forensics/helper.dex is DEX 035 and defines only the GeelyForensics{Helper,Capture,
      Policy,Snapshot} classes (and their nested classes); geely-usb/helper.dex defines none of them.
 
@@ -28,25 +29,31 @@ import sys
 import zipfile
 
 ABI_MACHINE = {"armeabi-v7a": 40, "arm64-v8a": 183, "x86": 3, "x86_64": 62}
-FORENSICS_LIBRARY = "libdiplay_forensics.so"
+FORENSICS_LIBRARY = "libdiplay_forensics.so"   # app process: TCP_INFO
+CAPTURE_LIBRARY = "libdiplay_capture.so"       # root capture helper only
 FORENSICS_DEX = "assets/geely-forensics/helper.dex"
 USB_DEX = "assets/geely-usb/helper.dex"
 EXPORTS = {
-    "Java_com_shilapi_xcertplay_forensics_TcpInfoNative_nativeSample",
-    "Java_com_shilapi_xcertplay_compat_GeelyForensicsCapture_nativeRun",
+    FORENSICS_LIBRARY: {"Java_com_shilapi_xcertplay_forensics_TcpInfoNative_nativeSample"},
+    CAPTURE_LIBRARY: {"Java_com_shilapi_xcertplay_compat_GeelyForensicsCapture_nativeRun"},
 }
 NEEDED = {"libc.so", "libdl.so", "libm.so"}
 # Fortified/runtime symbols: only those the protected libraries already import on the H53 build.
-IMPORT_ALLOW = {
+RUNTIME_ALLOW = {
     "__cxa_atexit", "__cxa_finalize", "__errno", "__stack_chk_fail", "__stack_chk_guard",
     "__memcpy_chk", "__memset_chk", "__strlen_chk", "__vsnprintf_chk", "__open_2",
     "memcmp", "memcpy", "memset", "memmove", "strlen",
-    # POSIX/Linux calls used by forensics_socket.c / forensics_capture.c (present in API-18 bionic).
-    "bind", "clock_gettime", "close", "dup", "fcntl", "fstat", "ftruncate", "getegid", "geteuid", "getgid",
-    "getpeername", "getsockname", "getsockopt", "gettimeofday", "getuid", "if_nametoindex", "lseek",
-    "openat", "poll", "pread", "pwrite", "recv", "recvfrom", "recvmsg", "setgroups", "setresgid", "setresuid",
-    "setsockopt", "setuid", "socket", "write",
 }
+# The app-loaded TCP_INFO library: only classic socket calls (a load failure would also lose TCP_INFO).
+IMPORT_ALLOW = RUNTIME_ALLOW | {"close", "dup", "getpeername", "getsockname", "getsockopt"}
+# The root-only capture library (a load failure only affects capture, reported as capture START_FAILED).
+# The *at calls are believed present in API-18 bionic but are NOT yet verified on the car: first on-car run.
+CAPTURE_IMPORT_ALLOW = RUNTIME_ALLOW | {
+    "bind", "clock_gettime", "close", "fchown", "fcntl", "fstat", "ftruncate", "getegid", "geteuid", "getgid",
+    "getpid", "getsockopt", "gettimeofday", "getuid", "if_nametoindex", "open", "openat", "poll", "pread", "pwrite",
+    "recv", "recvfrom", "recvmsg", "setgroups", "setresgid", "setresuid", "setsockopt", "setuid", "socket", "unlinkat", "write",
+}
+LIBRARY_IMPORTS = {FORENSICS_LIBRARY: IMPORT_ALLOW, CAPTURE_LIBRARY: CAPTURE_IMPORT_ALLOW}
 DEX_CLASS = re.compile(r"Lcom/shilapi/xcertplay/compat/GeelyForensics(Helper|Capture|Policy|Snapshot)(\$[A-Za-z0-9_$]+)?;")
 
 
@@ -118,13 +125,14 @@ def elf_symbols(data):
     return machine, exported, imported, needed
 
 
-def check_library(abi, data, allow=IMPORT_ALLOW):
+def check_library(abi, data, allow=None, library=FORENSICS_LIBRARY):
+    allow = LIBRARY_IMPORTS[library] if allow is None else allow
     machine, exported, imported, needed = elf_symbols(data)
     problems = []
     if ABI_MACHINE.get(abi) != machine:
         problems.append(f"machine {machine} does not match {abi}")
-    if exported != EXPORTS:
-        problems.append(f"exports {sorted(exported)} != {sorted(EXPORTS)}")
+    if exported != EXPORTS[library]:
+        problems.append(f"exports {sorted(exported)} != {sorted(EXPORTS[library])}")
     unexpected = sorted(name.split("@")[0] for name in imported if name.split("@")[0] not in allow)
     if unexpected:
         problems.append(f"imports outside the API-18 allow-list: {unexpected}")
@@ -166,7 +174,7 @@ def dex_classes(data):
 
 
 # ---- gate --------------------------------------------------------------------------------------
-def verify(apk_path, baseline_path, allow=IMPORT_ALLOW):
+def verify(apk_path, baseline_path, allow=None):
     report = {"protected": [], "additions": [], "libraries": {}, "problems": []}
     problems = report["problems"]
     with zipfile.ZipFile(apk_path) as apk, zipfile.ZipFile(baseline_path) as base:
@@ -185,7 +193,7 @@ def verify(apk_path, baseline_path, allow=IMPORT_ALLOW):
             if old != new:
                 problems.append(f"protected entry changed: {name} {old} -> {new}")
 
-        declared = {f"lib/{abi}/{FORENSICS_LIBRARY}" for abi in abis} | {FORENSICS_DEX}
+        declared = {f"lib/{abi}/{library}" for abi in abis for library in (FORENSICS_LIBRARY, CAPTURE_LIBRARY)} | {FORENSICS_DEX}
         added = sorted(names - base_names)
         report["additions"] = added
         for name in added:
@@ -198,14 +206,15 @@ def verify(apk_path, baseline_path, allow=IMPORT_ALLOW):
                 problems.append(f"baseline entry removed: {name}")
 
         for abi in abis:
-            entry = f"lib/{abi}/{FORENSICS_LIBRARY}"
-            if entry in names:
-                try:
-                    library_problems, detail = check_library(abi, apk.read(entry), allow)
-                except (GateError, struct.error, ValueError, IndexError) as failure:
-                    library_problems, detail = [f"unreadable ELF: {failure}"], {}
-                report["libraries"][abi] = detail
-                problems.extend(f"{entry}: {problem}" for problem in library_problems)
+            for library in (FORENSICS_LIBRARY, CAPTURE_LIBRARY):
+                entry = f"lib/{abi}/{library}"
+                if entry in names:
+                    try:
+                        library_problems, detail = check_library(abi, apk.read(entry), allow.get(library) if allow else None, library)
+                    except (GateError, struct.error, ValueError, IndexError) as failure:
+                        library_problems, detail = [f"unreadable ELF: {failure}"], {}
+                    report["libraries"][f"{abi}/{library}"] = detail
+                    problems.extend(f"{entry}: {problem}" for problem in library_problems)
 
         if FORENSICS_DEX in names:
             try:

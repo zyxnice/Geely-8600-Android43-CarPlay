@@ -115,6 +115,12 @@ object ForensicsHub {
         guard { active.sink.onMediaWindow(label, readMaxMs, interArrivalMaxMs, ended) }
     }
 
+    /**
+     * The AirPlay control listener port (preferred 7000; the controller publishes the fallback it bound).
+     * The capture keeps only TCP with this car-side port.
+     */
+    @Volatile var controlListenerPort: Int = 7000
+
     @JvmStatic
     fun connectionEvent(message: String) {
         val active = installation.get() ?: return

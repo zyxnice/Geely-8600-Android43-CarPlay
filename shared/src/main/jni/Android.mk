@@ -25,3 +25,12 @@ LOCAL_MODULE := legacy_usb_compat
 LOCAL_SRC_FILES := legacy_usb_jni.c
 LOCAL_CFLAGS := -Wall -Wextra -Werror
 include $(BUILD_SHARED_LIBRARY)
+
+# Independent forensics component (ADR-0016). Separate module and sources: the four modules above
+# are not changed, so their outputs stay byte-identical; this library is verified on its own by
+# scripts/verify-geely-forensics-apk.py.
+include $(CLEAR_VARS)
+LOCAL_MODULE := diplay_forensics
+LOCAL_SRC_FILES := forensics_socket.c forensics_jni.c
+LOCAL_CFLAGS := -std=c99 -Wall -Wextra -Werror
+include $(BUILD_SHARED_LIBRARY)

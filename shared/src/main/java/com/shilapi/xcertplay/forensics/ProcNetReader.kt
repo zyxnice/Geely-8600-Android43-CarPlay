@@ -13,7 +13,11 @@ import java.io.File
  */
 data class TcpRow(
     val family: Int,
+    /** Normalized 16-byte local address ([SocketIdentity.normalize]); null if unparsable. */
+    val localAddress: ByteArray?,
     val localPort: Int,
+    /** Normalized 16-byte remote address; null if unparsable. */
+    val remoteAddress: ByteArray?,
     val remotePort: Int,
     val state: Int,
     val txQueue: Long,
@@ -31,14 +35,14 @@ data class TcpRow(
     val ssthresh: Long?,
 ) {
     fun csv(timeNs: Long): String = listOf(
-        timeNs, family, localPort, remotePort, stateName(state), txQueue, rxQueue, timerActive, timerTicks,
+        timeNs, family, SocketIdentity.text(localAddress), localPort, SocketIdentity.text(remoteAddress), remotePort, stateName(state), txQueue, rxQueue, timerActive, timerTicks,
         retransmits, uid, timeoutProbes, inode, opt(rtoTicks), opt(atoTicks), opt(quickAck), opt(cwnd), opt(ssthresh),
     ).joinToString(",")
 
     private fun opt(value: Long?) = value?.toString() ?: "MISSING"
 
     companion object {
-        const val CSV_HEADER = "monotonic_ns,family,local_port,remote_port,state,tx_queue,rx_queue,timer,timer_ticks," +
+        const val CSV_HEADER = "monotonic_ns,family,local_address,local_port,remote_address,remote_port,state,tx_queue,rx_queue,timer,timer_ticks," +
             "retransmits,uid,timeout_probes,inode,rto_ticks,ato_ticks,quickack,cwnd,ssthresh"
 
         fun stateName(state: Int): String = when (state) {
@@ -69,6 +73,8 @@ object ProcNetParser {
         // [7]=uid, [8]=timeout, [9]=inode, [10..]=optional.
         val localPort = fields[1].substringAfterLast(':').toInt(16)
         val remotePort = fields[2].substringAfterLast(':').toInt(16)
+        val localAddress = parseAddress(fields[1].substringBeforeLast(':'))
+        val remoteAddress = parseAddress(fields[2].substringBeforeLast(':'))
         val queues = fields[4].split(':')
         val timer = fields[5].split(':')
         fun optional(index: Int): Long? = fields.getOrNull(index)?.let { value ->
@@ -76,7 +82,9 @@ object ProcNetParser {
         }
         TcpRow(
             family = family,
+            localAddress = localAddress,
             localPort = localPort,
+            remoteAddress = remoteAddress,
             remotePort = remotePort,
             state = fields[3].toInt(16),
             txQueue = queues[0].toLong(16),
@@ -97,6 +105,21 @@ object ProcNetParser {
         )
     } catch (_: RuntimeException) {
         null
+    }
+
+    /**
+     * Kernel prints each 32-bit word of the address with %08X of its in-memory (network-order) bytes
+     * read as a host-order u32; on little-endian hosts (every ABI this app ships) each word's bytes
+     * are therefore reversed. 8 hex digits = IPv4, 32 = IPv6; result is normalized to 16 bytes.
+     */
+    fun parseAddress(hex: String): ByteArray? {
+        if (hex.length != 8 && hex.length != 32) return null
+        val raw = ByteArray(hex.length / 2)
+        for (word in 0 until hex.length / 8) {
+            val value = hex.substring(word * 8, word * 8 + 8).toLongOrNull(16) ?: return null
+            for (index in 0 until 4) raw[word * 4 + index] = ((value ushr (8 * index)) and 0xff).toByte()
+        }
+        return SocketIdentity.normalize(raw)
     }
 
     /**

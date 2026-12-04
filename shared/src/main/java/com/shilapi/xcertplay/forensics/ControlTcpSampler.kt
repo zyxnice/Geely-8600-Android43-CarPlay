@@ -44,11 +44,11 @@ class ControlTcpSampler(
 
         for (probe in probes) {
             val state = probe.state()
-            val row = rows.firstOrNull {
-                it.localPort == state.localPort && it.remotePort == state.remotePort && (appUid < 0 || it.uid == appUid)
-            }
-            row?.let { tcpRows += "session=${state.serial}," + it.csv(nowNs) }
-            val info = tcpInfo.read(probe.socket())
+            val match = attribute(probe.identity, rows, rowsEvidence.ok)
+            val row = match.value
+            if (row != null) tcpRows += "session=${state.serial}," + row.csv(nowNs)
+            else tcpRows += "session=${state.serial},${match.status}:${match.detail}"
+            val info = tcpInfo.read(probe.socket(), probe.identity)
             if (info.ok) infoRows += "session=${state.serial}," + info.value!!.csv(nowNs)
             infoStatus += "session=${state.serial} tcp_info=${info.status}${if (info.detail.isEmpty()) "" else ":" + info.detail}"
             val stat = reader.threadStat(state.nativeTid)
@@ -86,6 +86,24 @@ class ControlTcpSampler(
             threadStates = threadStates,
             triggers = triggers,
         )
+    }
+
+    /**
+     * The row of THIS socket: same normalized local and remote address and ports (and app uid when
+     * known). No candidate → MISSING; several → INVALID (ambiguous); unknown identity → MISSING.
+     * Never "first row with the same ports".
+     */
+    internal fun attribute(identity: SocketIdentity?, rows: List<TcpRow>, tableRead: Boolean): Evidence<TcpRow> {
+        if (!tableRead) return Evidence.fail(EvidenceStatus.MISSING, "tcp_table_unreadable")
+        if (identity == null) return Evidence.fail(EvidenceStatus.MISSING, "socket_identity_unknown")
+        val candidates = rows.filter {
+            identity.matches(it.localAddress, it.localPort, it.remoteAddress, it.remotePort) && (appUid < 0 || it.uid == appUid)
+        }
+        return when (candidates.size) {
+            0 -> Evidence.fail(EvidenceStatus.MISSING, "no_row_for=$identity")
+            1 -> Evidence.ok(candidates.single())
+            else -> Evidence.fail(EvidenceStatus.INVALID, "ambiguous_rows=${candidates.size} for=$identity")
+        }
     }
 
     private fun anomalies(state: ProbeState, row: TcpRow?, info: TcpInfo?, now: Long): List<ForensicTrigger> {

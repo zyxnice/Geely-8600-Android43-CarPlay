@@ -87,6 +87,7 @@ object ForensicsHub {
         return try {
             val probe = ControlSessionProbe(serials.incrementAndGet(), active.ring, active.clock, socket, active)
             probe.bindControlThread(Thread.currentThread())
+            probe.identity = SocketIdentity.of(socket)
             probe.opened(socket?.localPort ?: -1, socket?.port ?: -1, ThreadIds.currentNativeTid())
             active.probes.add(probe)
             active.sink.onControlOpened(probe)

@@ -29,14 +29,28 @@ object TcpInfoNative {
         return result
     }
 
-    /** getsockopt(TCP_INFO) into [out]; returns bytes written or -errno. */
-    @JvmStatic external fun nativeTcpInfo(fd: Int, out: ByteArray): Int
-
     /**
-     * getsockname/getpeername/SO_TYPE for [fd]: out = [family, socketType, localPort, remotePort].
-     * Returns 0 or -errno.
+     * One pinned sample (see `forensics_socket.c`): dup([fd]); on the dup verify SOCK_STREAM, family,
+     * normalized local address+port and remote address+port against the expected 16-byte addresses and
+     * ports; only then getsockopt(TCP_INFO) on the SAME dup; close the dup. The business descriptor is
+     * not used after dup, its options are not changed and it is never closed here.
+     *
+     * Returns the TCP_INFO length (>= 0) or a negative code: -errno, or [IDENTITY_MISMATCH],
+     * [NOT_STREAM], [FAMILY_UNSUPPORTED]. [actual] receives [family, sockType, localPort, remotePort].
      */
-    @JvmStatic external fun nativeEndpoints(fd: Int, out: IntArray): Int
+    @JvmStatic external fun nativeSample(
+        fd: Int,
+        expectedLocal: ByteArray,
+        expectedLocalPort: Int,
+        expectedRemote: ByteArray,
+        expectedRemotePort: Int,
+        tcpInfo: ByteArray,
+        actual: IntArray,
+    ): Int
+
+    const val IDENTITY_MISMATCH = -100_001
+    const val NOT_STREAM = -100_002
+    const val FAMILY_UNSUPPORTED = -100_003
 }
 
 /** Parsed `struct tcp_info` (linux/tcp.h). Fields past the kernel-returned length are null. */
@@ -112,10 +126,13 @@ data class TcpInfo(
 /**
  * Same-process TCP_INFO for a control socket.
  *
- * FD correctness: the integer descriptor is extracted from the [Socket] object of THIS process and
- * is used only after `getsockname/getpeername` on that descriptor report the same local and remote
- * ports and a stream socket. A descriptor number from another process (or a reused number after the
- * socket closed) therefore yields INVALID("fd_mismatch") instead of another socket's state.
+ * Ownership: the integer descriptor of THIS process's [Socket] is pinned by one native call that
+ * dup()s it and performs the full 4-tuple identity check and the TCP_INFO read on that same dup.
+ * If the business socket closes and its number is reused before the dup, the dup refers to the other
+ * socket and fails the identity check (INVALID). After the dup, reuse of the number cannot affect the
+ * sample. Pinning keeps the original socket's open file description alive only for the duration of
+ * that call (non-blocking syscalls); a concurrent business close() still returns at once and the
+ * final release happens when the call closes its dup.
  */
 class TcpInfoProbe(
     private val native: Native = Native.Jni,
@@ -124,56 +141,51 @@ class TcpInfoProbe(
 ) {
     interface Native {
         fun load(): Evidence<Unit>
-        fun tcpInfo(fd: Int, out: ByteArray): Int
-        fun endpoints(fd: Int, out: IntArray): Int
+        fun sample(fd: Int, expected: SocketIdentity, tcpInfo: ByteArray, actual: IntArray): Int
 
         object Jni : Native {
             override fun load() = TcpInfoNative.load()
-            override fun tcpInfo(fd: Int, out: ByteArray) = TcpInfoNative.nativeTcpInfo(fd, out)
-            override fun endpoints(fd: Int, out: IntArray) = TcpInfoNative.nativeEndpoints(fd, out)
+            override fun sample(fd: Int, expected: SocketIdentity, tcpInfo: ByteArray, actual: IntArray): Int =
+                TcpInfoNative.nativeSample(
+                    fd, expected.localAddress, expected.localPort, expected.remoteAddress, expected.remotePort, tcpInfo, actual,
+                )
         }
     }
 
-    fun read(socket: Socket?): Evidence<TcpInfo> {
+    /** [expected] is the identity captured at open; the live socket must still carry it. */
+    fun read(socket: Socket?, expected: SocketIdentity? = SocketIdentity.of(socket)): Evidence<TcpInfo> {
         if (socket == null) return Evidence.fail(EvidenceStatus.MISSING, "socket_released")
         if (socket.isClosed) return Evidence.fail(EvidenceStatus.MISSING, "socket_closed")
+        if (expected == null) return Evidence.fail(EvidenceStatus.MISSING, "socket_identity_unknown")
         val loaded = native.load()
         if (!loaded.ok) return Evidence.fail(loaded.status, loaded.detail)
         val fd = descriptor(socket) ?: return Evidence.fail(EvidenceStatus.MISSING, "fd_unavailable")
-        val endpoints = IntArray(4)
-        val endpointResult = try {
-            native.endpoints(fd, endpoints)
-        } catch (error: Throwable) {
-            return Evidence.fail(EvidenceStatus.ERROR, "endpoints:${error.javaClass.simpleName}")
-        }
-        if (endpointResult < 0) return Evidence.fail(errnoStatus(-endpointResult), "endpoints_errno=${-endpointResult}")
-        if (endpoints[1] != SOCK_STREAM || endpoints[2] != socket.localPort || endpoints[3] != socket.port) {
-            return Evidence.fail(
-                EvidenceStatus.INVALID,
-                "fd_mismatch type=${endpoints[1]} fdLocal=${endpoints[2]} fdRemote=${endpoints[3]} " +
-                    "socketLocal=${socket.localPort} socketRemote=${socket.port}",
-            )
-        }
         val raw = ByteArray(256)
-        val length = try {
-            native.tcpInfo(fd, raw)
+        val actual = IntArray(4)
+        val result = try {
+            native.sample(fd, expected, raw, actual)
         } catch (error: Throwable) {
-            return Evidence.fail(EvidenceStatus.ERROR, "tcp_info:${error.javaClass.simpleName}")
+            return Evidence.fail(EvidenceStatus.ERROR, "sample:${error.javaClass.simpleName}")
         }
-        if (length < 0) return Evidence.fail(errnoStatus(-length), "tcp_info_errno=${-length}")
-        return TcpInfo.parse(raw, length)?.let { Evidence.ok(it) } ?: Evidence.fail(EvidenceStatus.INVALID, "short=$length")
+        return when {
+            result >= 0 -> TcpInfo.parse(raw, result)?.let { Evidence.ok(it) } ?: Evidence.fail(EvidenceStatus.INVALID, "short=$result")
+            result == TcpInfoNative.IDENTITY_MISMATCH -> Evidence.fail(
+                EvidenceStatus.INVALID,
+                "fd_identity_mismatch expected=$expected actualFamily=${actual[0]} actualLocalPort=${actual[2]} actualRemotePort=${actual[3]}",
+            )
+            result == TcpInfoNative.NOT_STREAM -> Evidence.fail(EvidenceStatus.INVALID, "fd_not_stream type=${actual[1]}")
+            result == TcpInfoNative.FAMILY_UNSUPPORTED -> Evidence.fail(EvidenceStatus.INVALID, "fd_family=${actual[0]}")
+            else -> Evidence.fail(errnoStatus(-result), "errno=${-result}")
+        }
     }
 
     companion object {
-        private const val SOCK_STREAM = 1
-
         private fun errnoStatus(errno: Int): EvidenceStatus = when (errno) {
             1, 13 -> EvidenceStatus.DENIED
-            92, 95, 22 -> EvidenceStatus.MISSING // ENOPROTOOPT, EOPNOTSUPP, EINVAL: option unsupported
+            92, 95 -> EvidenceStatus.MISSING // ENOPROTOOPT / EOPNOTSUPP: option unsupported
             9 -> EvidenceStatus.INVALID // EBADF: descriptor already closed
             else -> EvidenceStatus.ERROR
         }
-
         /** Android 4.3 libcore: Socket.impl (PlainSocketImpl).fd -> FileDescriptor.descriptor. */
         fun descriptorOf(socket: Socket): Int? = try {
             val implField = Socket::class.java.getDeclaredField("impl").apply { isAccessible = true }

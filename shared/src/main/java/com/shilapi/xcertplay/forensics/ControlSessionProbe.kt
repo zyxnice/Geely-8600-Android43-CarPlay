@@ -42,6 +42,8 @@ class ControlSessionProbe internal constructor(
     /** Native tid of the control thread; -1 when it could not be read (MISSING). */
     @Volatile var nativeTid: Int = -1; private set
     @Volatile var openedNs: Long = 0; private set
+    /** Full 4-tuple captured at open (null = unknown, so /proc attribution reports MISSING). */
+    @Volatile var identity: SocketIdentity? = null; internal set
 
     @Volatile var phase: Int = ControlPhase.NOT_STARTED; private set
     @Volatile var phaseSinceNs: Long = 0; private set

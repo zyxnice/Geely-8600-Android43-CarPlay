@@ -103,35 +103,85 @@ class EvidenceReadersTest {
         assertNull(TcpInfo.parse(raw, 4))
     }
 
-    @Test fun tcpInfoRefusesDescriptorWhoseEndpointsDoNotMatch() {
+    @Test fun tcpInfoMapsNativeVerdictsAndNeverOkWithoutIdentity() {
         withConnectedSocket { socket ->
-            val mismatched = TcpInfoProbe(fakeNative(endpoints = intArrayOf(2, 1, socket.localPort + 1, socket.port)), { 42 })
-            val result = mismatched.read(socket)
-            assertEquals(EvidenceStatus.INVALID, result.status)
-            assertTrue(result.detail.startsWith("fd_mismatch"))
-
-            val matching = TcpInfoProbe(fakeNative(endpoints = intArrayOf(2, 1, socket.localPort, socket.port)), { 42 })
-            val ok = matching.read(socket)
-            assertEquals(EvidenceStatus.OK, ok.status)
-            assertEquals(104, ok.value!!.bytes)
-
-            val notStream = TcpInfoProbe(fakeNative(endpoints = intArrayOf(2, 2, socket.localPort, socket.port)), { 42 })
-            assertEquals(EvidenceStatus.INVALID, notStream.read(socket).status)
-        }
-    }
-
-    @Test fun tcpInfoReportsMissingLibraryAndDescriptor() {
-        withConnectedSocket { socket ->
+            val identity = SocketIdentity.of(socket)!!
+            assertEquals(EvidenceStatus.OK, TcpInfoProbe(fakeNative(result = 104), { 42 }).read(socket).status)
+            val mismatch = TcpInfoProbe(fakeNative(result = TcpInfoNative.IDENTITY_MISMATCH), { 42 }).read(socket)
+            assertEquals(EvidenceStatus.INVALID, mismatch.status)
+            assertTrue(mismatch.detail.startsWith("fd_identity_mismatch"))
+            assertEquals(EvidenceStatus.INVALID, TcpInfoProbe(fakeNative(result = TcpInfoNative.NOT_STREAM), { 42 }).read(socket).status)
+            assertEquals(EvidenceStatus.INVALID, TcpInfoProbe(fakeNative(result = -9), { 42 }).read(socket).status)
+            assertEquals(EvidenceStatus.DENIED, TcpInfoProbe(fakeNative(result = -13), { 42 }).read(socket).status)
+            assertEquals(EvidenceStatus.MISSING, TcpInfoProbe(fakeNative(result = -92), { 42 }).read(socket).status)
             val noLibrary = TcpInfoProbe(fakeNative(load = Evidence.fail(EvidenceStatus.MISSING, "library")), { 42 })
             assertEquals(EvidenceStatus.MISSING, noLibrary.read(socket).status)
-            val noFd = TcpInfoProbe(fakeNative(), { null })
-            assertEquals("fd_unavailable", noFd.read(socket).detail)
-            val denied = TcpInfoProbe(
-                fakeNative(endpoints = intArrayOf(2, 1, socket.localPort, socket.port), tcpInfoResult = -13), { 42 },
-            )
-            assertEquals(EvidenceStatus.DENIED, denied.read(socket).status)
+            assertEquals("fd_unavailable", TcpInfoProbe(fakeNative(), { null }).read(socket).detail)
+            // The expected identity handed to native is the full 4-tuple, normalized.
+            var seen: SocketIdentity? = null
+            TcpInfoProbe(fakeNative(onSample = { seen = it }), { 42 }).read(socket)
+            assertEquals(identity.toString(), seen.toString())
+            assertEquals("socket_identity_unknown", TcpInfoProbe(fakeNative(), { 42 }).read(socket, expected = null).detail)
         }
         assertEquals(EvidenceStatus.MISSING, TcpInfoProbe(fakeNative(), { 1 }).read(null).status)
+    }
+
+    @Test fun procRowsAreAttributedByTheFullFourTupleInEitherOrder() {
+        // Same uid, same ports 7000/0xCF12, different peers (192.168.43.140 vs 192.168.43.141).
+        val target = "   0: 012BA8C0:1B58 8C2BA8C0:CF12 01 00000000:00000003 00:00000000 00000000 10036 0 1 1 0 46 4 0 10 -1"
+        val other = "   1: 012BA8C0:1B58 8D2BA8C0:CF12 01 00000007:00000000 00:00000000 00000002 10036 0 2 1 0 46 4 0 10 -1"
+        val header = "  sl local rem\n"
+        val identity = SocketIdentity(
+            SocketIdentity.normalize(byteArrayOf(192.toByte(), 168.toByte(), 43, 1))!!, 7000,
+            SocketIdentity.normalize(byteArrayOf(192.toByte(), 168.toByte(), 43, 140.toByte()))!!, 0xCF12,
+        )
+        val sampler = ControlTcpSampler(ProcNetReader(temporary.newFolder()), TcpInfoProbe(fakeNative(), { null }), appUid = 10036)
+        for (order in listOf("$header$target\n$other\n", "$header$other\n$target\n")) {
+            val rows = ProcNetParser.parseTcp(order, 4).first
+            val match = sampler.attribute(identity, rows, true)
+            assertEquals(EvidenceStatus.OK, match.status)
+            assertEquals(1L, match.value!!.inode)
+            assertEquals(3L, match.value!!.rxQueue)
+        }
+        // A v4-mapped tcp6 row for the same flow matches the IPv4 identity; tables merged in either order.
+        val v6 = "   0: 0000000000000000FFFF0000012BA8C0:1B58 0000000000000000FFFF00008C2BA8C0:CF12 01 00000000:00000000 00:00000000 00000000 10036 0 9 1 0 46 4 0 10 -1"
+        val merged = ProcNetParser.parseTcp("$header$other\n", 4).first + ProcNetParser.parseTcp("$header$v6\n", 6).first
+        assertEquals(9L, sampler.attribute(identity, merged, true).value!!.inode)
+        assertEquals(9L, sampler.attribute(identity, merged.reversed(), true).value!!.inode)
+        // Two rows for one identity cannot be told apart: INVALID, never "first row".
+        val duplicate = ProcNetParser.parseTcp("$header$target\n$target\n", 4).first
+        assertEquals(EvidenceStatus.INVALID, sampler.attribute(identity, duplicate, true).status)
+        assertEquals(EvidenceStatus.MISSING, sampler.attribute(null, duplicate, true).status)
+        assertEquals(EvidenceStatus.MISSING, sampler.attribute(identity, duplicate, false).status)
+        assertEquals(EvidenceStatus.MISSING, sampler.attribute(identity, ProcNetParser.parseTcp("$header$other\n", 4).first, true).status)
+    }
+
+    @Test fun parsedAddressesAreNormalizedFromKernelWordOrder() {
+        assertEquals("192.168.43.1", SocketIdentity.text(ProcNetParser.parseAddress("012BA8C0")))
+        assertEquals("192.168.43.1", SocketIdentity.text(ProcNetParser.parseAddress("0000000000000000FFFF0000012BA8C0")))
+        assertEquals("0:0:0:0:0:0:0:1", SocketIdentity.text(ProcNetParser.parseAddress("00000000000000000000000001000000")))
+        assertEquals(null, ProcNetParser.parseAddress("XYZ"))
+    }
+
+    @Test fun stackCaptureIsBoundedWhenCapturesHang() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val target = Thread { Thread.sleep(10_000) }.apply { isDaemon = true; start() }
+        val hang: (Thread) -> Array<StackTraceElement> = { release.await(); emptyArray() }
+        val first = ThreadSnapshot.javaStack(target, 50, hang)
+        val second = ThreadSnapshot.javaStack(target, 50, hang)
+        assertEquals(EvidenceStatus.TIMEOUT, first.status)
+        assertEquals(EvidenceStatus.TIMEOUT, second.status)
+        assertEquals(ThreadSnapshot.MAX_LIVE_CAPTURES, ThreadSnapshot.liveCaptures)
+        val third = ThreadSnapshot.javaStack(target, 50, hang)
+        assertEquals(EvidenceStatus.SKIPPED, third.status)
+        assertTrue(third.detail.startsWith("stack_capture_saturated"))
+        assertEquals("no thread created while saturated", ThreadSnapshot.MAX_LIVE_CAPTURES, ThreadSnapshot.liveCaptures)
+        release.countDown()
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (ThreadSnapshot.liveCaptures > 0 && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals(0, ThreadSnapshot.liveCaptures)
+        assertEquals(EvidenceStatus.OK, ThreadSnapshot.javaStack(target, 2_000).status)
+        target.interrupt()
     }
 
     @Test fun samplerRequiresConsecutiveEvidenceBeforeATcpAnomaly() {
@@ -140,6 +190,10 @@ class EvidenceReadersTest {
         File(root, "net/snmp").writeText("Tcp: RetransSegs\nTcp: 10\n")
         val probe = ControlSessionProbe(9, StageRing(16), { 100L }, null)
         probe.opened(7000, 0xCF12, -1)
+        probe.identity = SocketIdentity(
+            SocketIdentity.normalize(byteArrayOf(192.toByte(), 168.toByte(), 0, 1))!!, 7000,
+            SocketIdentity.normalize(byteArrayOf(192.toByte(), 168.toByte(), 43, 140.toByte()))!!, 0xCF12,
+        )
         probe.activated()
         val sampler = ControlTcpSampler(ProcNetReader(root), TcpInfoProbe(fakeNative(), { null }), appUid = 10036, consecutive = 3)
 
@@ -175,14 +229,13 @@ class EvidenceReadersTest {
 
     private fun fakeNative(
         load: Evidence<Unit> = Evidence.ok(Unit),
-        endpoints: IntArray = intArrayOf(2, 1, 0, 0),
-        tcpInfoResult: Int = 104,
+        result: Int = 104,
+        onSample: (SocketIdentity) -> Unit = {},
     ) = object : TcpInfoProbe.Native {
         override fun load() = load
-        override fun tcpInfo(fd: Int, out: ByteArray): Int = tcpInfoResult
-        override fun endpoints(fd: Int, out: IntArray): Int {
-            endpoints.copyInto(out)
-            return 0
+        override fun sample(fd: Int, expected: SocketIdentity, tcpInfo: ByteArray, actual: IntArray): Int {
+            onSample(expected)
+            return result
         }
     }
 

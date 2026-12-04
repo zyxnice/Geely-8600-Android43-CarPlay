@@ -59,11 +59,23 @@ class ForensicsRuntime private constructor(
     private var blackBox: BlackBox? = null
     private var heartbeat: CaptureHeartbeat? = null
     private var capabilityReport = JSONObject()
+    /** Memory-only front half, published synchronously at launch (see [prepareMemory]). */
+    private val early = DeferredSink()
 
     internal val installationForTest: ForensicsHub.Installation? get() = installation
     internal val recorderForTest: IncidentRecorder? get() = recorder
 
     private class Cancelled : RuntimeException("generation stopped during setup")
+
+    /**
+     * Synchronous, memory-only, under the owner lock: ring + deferred sink + hub installation + watchdog.
+     * From this moment every control session gets a probe, whatever the store/backend setup still does.
+     */
+    private fun prepareMemory() {
+        val hub = ForensicsHub.install(early)
+        installation = hub
+        watchdog = ControlProgressWatchdog(probes = hub::openProbes, sink = early::onTrigger).also { it.start() }
+    }
 
     private fun launch() {
         val thread = Thread({ run() }, "diplay-forensics-$generation")
@@ -155,13 +167,10 @@ class ForensicsRuntime private constructor(
         created.wakeup = { worker?.let(LockSupport::unpark) }
         recorder = created
         created.adoptLeftoverHelperOutputs()
-        val hub = synchronized(OWNER_LOCK) {
-            checkRunning()
-            ForensicsHub.install(created).also { installation = it }
-        }
-        createdWatchdog = ControlProgressWatchdog(probes = hub::openProbes, sink = created::onTrigger)
-        watchdog = createdWatchdog
-        createdWatchdog.start()
+        createdWatchdog = watchdog
+        checkRunning()
+        // Everything buffered since launch (sessions opened, triggers, events) reaches the recorder in order.
+        early.attach(created)
         val captureStart = capture?.let { runCatching { it.start() }.exceptionOrNull() }
         if (capture != null && captureStart == null) heartbeat = CaptureHeartbeat(capture!!, generation).also { it.start() }
 
@@ -182,6 +191,8 @@ class ForensicsRuntime private constructor(
             .put("bootId", reader.bootId().let { it.value ?: "${it.status}:${it.detail}" })
             .put("tcpInfoLibrary", TcpInfoNative.load().let { "${it.status}:${it.detail}" })
             .put("privileged", privileged?.status() ?: "UNAVAILABLE:no_backend")
+            .put("earlySignalsReplayed", early.replayed)
+            .put("earlySignalsDropped", early.dropped)
             .put("capture", when {
                 capture == null -> "UNAVAILABLE:no_backend"
                 captureStart != null -> "START_FAILED:${captureStart.javaClass.simpleName}"
@@ -195,6 +206,8 @@ class ForensicsRuntime private constructor(
         heartbeat = null
         installation?.let { ForensicsHub.uninstall(it) }
         installation = null
+        val lost = early.discard()
+        if (recorder == null && lost > 0) startupStatus += ";early_signals_dropped=$lost"
         watchdog?.stop()
         runCatching { capture?.stop() }
         runCatching { blackBox?.stop() }
@@ -253,6 +266,7 @@ class ForensicsRuntime private constructor(
         private fun launchLocked(context: Context, backends: PrivilegedBackends): ForensicsRuntime {
             val runtime = ForensicsRuntime(context, backends, ++generations)
             active = runtime
+            runtime.prepareMemory()
             runtime.launch()
             return runtime
         }

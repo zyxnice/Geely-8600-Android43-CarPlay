@@ -35,7 +35,7 @@ class ForensicsRuntimeGenerationTest {
         await { !ForensicsRuntime.ownerPresent() }
     }
 
-    @Test fun startDuringAStoppingSetupIsQueuedAndTheOldSetupCannotInstallItsHub() {
+    @Test fun startDuringAStoppingSetupIsQueuedAndTheHubAlwaysBelongsToTheSingleOwner() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val slow = object : PrivilegedBackends {
@@ -50,7 +50,8 @@ class ForensicsRuntimeGenerationTest {
         assertTrue(entered.await(5, TimeUnit.SECONDS))
         ForensicsRuntime.stop()
         assertNull("queued while A still owns the store", ForensicsRuntime.start(app, PrivilegedBackends.None))
-        assertNull(ForensicsHub.current())
+        // S8: the owner's memory-only hub exists from launch; it is A's (the only owner) until A exits.
+        assertSame(a.installationForTest, ForensicsHub.current())
         release.countDown()
 
         await { ForensicsRuntime.current()?.startupStatus == "RUNNING" }

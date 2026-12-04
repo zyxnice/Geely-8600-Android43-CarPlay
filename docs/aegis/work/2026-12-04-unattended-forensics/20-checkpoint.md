@@ -219,3 +219,11 @@
   门禁改为两库各自导出/导入表，新增声明条目 8 个 .so + helper dex。测试：宿主 C ASan/UBSan PASS；shared forensics 59 全过；
   common forensics 79/79；门禁自测 8/8；NDK 4 ABI -Werror。S8：Host 接线、控制器事件转发、窗口覆盖/缺口报告与 WindowSpanTest 4/4。
   未执行：真实 AF_PACKET/降权/API18 dlopen/车机。
+- S8 启动竞态（父会话确认：AirPlaySession 只在开始时 openControl 一次，旧 Runtime 在异步 setup 末尾才 install hub）：
+  `launchLocked` 在 owner 锁内同步执行 `prepareMemory()`——仅内存：StageRing + 有界 `DeferredSink`（1024 条，超出计数丢弃）+ hub 安装 +
+  看门狗启动；磁盘/恢复/黑匣子/backend 仍在 worker 异步，最后 `early.attach(recorder)` 按序重放缓冲。代次在 attach 前退出：discard 并在
+  startupStatus 记 early_signals_dropped=N；能力表记 earlySignalsReplayed/Dropped。不等待诊断准备，不阻塞业务（调用方只付一次约 0.8 MB 环分配与线程启动）。
+  回归 `StartupRaceTest`（真实 loopback AirPlaySession，latch 卡住 backend）：setup 期间会话已有 probe 与 HANDLER_EXIT 等阶段；
+  释放后同 serial 的 control_open、阶段与 probe 出现在提交包；EOF + 停止于 setup 期间有界丢弃并报告。旧 Runtime 下两项均失败（暂存验证）。
+  契约变更（按审查要求）：`ForensicsRuntimeGenerationTest` 原断言“setup 期间 hub 为 null”改为“hub 始终属于唯一 owner 代次”。
+  全量：shared 937（4 跳过同前）、common 326，0 失败。

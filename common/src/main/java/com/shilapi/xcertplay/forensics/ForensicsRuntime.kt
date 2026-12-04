@@ -111,7 +111,8 @@ class ForensicsRuntime private constructor(
         val budget = ForensicsBudget.load(File(root, "config.properties"))
         val freeSpace = StatFsFreeSpace(filesDir)
         val logs = File(filesDir, "logs")
-        val store = ForensicsStore(root, budget, freeSpace, listOf(logs))
+        // files/logs (diplay.log etc.) and the helper's own program directory are counted, never deleted.
+        val store = ForensicsStore(root, budget, freeSpace, listOf(logs, GeelyForensicsBackends.privateDirectory(filesDir)))
         store.initialize()
         checkRunning()
         val recovery = store.recoverAfterRestart()

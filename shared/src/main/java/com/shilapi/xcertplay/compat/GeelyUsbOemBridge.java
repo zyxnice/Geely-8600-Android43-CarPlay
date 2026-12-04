@@ -111,7 +111,8 @@ final class GeelyUsbOemBridge {
         throw new IOException(failed.find() ? failed.group(1) : "ncm_no_verified_response");
     }
 
-    private String execute(String command) throws IOException {
+    /** Package-private for {@link GeelyForensicsBridge}'s fixed helper command; protocol unchanged. */
+    String execute(String command) throws IOException {
         Parcel input = Parcel.obtain();
         Parcel output = Parcel.obtain();
         try {

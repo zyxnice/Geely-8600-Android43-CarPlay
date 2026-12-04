@@ -131,3 +131,20 @@
      注入“采样期间关闭但返回有效结构”的回归旧行为 OK、现拒绝，未关闭样本仍 OK。
   2) 抓包租约心跳改为每代次独立守护线程（1 s），不再由被冻结阻塞的 worker tick 发出；teardown 中断不等待；能力表记录
      beats/failures/最近成功。慢 helper（3.2 s）冻结场景旧实现心跳 0 次、现 >= 2 次；停止后心跳停止。S7 helper 租约超时取 10 s。
+- S6 固定 uid0 helper（开工前 PARENT-REVIEW-PENDING.md 复核 sha256 未变 3716f678…aba，2026-12-04T15:01Z）：
+  `compat/GeelyForensicsPolicy`（固定 11 参数协议：模式仅 snapshot；deadline 窗口 ≤10 s；lease 路径唯一形式
+  `files/geely-forensics/snapshot-<nonce>.lease`；boot_id；appUid 10000–19999；tid ≤16 去重；输出仅允许开放包
+  `forensics/incidents/.tmp-incident-*/(early|final)/helper`；≤4 MiB、≤32 文件；仅 API18/C3ALFUS/完整 H53）；
+  `GeelyForensicsHelper`（app_process 入口：硬 halt 看门狗 → uid0+平台 → 参数 → lease → boot_id → pid 实 uid 与进程名 →
+  输出目录规范路径/空/属主为 appUid → 以 root 只读收集进内存 → 再查 lease → setgid/setuid 降为 appUid → O_EXCL|O_NOFOLLOW 0600
+  建文件；不改任何系统状态）；`GeelyForensicsSnapshot`（线程 stack/wchan/stat/status/syscall、/proc/net、dmesg、
+  logcat main+system 原样、dumpsys wifi；写者自身强制字节/文件上限并保留状态文件槽位，逐项 OK/MISSING/DENIED_OR_UNREADABLE/
+  TIMEOUT/TRUNCATED_*）；`GeelyForensicsBridge`（固定命令 ≤900 字节、单飞、等待 ≤deadline+1 s，超时立即删 lease 使 helper
+  不再写，飞行标志待 Binder 返回才释放；本地先做与 helper 相同的校验）。`GeelyUsbOemBridge.execute` 仅由 private 改为包内可见，
+  协议不变。独立 gradle 任务产出 `geely-forensics/helper.dex`（仅三类，android-18 stubs，DEX035 24,948 B）；
+  `geely-usb/helper.dex` 与基线 d5d3c4c 构建逐字节一致（sha256 13d1e162…493d）。common `GeelyForensicsBackends` 适配；
+  store 计入 `files/geely-forensics`（只计不删）。
+  设计修正（测试发现）：日志洪泛先耗尽预算导致 /proc/net 为空 → 改为先收小而关键项（线程、/proc/net）再收命令输出。
+  测试：shared GeelyForensicsHelperTest 15/15（含真实子进程截断/超时/退出码、桥接超时边界 2.9–6 s 与单飞）、
+  common forensics 47/47（真实 runtime→recorder→bundle 路径：OK 输出入包、UNAVAILABLE 记 DEGRADED）。
+  未执行：Dalvik/app_process/Libcore 反射（lstat/open/setUid）与 OEM 桥实机路径；补充组 Groups 在降权后仅记录未清除（API18 Java 无 setgroups）。

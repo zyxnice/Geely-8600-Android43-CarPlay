@@ -24,6 +24,28 @@ abstract class PackageGeelyUsbHelper extends DefaultTask {
             java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 }
+abstract class PackageGeelyForensicsHelper extends DefaultTask {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getDexDirectory()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @TaskAction
+    void packageHelper() {
+        def source = new File(dexDirectory.get().asFile, 'classes.dex')
+        def header = 'dex\n035\u0000'.getBytes('US-ASCII')
+        if (!source.isFile() || source.length() < 8 ||
+                !Arrays.equals(Arrays.copyOf(source.bytes, 8), header)) {
+            throw new GradleException('Geely forensics helper must be a nonempty standalone DEX035 asset')
+        }
+        def destination = new File(outputDirectory.get().asFile, 'geely-forensics/helper.dex')
+        destination.parentFile.mkdirs()
+        java.nio.file.Files.copy(source.toPath(), destination.toPath(),
+            java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
 android {
     namespace = 'com.shilapi.xcertplay.shared'
     compileSdk = 37
@@ -124,6 +146,50 @@ def packageGeelyUsbHelper = tasks.register('packageGeelyUsbHelper', PackageGeely
 }
 androidComponents.onVariants(androidComponents.selector().withBuildType('geelyUsb')) { variant ->
     variant.sources.assets.addGeneratedSourceDirectory(packageGeelyUsbHelper) { it.outputDirectory }
+}
+// Forensics root helper: a SEPARATE dex/asset (geely-forensics/helper.dex) so the existing
+// geely-usb/helper.dex stays byte-identical. Only the three pure-Java forensics helper classes.
+def forensicsHelperClasses = layout.buildDirectory.dir('intermediates/geelyForensicsHelper/classes')
+def forensicsHelperDex = layout.buildDirectory.dir('intermediates/geelyForensicsHelper/dex')
+def forensicsHelperAssets = layout.buildDirectory.dir('generated/geelyForensicsHelper/assets')
+def compileGeelyForensicsHelper = tasks.register('compileGeelyForensicsHelper', JavaCompile) {
+    source files(
+        'src/main/java/com/shilapi/xcertplay/compat/GeelyForensicsHelper.java',
+        'src/main/java/com/shilapi/xcertplay/compat/GeelyForensicsPolicy.java',
+        'src/main/java/com/shilapi/xcertplay/compat/GeelyForensicsSnapshot.java')
+    classpath = files()
+    options.bootstrapClasspath = files(geelyAndroidJar)
+    options.encoding = 'UTF-8'
+    sourceCompatibility = '1.8'
+    targetCompatibility = '1.8'
+    destinationDirectory = forensicsHelperClasses
+}
+def dexGeelyForensicsHelper = tasks.register('dexGeelyForensicsHelper', JavaExec) {
+    dependsOn compileGeelyForensicsHelper
+    classpath = files(new File(geelySdkDirectory, "build-tools/${android.buildToolsVersion}/lib/d8.jar"))
+    mainClass = 'com.android.tools.r8.D8'
+    inputs.dir(forensicsHelperClasses)
+    inputs.file(geelyAndroidJar)
+    outputs.dir(forensicsHelperDex)
+    doFirst {
+        forensicsHelperDex.get().asFile.mkdirs()
+        java.nio.file.Files.deleteIfExists(new File(forensicsHelperDex.get().asFile, 'classes.dex').toPath())
+        args = ['--min-api', '18', '--lib', geelyAndroidJar.absolutePath,
+                '--output', forensicsHelperDex.get().asFile.absolutePath]
+        def classFiles = []
+        forensicsHelperClasses.get().asFile.eachFileRecurse(groovy.io.FileType.FILES) {
+            if (it.name.endsWith('.class')) classFiles.add(it.absolutePath)
+        }
+        args += classFiles.sort()
+    }
+}
+def packageGeelyForensicsHelper = tasks.register('packageGeelyForensicsHelper', PackageGeelyForensicsHelper) {
+    dependsOn dexGeelyForensicsHelper
+    dexDirectory = forensicsHelperDex
+    outputDirectory = forensicsHelperAssets
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('geelyUsb')) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(packageGeelyForensicsHelper) { it.outputDirectory }
 }
 dependencies {
     compileOnly libs.androidx.annotation

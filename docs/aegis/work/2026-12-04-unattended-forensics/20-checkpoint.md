@@ -96,3 +96,19 @@
   trickled/cipherTail/localClose）均失败，恢复修复后全部通过；staleUninstall 的检查-清空竞态无法按序列确定性复现，
   由 CAS + 分代登记表在结构上消除。均为隔离组件宿主测试，不代表 API18/实车。
   回归：shared 908（4 跳过：3 NativeChaCha 宿主 JNI 未供给 + 1 macOS 端口语义）、common 245，0 失败。
+- S4 完成（d8c9f72）、S5 完成（4fc724c）：`ForensicsStore/IncidentBundle/ForensicsArtifacts`（统一预算、物理块与条目计费、
+  原子提交、恢复、导出、64 KiB 应急日志、黑匣子 + lastboot）；`IncidentRecorder/ForensicsRuntime`（无锁有界信号队列、
+  单 worker、早冻结→后窗口→终冻结→提交、冷却/日上限/降级预算、helper 输出预先计入包预留）。
+- 存储独立审查（`INDEPENDENT-STORAGE-REVIEW.md`）3 项整改（568c931）：剩余空间扣除开放预留未兑现部分；导出源包只读租约
+  覆盖全过程；启动恢复只重命名、符号链接只解除、不写任何文件，恢复事实写入固定容量应急日志。旧实现下 6 项回归失败
+  （含通过链接标记覆盖旧应用日志、导出淘汰自身源包、floor+2MiB 下第二个 2MiB 预留被批准），修复后通过。
+  既有 2 处断言 RECOVERED_INCOMPLETE 标记的测试按审查要求改为断言“只重命名、无新增文件”；recorder 低空间边界因
+  黑匣子未落盘承诺现被正确扣除而上调 64 KiB（注释说明）。
+- R2 独立复审 S3 两项整改（beb3099）：TCP_INFO 改为单次 native 调用在 dup 固定的描述符上校验完整四元组后取样
+  （新增独立 `libdiplay_forensics.so`，Android.mk 追加独立模块，旧 4 模块未改）；/proc 行保留规范化地址并按完整四元组
+  归属，歧义 INVALID、未知 MISSING。宿主 C 真实 fd 测试 `shared/src/test/native/forensics_socket_test.c`（cc 编译运行）
+  覆盖取样前/固定后关闭复用、同端口异 IP，并复现旧两次调用契约缺陷；Kotlin 旧“首行”规则临时恢复时归属测试失败。
+  ThreadSnapshot 存活采栈线程硬上限 2，饱和返回 SKIPPED 不再创建线程。
+  NDK：`:shared:assembleGeelyUsb -PgeelyPerformanceStage=B` 4 ABI 编译新模块通过（-Werror，含 Linux TCP_INFO 分支）。
+  macOS 无 Linux TCP_INFO，宿主仅验证身份部分；Linux getsockopt 路径待设备验证。
+  全量：shared 910（4 跳过同前）、common 275，0 失败。

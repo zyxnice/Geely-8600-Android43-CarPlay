@@ -81,6 +81,22 @@ class IncidentBundle internal constructor(
         record(relative, target, if (status == "OK") producerStatus else status, -1L, written)
     }
 
+    /**
+     * Prepares [relative] for a writer outside this process (the root helper). The directory is
+     * created under the reservation and [maxBytes] plus [maxFiles] blocks are claimed up front, so
+     * the external writer, which must honour [maxBytes]/[maxFiles], can never exceed the bundle's
+     * reservation. Returns null (and records why) if the claim does not fit.
+     */
+    fun prepareExternalDirectory(relative: String, maxBytes: Long, maxFiles: Int): File? {
+        val directory = target("$relative/.keep")?.parentFile ?: return null
+        val claim = maxBytes + maxFiles * store.blockBytes
+        if (claim > remainingBytes || !reservation.claim(claim)) {
+            note(relative, "TRUNCATED_QUOTA", "external_claim=$claim remaining=$remainingBytes")
+            return null
+        }
+        return directory
+    }
+
     fun note(relative: String, status: String, detail: String) {
         problems.put(JSONObject().put("file", relative).put("status", status).put("detail", detail))
     }

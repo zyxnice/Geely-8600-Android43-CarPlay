@@ -1,0 +1,440 @@
+package com.shilapi.xcertplay.forensics
+
+import java.io.File
+import java.io.InputStream
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Root-only evidence (S6 helper). Implementations must bound their own time. */
+interface PrivilegedEvidence {
+    /** Capability text for the report, e.g. "OK", "UNAVAILABLE:not_h53", "DENIED:oem_bridge". */
+    fun status(): String
+
+    /**
+     * Writes root-only evidence for [tids] of [pid] into [outputDirectory] (inside the store, owned
+     * by an open reservation of [maxBytes]). Returns a status line; never throws.
+     */
+    fun snapshot(outputDirectory: File, pid: Int, tids: List<Int>, maxBytes: Long, deadlineMillis: Long): String
+}
+
+/** Header-only packet ring (S7). Implementations must bound their own time. */
+interface PacketCapture {
+    fun status(): String
+    /** Files of the current ring (oldest first) to copy into an incident. */
+    fun freeze(): List<File>
+}
+
+/** Runs a fixed command with a deadline, returning its raw stdout (S5 uses `logcat -d`). */
+fun interface CommandRunner {
+    fun run(command: List<String>, timeoutMillis: Long): CommandResult
+}
+
+class CommandResult(val status: String, val output: InputStream?)
+
+/** Tunables (initial values; adjustable after on-car measurement). */
+data class RecorderSettings(
+    val sampleIntervalNs: Long = 1_000_000_000L,
+    val blackBoxFlushNs: Long = 10_000_000_000L,
+    val preWindowNs: Long = 120_000_000_000L,
+    val postStableNs: Long = 60_000_000_000L,
+    val maxIncidentNs: Long = 5 * 60_000_000_000L,
+    val cooldownNs: Long = 15 * 60_000_000_000L,
+    val maxIncidentsPerDay: Int = 12,
+    val incidentBudgetBytes: Long = 24L * 1024 * 1024,
+    val minimalBudgetBytes: Long = 1024L * 1024,
+    val mediaGapMs: Long = 1_500L,
+    val queueCapacity: Int = 512,
+    val sampleHistory: Int = 600,
+    val logcatTimeoutMs: Long = 3_000L,
+    val helperDeadlineMs: Long = 5_000L,
+    val stackTimeoutMs: Long = 500L,
+    val maxIncidentsKept: Int = 20,
+)
+
+/**
+ * Turns forensic signals into incident bundles. Business threads only call the [ForensicsSink]
+ * methods, which append to a lock-free bounded queue and return; everything else runs on the single
+ * worker thread ([processPending] / [tick]), including all storage, sampling and helper work.
+ *
+ * Incident lifecycle: first trigger → open bundle and freeze the pre-window at once (so a crash or
+ * power loss still leaves a recoverable `.incomplete` bundle) → keep sampling during the post-window,
+ * covering reconnect attempts → close when a newer control session has been active for
+ * [RecorderSettings.postStableNs], or after [RecorderSettings.maxIncidentNs] → final freeze →
+ * atomic commit. Later triggers while open are appended to the same incident.
+ */
+class IncidentRecorder(
+    private val store: ForensicsStore,
+    private val emergency: EmergencyLog,
+    private val blackBox: BlackBox,
+    private val installationProvider: () -> ForensicsHub.Installation?,
+    private val sampler: ControlTcpSampler,
+    private val settings: RecorderSettings = RecorderSettings(),
+    private val monotonic: () -> Long = System::nanoTime,
+    private val wall: () -> Long = System::currentTimeMillis,
+    private val logcat: CommandRunner = ProcessCommandRunner,
+    private val legacyLogs: List<File> = emptyList(),
+    private val privileged: PrivilegedEvidence? = null,
+    private val capture: PacketCapture? = null,
+    private val capabilities: () -> JSONObject = { JSONObject() },
+    private val onJoinWindow: (waiting: Boolean) -> Unit = {},
+) : ForensicsSink {
+    private class Signal(val atNs: Long, val wallMs: Long, val kind: String, val text: String, val trigger: ForensicTrigger?)
+
+    private val queue = ConcurrentLinkedQueue<Signal>()
+    private val queued = AtomicInteger()
+    private val dropped = AtomicLong()
+    @Volatile var wakeup: (() -> Unit)? = null
+
+    // Worker-thread state below.
+    private val samples = ArrayDeque<String>()
+    private val events = ArrayDeque<String>()
+    private val lastTrigger = HashMap<TriggerKind, Long>()
+    private var lastSampleNs = Long.MIN_VALUE
+    private var lastFlushNs = Long.MIN_VALUE
+    private var lastFlushedSequence = -1L
+    private var lastMediaRestoreNs = 0L
+    private var open: OpenIncident? = null
+    private var serial = 0
+    var committedCount = 0; private set
+    var skippedCount = 0; private set
+
+    private inner class OpenIncident(
+        val bundle: IncidentBundle,
+        val firstTrigger: ForensicTrigger,
+        val openedNs: Long,
+        val openedWallMs: Long,
+    ) {
+        val triggers = JSONArray()
+        var priority = IncidentPriority.RECOVERED_EARLY
+        var maxSessionSerialAtOpen = 0
+        val annotations = LinkedHashSet<String>()
+    }
+
+    val droppedSignals: Long get() = dropped.get()
+    val hasOpenIncident: Boolean get() = open != null
+
+    // ---- ForensicsSink: business threads, enqueue only ------------------------------------------
+
+    override fun onTrigger(trigger: ForensicTrigger) = enqueue("trigger", trigger.detail, trigger)
+
+    override fun onMediaWindow(label: String, readMaxMs: Long, interArrivalMaxMs: Long, ended: Boolean) {
+        val worst = maxOf(readMaxMs, interArrivalMaxMs)
+        if (worst >= settings.mediaGapMs) {
+            enqueue("media", "label=$label readMaxMs=$readMaxMs interArrivalMaxMs=$interArrivalMaxMs ended=$ended",
+                ForensicTrigger(TriggerKind.MEDIA_GAP, monotonic(), -1, "label=$label readMaxMs=$readMaxMs interArrivalMaxMs=$interArrivalMaxMs"))
+        }
+    }
+
+    override fun onConnectionEvent(message: String) = enqueue("connection", message, null)
+
+    override fun onMediaRouteEvent(message: String) = enqueue("media_route", message, null)
+
+    override fun onControlOpened(probe: ControlSessionProbe) = enqueue("control_open", "session=${probe.serial}", null)
+
+    override fun onControlClosed(probe: ControlSessionProbe) =
+        enqueue("control_close", "session=${probe.serial} reason=${CloseReason.name(probe.closeReason)}", null)
+
+    override fun onSessionEnded(probe: ControlSessionProbe?, source: String?, reason: String?) {
+        val detail = "session=${probe?.serial ?: -1} source=${source ?: "none"} reason=${reason ?: "none"}"
+        enqueue("session_end", detail, ForensicTrigger(TriggerKind.SESSION_END, monotonic(), probe?.serial ?: -1, detail))
+    }
+
+    private fun enqueue(kind: String, text: String, trigger: ForensicTrigger?) {
+        if (queued.incrementAndGet() > settings.queueCapacity) {
+            queued.decrementAndGet()
+            dropped.incrementAndGet()
+            return
+        }
+        queue.add(Signal(monotonic(), wall(), kind, text.take(400), trigger))
+        wakeup?.invoke()
+    }
+
+    // ---- worker thread ---------------------------------------------------------------------------
+
+    /** Drains queued signals. Worker thread only. */
+    fun processPending() {
+        while (true) {
+            val signal = queue.poll() ?: return
+            queued.decrementAndGet()
+            remember(events, "${signal.atNs},${signal.wallMs},${signal.kind},${signal.text.replace(',', ';')}", 400)
+            when (signal.kind) {
+                "connection" -> {
+                    if (signal.text.contains("stage=CarPlayStatus\$WaitingForWifiJoin")) onJoinWindow(true)
+                    if (signal.text.contains("stage=CarPlayStatus\$Failed")) open?.annotations?.add("attempt_failed")
+                }
+                "control_open" -> onJoinWindow(false)
+                "media_route" -> if (signal.text.contains("restoration")) lastMediaRestoreNs = signal.atNs
+            }
+            signal.trigger?.let { handleTrigger(it, signal) }
+        }
+    }
+
+    /** Periodic work: sampling, black-box flush, incident close. Worker thread only. */
+    fun tick() {
+        val now = monotonic()
+        processPending()
+        if (lastSampleNs == Long.MIN_VALUE || now - lastSampleNs >= sampleInterval()) {
+            lastSampleNs = now
+            sampleOnce(now)
+        }
+        if (lastFlushNs == Long.MIN_VALUE || now - lastFlushNs >= settings.blackBoxFlushNs) {
+            lastFlushNs = now
+            flushBlackBox()
+        }
+        open?.let { incident -> if (shouldClose(incident, now)) close(incident, "post_window_complete") }
+    }
+
+    /** Commits an open incident (runtime stop). Worker thread only. */
+    fun shutdown(reason: String) {
+        processPending()
+        open?.let { close(it, reason) }
+        flushBlackBox()
+    }
+
+    private fun sampleInterval() = if (open != null) settings.sampleIntervalNs / 2 else settings.sampleIntervalNs
+
+    private fun sampleOnce(now: Long) {
+        val probes = installationProvider()?.openProbes().orEmpty()
+        val sample = runCatching { sampler.sample(probes, now) }.getOrNull() ?: return
+        val line = buildString {
+            append("t=").append(now).append(" wall=").append(wall())
+            append(" tcp=").append(sample.tcpStatus)
+            sample.tcpRows.forEach { append(" | row ").append(it) }
+            sample.tcpInfoStatus.forEach { append(" | ").append(it) }
+            sample.tcpInfoRows.forEach { append(" | info ").append(it) }
+            append(" | counters=").append(sample.counterStatus)
+            sample.counterDeltas.forEach { (key, value) -> append(' ').append(key).append('=').append(value) }
+            sample.threadStates.forEach { append(" | ").append(it) }
+            probes.forEach { append(" | probe ").append(it.state().describe(now)) }
+        }
+        remember(samples, line, settings.sampleHistory)
+        sample.triggers.forEach { handleTrigger(it, Signal(now, wall(), "trigger", it.detail, it)) }
+    }
+
+    private fun flushBlackBox() {
+        val ring = installationProvider()?.ring ?: return
+        val snapshot = ring.snapshot()
+        val fresh = snapshot.events.filter { it.sequence > lastFlushedSequence }
+        if (fresh.isNotEmpty()) lastFlushedSequence = fresh.last().sequence
+        val lines = fresh.map { "stage," + it.csv() } + samples.toList().takeLast(10).map { "sample,$it" }
+        blackBox.append(lines)
+    }
+
+    private fun handleTrigger(trigger: ForensicTrigger, signal: Signal) {
+        val now = signal.atNs
+        val current = open
+        if (current != null) {
+            current.triggers.put(triggerJson(trigger, signal))
+            raisePriority(current, trigger)
+            if (lastMediaRestoreNs != 0L && now - lastMediaRestoreNs <= 60_000_000_000L &&
+                (trigger.kind == TriggerKind.MEDIA_GAP || trigger.kind.name.startsWith("RECONNECT"))
+            ) current.annotations.add("after_bluetooth_media_restore")
+            return
+        }
+        if (trigger.kind != TriggerKind.SESSION_END) {
+            val last = lastTrigger[trigger.kind]
+            if (last != null && now - last < settings.cooldownNs) {
+                remember(events, "$now,${signal.wallMs},cooldown_suppressed,${trigger.kind}", 400)
+                return
+            }
+        }
+        lastTrigger[trigger.kind] = now
+        if (incidentsInLastDay(signal.wallMs) >= settings.maxIncidentsPerDay) {
+            skippedCount++
+            emergency.write(signal.wallMs, "SKIPPED_DAILY_CAP trigger=${trigger.kind}")
+            return
+        }
+        openIncident(trigger, signal)
+    }
+
+    private fun openIncident(trigger: ForensicTrigger, signal: Signal) {
+        store.enforceCount(settings.maxIncidentsKept)
+        val budget = minOf(settings.incidentBudgetBytes, store.limitBytes / 4)
+        val bundle = IncidentBundle.open(store, signal.wallMs, ++serial, budget)
+            ?: IncidentBundle.open(store, signal.wallMs, serial, settings.minimalBudgetBytes)
+        if (bundle == null) {
+            skippedCount++
+            emergency.write(signal.wallMs, "SKIPPED_NO_SPACE trigger=${trigger.kind} refusal=${store.lastRefusal}")
+            return
+        }
+        val incident = OpenIncident(bundle, trigger, signal.atNs, signal.wallMs)
+        incident.triggers.put(triggerJson(trigger, signal))
+        raisePriority(incident, trigger)
+        incident.maxSessionSerialAtOpen = installationProvider()?.openProbes()?.maxOfOrNull { it.serial } ?: 0
+        if (budget != bundle.remainingBytes + bundle.usedBytes) incident.annotations.add("reduced_budget:${store.lastRefusal}")
+        open = incident
+        freeze(incident, "early", signal.atNs - settings.preWindowNs)
+    }
+
+    private fun shouldClose(incident: OpenIncident, now: Long): Boolean {
+        if (now - incident.openedNs >= settings.maxIncidentNs) return true
+        val probes = installationProvider()?.openProbes().orEmpty()
+        return probes.any { it.serial > incident.maxSessionSerialAtOpen && it.state().active && now - it.state().activeSinceNs >= settings.postStableNs }
+    }
+
+    private fun close(incident: OpenIncident, reason: String) {
+        freeze(incident, "final", incident.openedNs - settings.preWindowNs)
+        val metadata = metadata(incident).put("closeReason", reason)
+        incident.bundle.commit(metadata, incident.priority)
+        committedCount++
+        open = null
+    }
+
+    /** Freeze one phase of the incident. All copies are raw; failures are recorded, never hidden. */
+    private fun freeze(incident: OpenIncident, phase: String, sinceNs: Long) {
+        val bundle = incident.bundle
+        val now = monotonic()
+        val installation = installationProvider()
+        val ring = installation?.ring?.snapshot(sinceNs)
+        bundle.writeText("$phase/control-stages.csv", buildString {
+            append(StageEvent.CSV_HEADER).append('\n')
+            if (ring == null) append("# hub not installed\n") else {
+                append("# droppedBeforeWindow=${ring.droppedBeforeWindow} unreadableSlots=${ring.unreadableSlots} ")
+                append("droppedByContention=${ring.droppedByContention} writtenTotal=${ring.writtenTotal}\n")
+                ring.events.forEach { append(it.csv()).append('\n') }
+            }
+        })
+        bundle.writeText("$phase/samples.txt", samples.joinToString("\n", postfix = "\n"))
+        bundle.writeText("$phase/signals.csv", "monotonic_ns,wall_ms,kind,text\n" + events.joinToString("\n", postfix = "\n"))
+        val probes = installation?.openProbes().orEmpty()
+        bundle.writeText("$phase/probes.txt", probes.joinToString("\n", postfix = "\n") { probe ->
+            val clock = probe.phoneClock()
+            probe.state().describe(now) + " phoneClock=" +
+                (clock?.let { "synced=${it.synced} offsetNs=${it.offsetNs} rttNs=${it.rttNs}" } ?: "MISSING")
+        })
+        val stacks = probes.joinToString("\n") { probe ->
+            val stack = ThreadSnapshot.javaStack(probe.controlThread(), settings.stackTimeoutMs)
+            "session=${probe.serial} status=${stack.status} ${stack.detail}\n${stack.value ?: ""}"
+        }
+        bundle.writeText("$phase/control-thread-stacks.txt", stacks.ifEmpty { "no open control sessions\n" })
+
+        val logcatResult = runCatching { logcat.run(listOf("logcat", "-d", "-v", "threadtime"), settings.logcatTimeoutMs) }
+            .getOrElse { CommandResult("ERROR:${it.javaClass.simpleName}", null) }
+        val output = logcatResult.output
+        if (output != null) output.use { bundle.copyStream("$phase/logcat-own.txt", it, logcatResult.status) }
+        else bundle.note("$phase/logcat-own.txt", logcatResult.status, "no_output")
+
+        legacyLogs.forEach { bundle.copyRaw("$phase/logs/${it.name}", it) }
+        blackBox.segments().forEach { bundle.copyRaw("$phase/blackbox/${it.name}", it) }
+        if (phase == "early") store.lastboot.listFiles()?.filter { OwnedNames.segment.matches(it.name) }
+            ?.forEach { bundle.copyRaw("lastboot/${it.name}", it) }
+
+        val helper = privileged
+        if (helper == null) bundle.note("$phase/helper", "UNAVAILABLE", "no_privileged_backend")
+        else {
+            val budget = minOf(bundle.remainingBytes / 3, HELPER_MAX_BYTES)
+            val out = bundle.prepareExternalDirectory("$phase/helper", budget, HELPER_MAX_FILES)
+            if (out != null) {
+                val status = runCatching {
+                    helper.snapshot(out, myPid(), probes.map { it.state().nativeTid }.filter { it >= 0 }, budget, settings.helperDeadlineMs)
+                }.getOrElse { "ERROR:${it.javaClass.simpleName}" }
+                bundle.note("$phase/helper", if (status.startsWith("OK")) "OK" else "DEGRADED", status)
+            }
+        }
+        val packets = capture
+        if (packets == null) bundle.note("$phase/capture", "UNAVAILABLE", "no_capture_backend")
+        else runCatching { packets.freeze() }.getOrElse { emptyList() }.forEach { bundle.copyRaw("$phase/capture/${it.name}", it) }
+
+        bundle.writeText("$phase/capabilities.json", capabilities().put("capture", capture?.status() ?: "UNAVAILABLE")
+            .put("privileged", privileged?.status() ?: "UNAVAILABLE").toString(2))
+    }
+
+    private fun metadata(incident: OpenIncident): JSONObject = JSONObject()
+        .put("schema", 1)
+        .put("firstTrigger", incident.firstTrigger.kind.name)
+        .put("openedMonotonicNs", incident.openedNs)
+        .put("openedWallMs", incident.openedWallMs)
+        .put("closedMonotonicNs", monotonic())
+        .put("closedWallMs", wall())
+        .put("triggers", incident.triggers)
+        .put("annotations", JSONArray(incident.annotations.toList()))
+        .put("droppedSignals", dropped.get())
+        .put("blackBox", blackBox.status)
+        .put("blackBoxDroppedLines", blackBox.droppedLines)
+        .put("emergencyLog", emergency.status)
+        .put("storeLimitBytes", store.limitBytes)
+        .put("storeFreeReserveBytes", store.freeReserveBytes)
+        .put("storeConfig", store.configNote)
+        .put("storeChargedBytes", store.chargedBytes())
+        .put("clock", JSONObject().put("monotonicNs", monotonic()).put("wallMs", wall()))
+
+    private fun triggerJson(trigger: ForensicTrigger, signal: Signal) = JSONObject()
+        .put("kind", trigger.kind.name).put("monotonicNs", trigger.atNs).put("wallMs", signal.wallMs)
+        .put("session", trigger.session).put("detail", trigger.detail)
+
+    private fun raisePriority(incident: OpenIncident, trigger: ForensicTrigger) {
+        val priority = when (trigger.kind) {
+            TriggerKind.SESSION_END -> IncidentPriority.DISCONNECT
+            TriggerKind.RECONNECT_NO_ACCEPT, TriggerKind.RECONNECT_SETUP_STALL -> IncidentPriority.RECONNECT_FAILURE
+            else -> IncidentPriority.RECOVERED_EARLY
+        }
+        if (priority > incident.priority) incident.priority = priority
+    }
+
+    private fun incidentsInLastDay(nowWallMs: Long): Int {
+        val names = store.incidents.list().orEmpty()
+        return names.count { name ->
+            val match = Regex("^incident-([0-9]{13})-").find(name) ?: return@count false
+            nowWallMs - match.groupValues[1].toLong() < TimeUnit.DAYS.toMillis(1)
+        }
+    }
+
+    private fun remember(target: ArrayDeque<String>, line: String, limit: Int) {
+        target.addLast(line)
+        while (target.size > limit) target.removeFirst()
+    }
+
+    private fun myPid(): Int = try {
+        android.os.Process.myPid()
+    } catch (_: Throwable) {
+        -1
+    }
+}
+
+/** Caps given to the root helper; it must not write more bytes/files than these. */
+const val HELPER_MAX_BYTES = 4L * 1024 * 1024
+const val HELPER_MAX_FILES = 32
+
+/** `Runtime.exec` with a hard deadline; stdout is buffered in memory up to [limitBytes]. */
+object ProcessCommandRunner : CommandRunner {
+    private const val LIMIT_BYTES = 4 * 1024 * 1024
+
+    override fun run(command: List<String>, timeoutMillis: Long): CommandResult {
+        val process = try {
+            ProcessBuilder(command).redirectErrorStream(true).start()
+        } catch (error: java.io.IOException) {
+            return CommandResult("MISSING:${error.javaClass.simpleName}", null)
+        } catch (error: SecurityException) {
+            return CommandResult("DENIED:security", null)
+        }
+        val buffer = java.io.ByteArrayOutputStream()
+        val reader = Thread {
+            runCatching {
+                process.inputStream.use { input ->
+                    val chunk = ByteArray(16 * 1024)
+                    while (true) {
+                        val count = input.read(chunk)
+                        if (count < 0) break
+                        synchronized(buffer) { if (buffer.size() < LIMIT_BYTES) buffer.write(chunk, 0, minOf(count, LIMIT_BYTES - buffer.size())) }
+                    }
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        reader.join(timeoutMillis.coerceAtLeast(1))
+        val finished = !reader.isAlive
+        if (!finished) process.destroy()
+        val exit = if (finished) runCatching { process.waitFor() }.getOrDefault(-1) else -1
+        val bytes = synchronized(buffer) { buffer.toByteArray() }
+        val status = when {
+            !finished -> "TIMEOUT:partial_bytes=${bytes.size}"
+            bytes.size >= LIMIT_BYTES -> "TRUNCATED_LIMIT"
+            exit != 0 -> "EXIT_$exit"
+            else -> "OK"
+        }
+        return CommandResult(status, bytes.inputStream())
+    }
+}

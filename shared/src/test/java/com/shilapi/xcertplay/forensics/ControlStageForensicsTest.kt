@@ -166,6 +166,21 @@ class ControlStageForensicsTest {
         val loopError = ring.lastOrNull { it.stage == ControlStage.LOOP_ERROR }
         assertNotNull("socket error recorded with its stage", loopError)
         assertEquals("error raised while blocked in read", ControlPhase.READ.toLong(), loopError!!.b)
+        val close = ring.last { it.stage == ControlStage.CLOSE }
+        assertEquals("locally requested close", CloseReason.LOCAL_CLOSE.toLong(), close.a)
+        assertEquals("raw error class kept", ErrorCode.SOCKET_CLOSED.toLong(), close.c)
+    }
+
+    @Test fun remoteResetStaysAnIoError() {
+        val (phone, _) = connect(object : AirPlayMediaHandler {})
+        val probe = awaitProbe { it.state().phase == ControlPhase.READ }
+        phone.setSoLinger(true, 0)
+        phone.close() // RST
+
+        awaitCondition { closedProbes.contains(probe) }
+        val close = ringFor(probe).last { it.stage == ControlStage.CLOSE }
+        assertEquals(CloseReason.IO_ERROR.toLong(), close.a)
+        assertEquals(ErrorCode.RESET.toLong(), close.c)
     }
 
     // --- harness -----------------------------------------------------------------------------------

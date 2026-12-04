@@ -372,6 +372,7 @@ class AirPlaySession(
         val buffer = ByteArray(READ_CHUNK_BYTES)
         var closeReason = "session closed"
         var closeCode = CloseReason.LOCAL_CLOSE
+        var closeError = com.shilapi.xcertplay.forensics.ErrorCode.NONE
         var evidence: AirPlayDisconnectEvidence? = null
         try {
             val input = BufferedInputStream(socket.getInputStream())
@@ -459,13 +460,16 @@ class AirPlaySession(
             }
         } catch (error: Exception) {
             closeReason = "control I/O failed: ${error.message ?: error.javaClass.simpleName}"
-            closeCode = CloseReason.IO_ERROR
+            // closeAfterFailure sets `closed` before closing the socket, so an exception seen after a
+            // local close request is classified LOCAL_CLOSE; the raw error class is kept separately.
+            closeCode = if (closed.get()) CloseReason.LOCAL_CLOSE else CloseReason.IO_ERROR
+            closeError = com.shilapi.xcertplay.forensics.ErrorCode.classify(error)
             probe?.loopError(error)
             evidence = AirPlayDisconnectEvidence.from(AirPlayDisconnectEvidence.Source.CONTROL, error)
             if (!closed.get()) Log.e(TAG, "airplay $closeReason", error)
         } finally {
             debugLog("airplay control closing reason=$closeReason activeStreams=$activeStreams")
-            ForensicsHub.closeControl(probe, closeCode)
+            ForensicsHub.closeControl(probe, closeCode, closeError)
             closeAfterFailure(evidence)
         }
     }

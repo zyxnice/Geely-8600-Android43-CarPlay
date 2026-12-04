@@ -83,3 +83,16 @@
   Mac 验证：`./gradlew :shared:testDebugUnitTest --tests 'com.shilapi.xcertplay.forensics.*' -PgeelyPerformanceStage=B`
   → ControlStageForensicsTest 6/6、StageRingAndDetectorTest 5/5 通过（真实控制循环 loopback：无数据读等待、
   截断请求半帧、阻塞 handler、对端不读写回阻塞、EOF、本地关闭在 read 中报错各自可区分）。
+- S3 完成（5d2a49b）：`EvidenceStatus|ProcNetReader|TcpInfoProbe|ThreadSnapshot|ControlTcpSampler`；/proc/net/tcp{,6}（含可选
+  rto/ato/cwnd/ssthresh，单位 clock_t）、snmp/netstat 增量、线程 stat/wchan、限时 Java 栈；TCP_INFO 仅在同进程 FD 的
+  getsockname/getpeername 端口与 socket 一致时采用；T4 需连续样本。EvidenceReadersTest 9/9。
+- 独立审查 S1/S2（父会话，`INDEPENDENT-CODE-REVIEW-S1-S2.md`）5 项全部认同并整改：
+  1) StageRing 跨圈混合：槽位 CAS 所有权（忙标记 −(seq+1)），落后/冲突写者丢弃并计入 droppedByContention，不等待；
+  2) 看门狗先发布 owner 再 start，可注入线程工厂；
+  3) probe 绑定创建它的 Installation，各自登记表，uninstall 用 CAS，旧会话关闭/结束只回旧 owner；
+  4) 加密帧尾与 RTSP 请求尾分别计龄，公布最早者，trickle 不再重置；
+  5) 本地已请求关闭后的异常记 LOCAL_CLOSE，CLOSE.c 保留原始异常类别，原日志文本不变。
+  有效失败证据：临时恢复各原行为后，对应回归（lappedWriter/busySlot/reviewerStress/watchdogSurvives/staleSessionClose/
+  trickled/cipherTail/localClose）均失败，恢复修复后全部通过；staleUninstall 的检查-清空竞态无法按序列确定性复现，
+  由 CAS + 分代登记表在结构上消除。均为隔离组件宿主测试，不代表 API18/实车。
+  回归：shared 908（4 跳过：3 NativeChaCha 宿主 JNI 未供给 + 1 macOS 端口语义）、common 245，0 失败。

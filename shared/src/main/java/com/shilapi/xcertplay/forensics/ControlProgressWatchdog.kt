@@ -18,6 +18,7 @@ class ControlProgressWatchdog(
     private val clock: () -> Long = System::nanoTime,
     private val tickMillis: Long = 250L,
     thresholds: DetectorThresholds = DetectorThresholds(),
+    private val threadFactory: (Runnable, String) -> Thread = { runnable, name -> Thread(runnable, name) },
 ) {
     private val detector = StallDetector(thresholds)
     @Volatile private var waitingForJoinSinceNs = 0L
@@ -37,14 +38,28 @@ class ControlProgressWatchdog(
         waitingForJoinSinceNs = 0L
     }
 
+    /**
+     * Publishes the owner before starting it: `Thread.start()` happens-before the new thread runs, so
+     * the loop always sees itself as the owner. (Assigning after start let a fast-scheduled loop see
+     * a stale/null owner and exit at once while the field kept a dead thread.) If start fails, only
+     * this generation's owner is cleared.
+     */
     @Synchronized
     fun start() {
         if (thread != null) return
-        thread = Thread({ loop() }, "diplay-forensics-watchdog").apply {
-            isDaemon = true
-            start()
+        val created = threadFactory(Runnable { loop() }, "diplay-forensics-watchdog")
+        created.isDaemon = true
+        thread = created
+        try {
+            created.start()
+        } catch (error: Throwable) {
+            if (thread === created) thread = null
+            throw error
         }
     }
+
+    /** True while the current owner thread exists and is alive (for capability reporting). */
+    val running: Boolean get() = thread?.isAlive == true
 
     @Synchronized
     fun stop() {

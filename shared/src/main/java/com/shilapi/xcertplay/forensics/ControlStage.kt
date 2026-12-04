@@ -31,7 +31,7 @@ object ControlStage {
     /** Buffered response bytes are being pushed to the socket. */
     const val FLUSH_ENTER = 11
     const val FLUSH_EXIT = 12
-    /** a=close reason ([CloseReason]), b=stage the thread was in when the loop ended. */
+    /** a=close source ([CloseReason]), b=phase when the loop ended, c=raw error class ([ErrorCode], 0 = none). */
     const val CLOSE = 13
     /** Encrypted event-channel command write (another thread). a=bytes. */
     const val EVENT_WRITE_ENTER = 14

@@ -11,15 +11,18 @@ import java.net.Socket
  * watchdog (a different thread) reads recent values without locks. The watchdog never writes here,
  * and nothing here blocks, allocates per call, or performs I/O.
  *
- * `partialSinceNs` is the age of the oldest incomplete request data (an undecrypted frame tail or
- * an RTSP message without its full body). It resets when a message completes and the remaining
- * buffer is empty, so "half-frame waiting" is measured from when the incomplete bytes first arrived.
+ * `partialSinceNs` is the start of the OLDEST incomplete unit: the undecrypted cipher-frame tail and
+ * the unparsed RTSP-request tail are tracked separately. A unit's start resets only when that unit
+ * completes (a frame decrypts / a request parses) or empties, so a request trickling in through
+ * several frames keeps its first-arrival time ("half-frame waiting" cannot be hidden by trickle).
  */
 class ControlSessionProbe internal constructor(
     val serial: Int,
     private val ring: StageRing,
     private val clock: () -> Long,
     socket: Socket?,
+    /** Installation that created this probe; its close/end signals go only there. */
+    internal val owner: ForensicsHub.Installation? = null,
 ) {
     private val socketReference = WeakReference(socket)
     @Volatile private var threadReference: WeakReference<Thread>? = null
@@ -47,6 +50,11 @@ class ControlSessionProbe internal constructor(
     @Volatile var totalReadBytes: Long = 0; private set
     @Volatile var partialBytes: Long = 0; private set
     @Volatile var partialSinceNs: Long = 0; private set
+    // Per-unit pending state, written only by the control thread (published via partialBytes/Since).
+    private var cipherPendingBytes = 0L
+    private var cipherPartialSinceNs = 0L
+    private var rtspPendingBytes = 0L
+    private var rtspPartialSinceNs = 0L
 
     @Volatile var handlerCseq: Long = -1; private set
     @Volatile var handlerKind: Int = RequestKind.OTHER; private set
@@ -97,14 +105,32 @@ class ControlSessionProbe internal constructor(
     fun decrypted(plainBytes: Int, pendingCipherBytes: Int) {
         val now = clock()
         ring.record(now, serial, ControlStage.DECRYPT, plainBytes.toLong(), pendingCipherBytes.toLong())
-        updatePartial(pendingCipherBytes.toLong(), completedSomething = plainBytes > 0, now = now)
+        // Cipher-frame unit: a decrypted frame (plainBytes > 0) ends the old frame tail, so any bytes
+        // left belong to a newer frame that started arriving now. The RTSP-request age is untouched.
+        cipherPendingBytes = pendingCipherBytes.toLong()
+        cipherPartialSinceNs = when {
+            pendingCipherBytes <= 0 -> 0L
+            plainBytes > 0 || cipherPartialSinceNs == 0L -> now
+            else -> cipherPartialSinceNs
+        }
+        publishPartial()
     }
 
-    /** [pendingBytes] is the unparsed tail; [cipherPendingBytes] is still-encrypted tail bytes. */
+    /** [pendingBytes] is the unparsed RTSP tail; [cipherPendingBytes] the still-encrypted tail. */
     fun parsed(messages: Int, pendingBytes: Int, cipherPendingBytes: Int) {
         val now = clock()
         ring.record(now, serial, ControlStage.PARSE, messages.toLong(), pendingBytes.toLong())
-        updatePartial(pendingBytes.toLong() + cipherPendingBytes, completedSomething = messages > 0, now = now)
+        // RTSP-request unit: the age resets only when a request completed (messages > 0) or the tail
+        // is empty; more plaintext for the same unfinished request keeps the original start time.
+        rtspPendingBytes = pendingBytes.toLong()
+        rtspPartialSinceNs = when {
+            pendingBytes <= 0 -> 0L
+            messages > 0 || rtspPartialSinceNs == 0L -> now
+            else -> rtspPartialSinceNs
+        }
+        this.cipherPendingBytes = cipherPendingBytes.toLong()
+        if (cipherPendingBytes <= 0) cipherPartialSinceNs = 0L
+        publishPartial()
     }
 
     fun handlerEnter(cseq: Long, kind: Int, bodyLength: Int) {
@@ -164,13 +190,14 @@ class ControlSessionProbe internal constructor(
         ring.record(now, serial, ControlStage.SESSION_ACTIVE)
     }
 
-    fun closed(reason: Int) {
+    /** [errorCode] keeps the raw exception class ([ErrorCode]) next to the close source. */
+    fun closed(reason: Int, errorCode: Int = ErrorCode.NONE) {
         val now = clock()
         val previous = phase
         closeReason = reason
         closedNs = now
         enterPhase(ControlPhase.CLOSED, now)
-        ring.record(now, serial, ControlStage.CLOSE, reason.toLong(), previous.toLong())
+        ring.record(now, serial, ControlStage.CLOSE, reason.toLong(), previous.toLong(), errorCode.toLong())
     }
 
     fun eventWriteEnter(bytes: Int) {
@@ -217,13 +244,16 @@ class ControlSessionProbe internal constructor(
         }
     }
 
-    private fun updatePartial(pending: Long, completedSomething: Boolean, now: Long) {
-        partialBytes = pending
+    /** Publishes the total pending bytes and the OLDEST active unit start (single writer). */
+    private fun publishPartial() {
+        val cipherSince = if (cipherPendingBytes > 0) cipherPartialSinceNs else 0L
+        val rtspSince = if (rtspPendingBytes > 0) rtspPartialSinceNs else 0L
         partialSinceNs = when {
-            pending <= 0L -> 0L
-            completedSomething || partialSinceNs == 0L -> now
-            else -> partialSinceNs
+            cipherSince == 0L -> rtspSince
+            rtspSince == 0L -> cipherSince
+            else -> minOf(cipherSince, rtspSince)
         }
+        partialBytes = cipherPendingBytes + rtspPendingBytes
     }
 }
 

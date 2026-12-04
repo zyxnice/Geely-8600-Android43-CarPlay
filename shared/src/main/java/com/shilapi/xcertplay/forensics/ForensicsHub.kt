@@ -4,6 +4,7 @@ import android.util.Log
 import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Receiver of forensic signals. Every method is called on a business thread (control, media,
@@ -36,48 +37,58 @@ interface ForensicsSink {
 object ForensicsHub {
     private const val TAG = "DiPlayForensics"
 
+    /**
+     * One runtime generation. It owns its ring, its registry of open probes and its sink. A probe
+     * keeps the installation that created it, so a session opened under A reports its close/end to A
+     * even after B is installed; it is never re-routed to B (A's runtime ignores signals after stop).
+     */
     class Installation internal constructor(
         val ring: StageRing,
         val clock: () -> Long,
         val sink: ForensicsSink,
-    )
+    ) {
+        internal val probes = CopyOnWriteArrayList<ControlSessionProbe>()
 
-    @Volatile private var installation: Installation? = null
-    private val probes = CopyOnWriteArrayList<ControlSessionProbe>()
+        /** Open control connections created under this installation (readers only). */
+        fun openProbes(): List<ControlSessionProbe> = probes.toList()
+    }
+
+    private val installation = AtomicReference<Installation?>(null)
     private val serials = AtomicInteger()
 
     @JvmStatic
     fun install(sink: ForensicsSink, ring: StageRing = StageRing(), clock: () -> Long = System::nanoTime): Installation {
         val created = Installation(ring, clock, sink)
-        installation = created
+        installation.set(created)
         return created
     }
 
-    /** Removes [expected] only if it is still the current installation (stale owners are ignored). */
+    /**
+     * Removes [expected] only if it is still current (atomic compare-and-set). A stale owner's
+     * uninstall therefore cannot clear a newer installation; it only empties its own registry.
+     */
     @JvmStatic
     fun uninstall(expected: Installation) {
-        if (installation === expected) {
-            installation = null
-            probes.clear()
-        }
+        installation.compareAndSet(expected, null)
+        expected.probes.clear()
     }
 
     @JvmStatic
-    fun current(): Installation? = installation
+    fun current(): Installation? = installation.get()
 
-    /** Open control connections in this process (readers only). */
+    /** Open control connections of the current installation (readers only). */
     @JvmStatic
-    fun openProbes(): List<ControlSessionProbe> = probes.toList()
+    fun openProbes(): List<ControlSessionProbe> = installation.get()?.openProbes().orEmpty()
 
     /** Called once per control connection, on its control thread, before the read loop. */
     @JvmStatic
     fun openControl(socket: Socket?): ControlSessionProbe? {
-        val active = installation ?: return null
+        val active = installation.get() ?: return null
         return try {
-            val probe = ControlSessionProbe(serials.incrementAndGet(), active.ring, active.clock, socket)
+            val probe = ControlSessionProbe(serials.incrementAndGet(), active.ring, active.clock, socket, active)
             probe.bindControlThread(Thread.currentThread())
             probe.opened(socket?.localPort ?: -1, socket?.port ?: -1, ThreadIds.currentNativeTid())
-            probes.add(probe)
+            active.probes.add(probe)
             active.sink.onControlOpened(probe)
             probe
         } catch (error: Throwable) {
@@ -87,37 +98,39 @@ object ForensicsHub {
     }
 
     @JvmStatic
-    fun closeControl(probe: ControlSessionProbe?, reason: Int) {
+    fun closeControl(probe: ControlSessionProbe?, reason: Int, errorCode: Int = ErrorCode.NONE) {
         if (probe == null) return
         guard {
-            probe.closed(reason)
-            probes.remove(probe)
-            installation?.sink?.onControlClosed(probe)
+            probe.closed(reason, errorCode)
+            val owner = probe.owner ?: return@guard
+            owner.probes.remove(probe)
+            owner.sink.onControlClosed(probe)
         }
     }
 
     @JvmStatic
     fun mediaWindow(label: String, readMaxMs: Long, interArrivalMaxMs: Long, ended: Boolean) {
-        val active = installation ?: return
+        val active = installation.get() ?: return
         guard { active.sink.onMediaWindow(label, readMaxMs, interArrivalMaxMs, ended) }
     }
 
     @JvmStatic
     fun connectionEvent(message: String) {
-        val active = installation ?: return
+        val active = installation.get() ?: return
         guard { active.sink.onConnectionEvent(message) }
     }
 
     @JvmStatic
     fun mediaRouteEvent(message: String) {
-        val active = installation ?: return
+        val active = installation.get() ?: return
         guard { active.sink.onMediaRouteEvent(message) }
     }
 
+    /** Routed to the probe's own installation when known; otherwise to the current one. */
     @JvmStatic
     fun sessionEnded(probe: ControlSessionProbe?, source: String?, reason: String?) {
-        val active = installation ?: return
-        guard { active.sink.onSessionEnded(probe, source, reason) }
+        val target = if (probe != null) probe.owner ?: return else installation.get() ?: return
+        guard { target.sink.onSessionEnded(probe, source, reason) }
     }
 
     private inline fun guard(block: () -> Unit) {

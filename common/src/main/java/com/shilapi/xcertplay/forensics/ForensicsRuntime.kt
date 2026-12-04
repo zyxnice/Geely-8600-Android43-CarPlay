@@ -20,7 +20,11 @@ interface PrivilegedBackends {
     }
 }
 
-/** A packet capture with a lifecycle driven by the runtime worker (heartbeat on each tick). */
+/**
+ * A packet capture whose lease is renewed by the runtime's dedicated [CaptureHeartbeat] thread (not
+ * the incident worker), so a long freeze (stack/logcat/helper/copies) cannot starve the lease and end
+ * the capture inside the fault window.
+ */
 interface ManagedCapture : PacketCapture {
     fun start()
     fun heartbeat()
@@ -53,6 +57,7 @@ class ForensicsRuntime private constructor(
     private var recorder: IncidentRecorder? = null
     private var capture: ManagedCapture? = null
     private var blackBox: BlackBox? = null
+    private var heartbeat: CaptureHeartbeat? = null
     private var capabilityReport = JSONObject()
 
     internal val installationForTest: ForensicsHub.Installation? get() = installation
@@ -86,7 +91,6 @@ class ForensicsRuntime private constructor(
             while (running && worker === self) {
                 try {
                     recorder?.tick()
-                    capture?.heartbeat()
                 } catch (error: Throwable) {
                     Log.w(TAG, "forensics tick failed: ${error.javaClass.simpleName}")
                 }
@@ -135,7 +139,8 @@ class ForensicsRuntime private constructor(
             privileged = privileged,
             capture = capture,
             capabilities = { JSONObject(capabilityReport.toString()).put("watchdogRunning", createdWatchdog?.running == true)
-                .put("droppedSignals", created.droppedSignals).put("generation", generation) },
+                .put("droppedSignals", created.droppedSignals).put("generation", generation)
+                .put("captureHeartbeat", heartbeat?.describe() ?: "NOT_RUNNING") },
             onJoinWindow = { waiting -> createdWatchdog?.let { if (waiting) it.noteWaitingForWifiJoin() else it.noteJoinWindowClosed() } },
         )
         created.wakeup = { worker?.let(LockSupport::unpark) }
@@ -148,6 +153,7 @@ class ForensicsRuntime private constructor(
         watchdog = createdWatchdog
         createdWatchdog.start()
         val captureStart = capture?.let { runCatching { it.start() }.exceptionOrNull() }
+        if (capture != null && captureStart == null) heartbeat = CaptureHeartbeat(capture!!, generation).also { it.start() }
 
         capabilityReport = JSONObject()
             .put("acceptance", "host-tested only; on-car capability, performance and business acceptance not executed")
@@ -173,6 +179,8 @@ class ForensicsRuntime private constructor(
     }
 
     private fun tearDown() {
+        heartbeat?.stop()
+        heartbeat = null
         installation?.let { ForensicsHub.uninstall(it) }
         installation = null
         watchdog?.stop()
@@ -242,6 +250,57 @@ class ForensicsRuntime private constructor(
                 val next = pending ?: return
                 pending = null
                 launchLocked(next.first, next.second)
+            }
+        }
+    }
+}
+
+/**
+ * One daemon thread per runtime generation renewing the capture lease every [periodMillis],
+ * independent of the incident worker. Stopping interrupts it and never waits. Failures are counted
+ * and the last success time is reported, so a starved/failed lease is visible in incident metadata.
+ */
+class CaptureHeartbeat(private val capture: ManagedCapture, generation: Int, private val periodMillis: Long = 1_000L) {
+    @Volatile private var thread: Thread? = null
+    @Volatile var beats: Long = 0; private set
+    @Volatile var failures: Long = 0; private set
+    @Volatile var lastSuccessNs: Long = 0; private set
+    @Volatile var lastFailure: String = ""; private set
+    private val name = "diplay-forensics-heartbeat-$generation"
+
+    fun start() {
+        val created = Thread({ loop() }, name)
+        created.isDaemon = true
+        thread = created
+        created.start()
+    }
+
+    fun stop() {
+        val running = thread ?: return
+        thread = null
+        running.interrupt()
+    }
+
+    fun describe(): String =
+        "beats=$beats failures=$failures lastSuccessAgeMs=" +
+            (if (lastSuccessNs == 0L) "never" else ((System.nanoTime() - lastSuccessNs) / 1_000_000L).toString()) +
+            (if (lastFailure.isEmpty()) "" else " lastFailure=$lastFailure")
+
+    private fun loop() {
+        val self = Thread.currentThread()
+        while (thread === self) {
+            try {
+                capture.heartbeat()
+                beats++
+                lastSuccessNs = System.nanoTime()
+            } catch (error: Throwable) {
+                failures++
+                lastFailure = error.javaClass.simpleName
+            }
+            try {
+                Thread.sleep(periodMillis)
+            } catch (_: InterruptedException) {
+                return
             }
         }
     }

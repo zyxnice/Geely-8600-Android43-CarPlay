@@ -98,6 +98,41 @@ class ForensicsRuntimeGenerationTest {
         assertNull(ForensicsHub.current())
     }
 
+    @Test fun captureLeaseKeepsBeatingWhileASlowFreezeBlocksTheWorker() {
+        val beats = java.util.concurrent.atomic.AtomicInteger()
+        val beatsDuringSnapshot = java.util.concurrent.atomic.AtomicInteger(-1)
+        val capture = object : ManagedCapture {
+            override fun status() = "OK"
+            override fun freeze(): List<File> = emptyList()
+            override fun start() {}
+            override fun heartbeat() { beats.incrementAndGet() }
+            override fun stop() {}
+        }
+        val slowHelper = object : PrivilegedEvidence {
+            override fun status() = "OK"
+            override fun snapshot(outputDirectory: File, pid: Int, tids: List<Int>, maxBytes: Long, deadlineMillis: Long): String {
+                val before = beats.get()
+                Thread.sleep(3_200) // the worker is blocked inside the freeze for > 3 heartbeat periods
+                beatsDuringSnapshot.set(beats.get() - before)
+                return "OK"
+            }
+        }
+        val runtime = ForensicsRuntime.start(app, object : PrivilegedBackends {
+            override fun privileged(context: Context, store: ForensicsStore) = slowHelper
+            override fun capture(context: Context, store: ForensicsStore) = capture
+        })!!
+        await { runtime.startupStatus == "RUNNING" }
+        ForensicsHub.current()!!.sink.onTrigger(ForensicTrigger(TriggerKind.HANDLER_STALL, System.nanoTime(), 1, "slow"))
+        await { beatsDuringSnapshot.get() >= 0 }
+        assertTrue("heartbeats continued during the freeze: ${beatsDuringSnapshot.get()}", beatsDuringSnapshot.get() >= 2)
+        assertTrue(runtime.capabilities().toString().contains("generation"))
+        ForensicsRuntime.stop()
+        await { !ForensicsRuntime.ownerPresent() }
+        val afterStop = beats.get()
+        Thread.sleep(1_500)
+        assertEquals("heartbeat thread ends with its generation", afterStop, beats.get())
+    }
+
     private fun await(condition: () -> Boolean) {
         val deadline = System.nanoTime() + 15_000_000_000L
         while (!condition()) {

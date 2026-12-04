@@ -292,3 +292,10 @@
   aPermissionDeniedCommandLineIsUnknownOnAPosixHost、readerDistinguishesMissingAndDenied（其 MISSING/OK 部分在跳过前已执行）。
   Mac：shared 941（4 跳过同前）、common 345，0 失败；API18 DEX 检查通过（取证 447 处、helper dex 126 处）；门禁自测 OK；
   native、geely-usb helper 源与受保护条目未改。设备影响：wire() 在 Android 为恒等；Bridge 路径检查语义等价。
+- Windows 补充（PARENT-REVIEW-PENDING.md sha256 08ef5598…；WINDOWS-45-TEST-FAILURES.json 更新为 19 项：shared 16 + common 3）：
+  c) common：GeelyForensicsBackendsTest 用宿主路径正则 → 改 invariantSeparatorsPath；PacketCaptureTest 规划后 unlink 被钉住段属 POSIX
+     语义 → 拆为全平台“轮转+追加”与 Assume POSIX 的“保留 unlink”两测试；StartupRaceTest 依赖异步顺序（probe 先移出登记表、close/end
+     事实后投递）→ 以确定性生命周期屏障等待前端实有 ≥3 条事实（能力表新增实时 earlySignalsPending）后再 stop，断言加强为 ≥3，非延时。
+  d) 门禁：Windows 44 基线含构建生成的 ART 配置 assets/dexopt/baseline.prof/.profm，随 classes.dex 变化。门禁改为对这两项单独检查
+     存在/非空/8 字节格式头与基线一致并在 derivedProfiles 报告，其余全部 assets（含认证/配置）与 .so 仍逐字节保护；新增负例：
+     头错误/缺失失败、其他资产改动或新增失败。逐字节条目数按基线实际（Windows 预期 69，含关键 17）。

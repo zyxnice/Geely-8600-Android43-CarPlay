@@ -31,6 +31,9 @@ class GateTest(unittest.TestCase):
         self.entries["assets/geely-usb/helper.dex"] = USB_DEX.read_bytes()
         self.entries["assets/geely-forensics/helper.dex"] = FORENSICS_DEX.read_bytes()
         self.entries["classes.dex"] = b"dex\n035\0app"
+        self.entries["assets/dexopt/baseline.prof"] = b"pro\x00010\x00" + b"base-profile"
+        self.entries["assets/dexopt/baseline.profm"] = b"prm\x00002\x00" + b"base-meta"
+        self.entries["assets/config/settings.bin"] = b"existing config asset"
 
     def apk(self, name, entries):
         path = os.path.join(self.directory, name)
@@ -50,7 +53,8 @@ class GateTest(unittest.TestCase):
         candidate = dict(self.entries, **{"classes.dex": b"dex\n035\0changed"})
         report = self.run_gate(candidate)
         self.assertTrue(report["pass"], report["problems"])
-        self.assertEqual(report["protectedCount"], len([n for n in self.baseline() if n.endswith(".so")]) + 1)
+        immutable = [n for n in self.baseline() if n.endswith(".so") or (n.startswith("assets/") and n not in gate.DERIVED_PROFILES)]
+        self.assertEqual(report["protectedCount"], len(immutable))  # .so + geely-usb helper + every other asset
 
     def test_a_changed_protected_library_fails(self):
         candidate = dict(self.entries)
@@ -86,6 +90,30 @@ class GateTest(unittest.TestCase):
         leaked["assets/geely-usb/helper.dex"] = FORENSICS_DEX.read_bytes()
         baseline = dict(self.baseline(), **{"assets/geely-usb/helper.dex": FORENSICS_DEX.read_bytes()})
         self.assertIn("contains forensics classes", " ".join(self.run_gate(leaked, baseline)["problems"]))
+
+    def test_regenerated_art_profiles_pass_and_are_reported_separately(self):
+        candidate = dict(self.entries, **{"assets/dexopt/baseline.prof": b"pro\x00010\x00" + b"other-checksums",
+                                         "assets/dexopt/baseline.profm": b"prm\x00002\x00" + b"other-meta"})
+        report = self.run_gate(candidate)
+        self.assertTrue(report["pass"], report["problems"])
+        self.assertEqual([p["entry"] for p in report["derivedProfiles"]], ["assets/dexopt/baseline.prof", "assets/dexopt/baseline.profm"])
+        self.assertTrue(all(p["changed"] for p in report["derivedProfiles"]))
+        self.assertNotIn("assets/dexopt/baseline.prof", [p["entry"] for p in report["protected"]])
+        self.assertIn("assets/config/settings.bin", [p["entry"] for p in report["protected"]])
+
+    def test_a_profile_with_a_wrong_header_or_missing_fails(self):
+        bad = dict(self.entries, **{"assets/dexopt/baseline.prof": b"pro\x00011\x00" + b"x"})
+        self.assertIn("derived profile assets/dexopt/baseline.prof", " ".join(self.run_gate(bad)["problems"]))
+        swapped = dict(self.entries, **{"assets/dexopt/baseline.profm": b"pro\x00010\x00" + b"x"})
+        self.assertFalse(self.run_gate(swapped)["pass"])
+        missing = {k: v for k, v in self.entries.items() if k != "assets/dexopt/baseline.profm"}
+        self.assertIn("derived profile missing: assets/dexopt/baseline.profm", " ".join(self.run_gate(missing)["problems"]))
+
+    def test_any_other_asset_change_or_addition_still_fails(self):
+        changed = dict(self.entries, **{"assets/config/settings.bin": b"changed config"})
+        self.assertIn("protected entry changed: assets/config/settings.bin", " ".join(self.run_gate(changed)["problems"]))
+        added = dict(self.entries, **{"assets/dexopt/extra.prof": b"pro\x00010\x00x"})
+        self.assertIn("undeclared new entry: assets/dexopt/extra.prof", " ".join(self.run_gate(added)["problems"]))
 
     def test_library_rules(self):
         library = self.entries["lib/armeabi-v7a/libdiplay_forensics.so"]

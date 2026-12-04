@@ -56,7 +56,7 @@ class GeelyForensicsBackendsTest {
         assertTrue(first.maxBytes in 1..HELPER_MAX_BYTES)
         assertEquals(5_000L, first.timeout)
         assertTrue("helper writes only into a reserved store helper area, never into a bundle: ${first.output}",
-            Regex(".*/forensics/helper/out-[0-9a-f]{32}$").matches(first.output.path))
+            Regex(".*/forensics/helper/out-[0-9a-f]{32}$").matches(first.output.invariantSeparatorsPath))
         assertFalse("adopted into the bundle after the writer returned", first.output.exists())
         assertEquals("[<c0>] sk_wait_data\n", File(bundle, "early/helper/thread-1.txt").readText())
         val manifest = JSONObject(File(bundle, "manifest.json").readText())

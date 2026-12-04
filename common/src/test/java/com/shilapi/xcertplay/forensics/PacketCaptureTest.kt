@@ -113,16 +113,35 @@ class PacketCaptureTest {
      * exactly the planned records. (The old A/B design truncated and refilled the SAME path: the review's
      * proof copied a 2 s new round for a 1 s plan with status OK.)
      */
-    @Test fun rotationRetentionAndAppendAfterPlanningCannotChangeTheExport() {
+    @Test fun rotationAndAppendAfterPlanningCannotChangeTheExport() {
         val directory = folder.newFolder("run")
+        segment(directory, 3, 100L..149L)
+        val current = segment(directory, 4, 150L..159L)
+        val plan = plan(directory, 120)
+        // writer activity after planning (portable part):
+        segment(directory, 5, 500L..520L, marker = 0x22)                // next segment created
+        current.appendBytes(record(160) + record(161))                  // current segment grows
+        val exported = export(plan)
+        assertEquals((120L..159L).toList(), records(exported))
+        assertEquals(plan.bytes, exported.size.toLong())
+        plan.close()
+    }
+
+    /**
+     * Retention UNLINKS a planned segment while the export holds it open (POSIX, as on Android). A Windows host
+     * refuses to delete a file with an open handle, so this runs on POSIX hosts (Mac/Linux) and is skipped there.
+     */
+    @Test fun retentionUnlinkAfterPlanningCannotChangeTheExport() {
+        org.junit.Assume.assumeTrue("needs POSIX unlink-while-open semantics (as on Android)",
+            java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"))
+        val directory = folder.newFolder("run-unlink")
         val oldest = segment(directory, 3, 100L..149L)
         val current = segment(directory, 4, 150L..159L)
         val plan = plan(directory, 120)
-        // writer activity after planning:
         assertTrue(oldest.delete())                                    // retention unlink
-        segment(directory, 5, 500L..520L, marker = 0x22)                // next segment created
-        current.appendBytes(record(160) + record(161))                  // current segment grows
-        File(directory, "seg-%010d.pcap".format(3)).let { assertFalse(it.exists()) }
+        segment(directory, 5, 500L..520L, marker = 0x22)
+        current.appendBytes(record(160) + record(161))
+        assertFalse(File(directory, "seg-%010d.pcap".format(3)).exists())
         val exported = export(plan)
         assertEquals((120L..159L).toList(), records(exported))
         assertEquals(plan.bytes, exported.size.toLong())

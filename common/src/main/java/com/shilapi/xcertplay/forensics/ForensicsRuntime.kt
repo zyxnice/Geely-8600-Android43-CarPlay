@@ -262,6 +262,7 @@ class ForensicsRuntime private constructor(
 
     /** Snapshot of capability states for diagnostics export (worker-written, read anywhere). */
     fun capabilities(): JSONObject = JSONObject(capabilityReport.toString()).put("startup", startupStatus)
+        .put("earlySignalsPending", front.pending)
         .put("earlySignalsReplayed", front.drained)
         .put("earlySignalsDropped", front.dropped)
         .put("earlySignalsMaxDelayMs", front.maxReplayDelayMs)

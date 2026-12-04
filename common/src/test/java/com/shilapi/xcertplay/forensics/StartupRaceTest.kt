@@ -125,11 +125,15 @@ class StartupRaceTest {
         await { ForensicsHub.openProbes().isNotEmpty() }
         phone.close() // EOF while setup is blocked
         await { ForensicsHub.openProbes().isEmpty() }
+        // Lifecycle barrier: the probe leaves the registry BEFORE its close and session-end facts are offered;
+        // wait until the front really holds open + close + end (not a sleep), then stop.
+        await { runtime.capabilities().getInt("earlySignalsPending") >= 3 }
         ForensicsRuntime.stop()
         release.countDown()
         await { !ForensicsRuntime.ownerPresent() }
         assertEquals("CANCELLED_DURING_SETUP;early_signals_dropped=" + (runtime.startupStatus.substringAfter("dropped=")), runtime.startupStatus)
-        assertTrue("open/close/end were buffered and dropped with a count", runtime.startupStatus.substringAfter("dropped=").toLong() >= 2)
+        assertTrue("open/close/end were buffered and dropped with a count", runtime.startupStatus.substringAfter("dropped=").toLong() >= 3)
+        assertTrue(runtime.capabilities().getLong("earlySignalsDropped") >= 3)
         assertNull(ForensicsHub.current())
     }
 

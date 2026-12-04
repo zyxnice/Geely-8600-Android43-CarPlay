@@ -227,3 +227,20 @@
   释放后同 serial 的 control_open、阶段与 probe 出现在提交包；EOF + 停止于 setup 期间有界丢弃并报告。旧 Runtime 下两项均失败（暂存验证）。
   契约变更（按审查要求）：`ForensicsRuntimeGenerationTest` 原断言“setup 期间 hub 为 null”改为“hub 始终属于唯一 owner 代次”。
   全量：shared 937（4 跳过同前）、common 326，0 失败。
+- 父会话补充（PARENT-REVIEW-PENDING.md sha256 d72fcae8c2f6…，2026-12-04T16:14:52Z 读取；INDEPENDENT-HELPER-REVIEW-R2.md f4957d4b…；
+  LINUX-NATIVE-PROBE.txt：父会话在 WSL root lo 上真实编译运行本分支 forensics_capture.c + linux 测试，capture EXITED、auxdata 全真实长度，
+  仅因夹具未读即关闭产生 RST 而 fin>=2 失败）：
+  1) Linux 夹具：改为读完后 shutdown 双向（FIN），另加“未读即关闭”第二条目标连接作为 RST 正例；FIN 断言不变（syn>=4、fin>=2、rst>=1）。
+  2) R2 P1-1：floor 扣除生产者完整承诺 max(actual,bound)（不再 bound-actual，避免旧 available+新 actual）；checkOutsideBudget 同步。
+     latch 回归（快照后、扫描前生产者长满）旧代码批准、现 LOW_SPACE。
+  3) R2 P1-2：logs 按槽计：会话日志 Σmax(a_i, 槽上界)+一次轮转复制 max(最大 a_i, 槽)，Wi-Fi 2×max(base,bak,名义)，未知文件按实际，加目录块。
+     回归（9 MiB 遗留 previous-7 + 空 active + 取证填满 + 真实追加/轮转）旧代码峰值 69,627,904 > cap 67,108,864，现 ≤ cap。
+  4) R2 P2-3：helper 调用前持久化 `helper/out-<hex>.claim`（boot_id、elapsed-realtime 截止=现在+10 s 窗口上限+2 s、最大字节/文件，fsync），
+     与输出同一预留；释放证据：/proc 无带该 hex 的进程（跨 App 重启有效）、本进程调用已返回（传输异常另需过截止）、claim 属另一 boot、
+     或活性未知且同 boot 已过截止（elapsed 域，App 墙钟/单调跳变不计）。新进程启动先按 claim 重新预留完整承诺；预留失败则停止开新
+     incident（SKIPPED_UNRESERVED_LEFTOVER_WRITER），不提前删除。回归 HelperRestartRecoveryTest 3 项；旧代码（新进程 flight 空闲即删）红。
+     Backends 的 writerAlive 传 hex（bridge 只接受 32 位 hex；传 "out-…" 会被判为不存在）。抓包默认时钟改 elapsedRealtime，stop 等待用 nanoTime 实时上界。
+  5) audio marker：能力表新增 hardCapGuarantee；私有持久 marker 存在时 NOT_GUARANTEED（前置条件：marker 不存在，需现场核验），不改旧生产者。
+  6) 交接：候选 45/1.2.13-FORENSICS `scripts/geely-forensics-45.init.gradle`（合并清单已核 45/1.2.13-FORENSICS），`docs/FORENSICS-45-20261205.md`
+     精确 Windows 构建/门禁命令与数据上限清单；门禁扩为保护基线全部 assets；`scripts/linux-packet-length-probe.py`（父会话原语工具，原样）。
+  全量：shared 937（4 跳过）、common 332，0 失败；门禁自测 8/8。

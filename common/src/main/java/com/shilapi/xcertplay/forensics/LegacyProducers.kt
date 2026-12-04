@@ -9,8 +9,8 @@ import java.io.File
  *
  * | producer          | location                         | normal bound (block size B)                              |
  * |-------------------|----------------------------------|----------------------------------------------------------|
- * | session logs      | files/logs (diplay.log + 7 arch.) | 8 x (ceil_B(512 KiB + 2101) + B)                          |
- * | Wi-Fi disconnects | files/logs/wifi-disconnects.jsonl | AtomicFile backup + new: 2 x (500 x 4 KiB) + 3 B          |
+ * | session logs      | files/logs (diplay.log + 7 arch.) | sum_i max(a_i, slot) + one rotation copy (see logsBound)   |
+ * | Wi-Fi disconnects | files/logs/wifi-disconnects.jsonl | AtomicFile backup + new: 2 x max(actual, 500 x 4 KiB)      |
  * | frame trace (B)   | <external or files>/frame-trace   | 64 MiB directory cap + 9 B (stage B + diagnostics only)   |
  * | audio captures    | files/ and external/audio-captures| actual; + 3 x 16 MiB when a marker enables a session     |
  *
@@ -53,6 +53,32 @@ object LegacyProducers {
 
     fun wifiReportBound(block: Long): Long = 2 * ceil(WIFI_REPORT_RECORDS * WIFI_REPORT_RECORD_BYTES, block) + 3 * block
 
+    /** SessionLogFile names (active + 7 archives) and the Wi-Fi history files (base + AtomicFile backup). */
+    val SESSION_LOG_NAMES = listOf("diplay.log", "previous.log") + (2..7).map { "previous-$it.log" }
+    val WIFI_REPORT_NAMES = listOf("wifi-disconnects.jsonl", "wifi-disconnects.jsonl.bak")
+
+    /**
+     * Peak the files/logs producers can normally reach FROM THE CURRENT STATE (an oversized leftover never
+     * absorbs another slot's growth):
+     * - session logs: every slot may grow to max(current, normal slot) and rotation copies one file at a
+     *   time (destination deleted first), so peak <= sum_i max(a_i, slot) + max(max_i a_i, slot) (one copy);
+     * - Wi-Fi history: AtomicFile keeps the backup while writing the new base: 2 x max(base, backup, nominal);
+     * - any other file in the directory: its actual size (it has no known writer here);
+     * - plus the directory block.
+     */
+    fun logsBound(logs: java.io.File, block: Long): Long {
+        val slot = ceil(SESSION_LOG_MAX_BYTES + SESSION_LOG_MAX_APPEND_BYTES, block) + block
+        fun size(name: String) = FileSafety.sizeOf(java.io.File(logs, name), blockBytes = block)
+        val session = SESSION_LOG_NAMES.map(::size)
+        val sessionPeak = session.sumOf { maxOf(it, slot) } + maxOf(session.maxOrNull() ?: 0L, slot)
+        val nominalWifi = ceil(WIFI_REPORT_RECORDS * WIFI_REPORT_RECORD_BYTES, block) + block
+        val wifi = WIFI_REPORT_NAMES.map(::size)
+        val wifiPeak = 2 * maxOf(wifi.maxOrNull() ?: 0L, nominalWifi) + block
+        val known = (SESSION_LOG_NAMES + WIFI_REPORT_NAMES).toSet()
+        val unknown = logs.listFiles().orEmpty().filter { it.name !in known }.sumOf { FileSafety.sizeOf(it, blockBytes = block) }
+        return sessionPeak + wifiPeak + unknown + block
+    }
+
     /**
      * @param filesDir app files directory; @param externalDir getExternalFilesDir(null) (may be null)
      * @param frameTraceEnabled stage B media performance with runtime diagnostics (the B+LOG candidate)
@@ -60,8 +86,8 @@ object LegacyProducers {
     fun of(filesDir: File, externalDir: File?, frameTraceEnabled: Boolean): List<ExternalProducer> {
         val logs = File(filesDir, "logs")
         val producers = ArrayList<ExternalProducer>()
-        producers += ExternalProducer("logs", listOf(logs), { block -> sessionLogBound(block) + wifiReportBound(block) + block },
-            "session_logs+wifi_disconnects")
+        producers += ExternalProducer("logs", listOf(logs), { block -> logsBound(logs, block) },
+            "per_slot_session_logs+wifi_atomicfile+unknown_actual")
         // AndroidMediaSink writes to external/frame-trace when external storage is available, else files/.
         val activeTrace = File(externalDir ?: filesDir, "frame-trace")
         val inactiveTrace = if (externalDir != null) File(filesDir, "frame-trace") else null

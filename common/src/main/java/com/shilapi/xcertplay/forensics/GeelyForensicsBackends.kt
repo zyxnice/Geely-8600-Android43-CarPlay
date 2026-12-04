@@ -87,6 +87,9 @@ class GeelyForensicsBackends(
             override fun snapshot(outputDirectory: File, pid: Int, tids: List<Int>, maxBytes: Long, deadlineMillis: Long): String =
                 bridge.snapshot(outputDirectory, pid, tids.toIntArray(), maxBytes, deadlineMillis)
             override fun writerIdle(): Boolean = bridge.writerIdle()
+            // The helper's command line carries the output path ".../helper/out-<hex>": search the hex.
+            override fun writerAlive(token: String): Boolean? =
+                token.removePrefix("out-").takeIf { Regex("[0-9a-f]{32}").matches(it) }?.let { GeelyForensicsBridge.writerAlive(it) }
         }
     }
 

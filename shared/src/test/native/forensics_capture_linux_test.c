@@ -64,7 +64,22 @@ static void traffic(void) {
     CHECK(send(client, payload, sizeof(payload), 0) == (ssize_t) sizeof(payload));
     CHECK(recv(server, payload, sizeof(payload), MSG_WAITALL) == (ssize_t) sizeof(payload));
     CHECK(send(server, payload, 100, 0) == 100);
-    close(client); close(server); close(listener);
+    /* orderly close (FIN both ways): read everything first, half-close, read EOF */
+    CHECK(recv(client, payload, 100, MSG_WAITALL) == 100);
+    CHECK(shutdown(client, SHUT_WR) == 0);
+    CHECK(recv(server, payload, sizeof(payload), 0) == 0);
+    CHECK(shutdown(server, SHUT_WR) == 0);
+    CHECK(recv(client, payload, sizeof(payload), 0) == 0);
+    close(client); close(server);
+    /* second target connection closed with unread data -> RST (also target traffic) */
+    int reset_client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(connect(reset_client, (struct sockaddr *) &address, sizeof(address)) == 0);
+    int reset_server = accept(listener, NULL, NULL);
+    CHECK(send(reset_server, payload, 100, 0) == 100);
+    sleep_ms(50);
+    close(reset_client); /* unread 100 bytes: the kernel answers with RST */
+    sleep_ms(50);
+    close(reset_server); close(listener);
     /* non-target: UDP to PORT, TCP to OTHER */
     int udp = socket(AF_INET, SOCK_DGRAM, 0);
     sendto(udp, payload, 300, 0, (struct sockaddr *) &address, sizeof(address));
@@ -137,6 +152,7 @@ int main(void) {
     CHECK(strncmp(text, "state=EXITED", 12) == 0 && strstr(text, NONCE) != NULL && strstr(text, "auxdata=on") != NULL);
 
     /* walk all segments */
+    int rst = 0;
     int target_records = 0, syn = 0, fin = 0, big = 0, payload_bytes = 0, wrong_port = 0; /* payload_bytes: records longer than headers */
     DIR *list = opendir(directory);
     struct dirent *entry;
@@ -163,6 +179,7 @@ int main(void) {
             if (l3[9] != 6) wrong_port++;
             if (flags & 0x02) syn++;
             if (flags & 0x01) fin++;
+            if (flags & 0x04) rst++;
             CHECK(orig == FX_SLL_LEN + total); /* original IP length, not the 192-byte snap */
             if (total >= 1000) big++;
             size_t data_offset = (size_t) (l3[ihl + 12] >> 4) * 4u;
@@ -171,8 +188,8 @@ int main(void) {
         }
     }
     if (list) closedir(list);
-    printf("target_records=%d syn=%d fin=%d big=%d wrong=%d payload_bytes=%d\n", target_records, syn, fin, big, wrong_port, payload_bytes);
-    CHECK(target_records >= 6 && syn >= 2 && fin >= 2 && big >= 1);
+    printf("target_records=%d syn=%d fin=%d rst=%d big=%d wrong=%d payload_bytes=%d\n", target_records, syn, fin, rst, big, wrong_port, payload_bytes);
+    CHECK(target_records >= 6 && syn >= 4 && fin >= 2 && rst >= 1 && big >= 1);
     CHECK(wrong_port == 0 && payload_bytes == 0);
     if (failures) { fprintf(stderr, "%d failure(s)\n", failures); return 1; }
     printf("PASS forensics_capture_linux_test\n");

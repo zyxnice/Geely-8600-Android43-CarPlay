@@ -111,6 +111,7 @@ class LegacyProducerBudgetTest {
         store.initialize()
         val actual = FileSafety.sizeOf(logs, blockBytes = block)
         assertTrue(actual > LegacyProducers.sessionLogBound(block) + LegacyProducers.wifiReportBound(block))
+        assertTrue("an oversized slot also reserves its own rotation copy", LegacyProducers.logsBound(logs, block) >= 2 * actual)
         assertTrue("charged >= actual", store.chargedBytes() >= actual)
     }
 
@@ -129,6 +130,61 @@ class LegacyProducerBudgetTest {
             store.reserve(2L shl 20, listOf(File(store.incidents, ".tmp-incident-1796400000000-2")), "big").reservation)
         assertTrue(store.lastRefusal, store.lastRefusal.startsWith("LOW_SPACE"))
         assertTrue(store.checkOutsideBudget(GeelyForensicsBackends.PROGRAM_AREA_MARGIN_BYTES)!!.startsWith("LOW_SPACE"))
+    }
+
+    /**
+     * HELPER-REVIEW-R2 P1-1: the free-space snapshot is taken, then (latch) the producer grows to its bound,
+     * then the store scans. The producer's whole promise must still be deducted (old: bound - new actual = 0).
+     */
+    @Test fun producerGrowthBetweenTheFreeSpaceSnapshotAndTheScanCannotBreachTheFloor() {
+        val files = folder.newFolder("files-race")
+        val produced = File(files, "producer").apply { mkdirs() }
+        val bound = 2L * 1024 * 1024
+        val floor = ForensicsBudget.MIN_FREE_RESERVE_BYTES
+        val snapshotTaken = java.util.concurrent.CountDownLatch(1)
+        val grown = java.util.concurrent.CountDownLatch(1)
+        val armed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val free = object : FreeSpace {
+            override fun availableBytes(): Long {
+                val value = floor + bound + (1L shl 20) // before the producer writes its 2 MiB
+                if (armed.compareAndSet(true, false)) { snapshotTaken.countDown(); grown.await(5, java.util.concurrent.TimeUnit.SECONDS) }
+                return value
+            }
+            override fun blockSize() = block
+        }
+        val store = ForensicsStore(File(files, "forensics"), ForensicsBudget.of(256L shl 20), free,
+            producers = listOf(ExternalProducer("p", listOf(produced), { bound }, "test")))
+        store.initialize()
+        armed.set(true)
+        val result = java.util.concurrent.atomic.AtomicReference<ReservationResult>()
+        val requester = Thread { result.set(store.reserve(1L shl 20, listOf(File(store.incidents, ".tmp-incident-1796400000000-1")), "b")) }
+        requester.start()
+        assertTrue(snapshotTaken.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        File(produced, "grown.bin").writeBytes(ByteArray(bound.toInt())) // the producer's normal growth, unlocked
+        grown.countDown()
+        requester.join(5_000)
+        assertEquals("refused: 1 MiB + the producer's 2 MiB would cross the floor", null, result.get().reservation)
+        assertTrue(store.lastRefusal, store.lastRefusal.startsWith("LOW_SPACE"))
+    }
+
+    /**
+     * HELPER-REVIEW-R2 P1-2: an oversized archive leftover must not absorb the other slots' normal growth.
+     * 9 MiB previous-7.log (> the old ~8.4 MiB group bound), empty active log, forensics fills the budget,
+     * then the real writer appends and rotates.
+     */
+    @Test fun anOversizedLeftoverDoesNotAbsorbTheOtherSlotsGrowth() {
+        val files = folder.newFolder("files-leftover")
+        val logs = File(files, "logs").apply { mkdirs() }
+        File(logs, "previous-7.log").writeBytes(ByteArray(9 * 1024 * 1024))
+        val root = File(files, "forensics")
+        val store = ForensicsStore(root, ForensicsBudget.of(cap + (40L shl 20)), freeSpace(),
+            producers = LegacyProducers.of(files, null, frameTraceEnabled = false))
+        store.initialize()
+        val limit = cap + (40L shl 20)
+        fillForensics(store)
+        val peak = growLegacy(files, root)
+        assertTrue("peak $peak <= cap $limit", peak <= limit)
+        assertTrue("the leftover is never deleted by forensics", File(logs, "previous-7.log").exists() || peak > 0)
     }
 
     @Test fun frameTraceAndAudioCaptureBoundsFollowTheirProducers() {

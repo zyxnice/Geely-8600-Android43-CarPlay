@@ -152,6 +152,24 @@ class PacketCaptureTest {
         assertFalse(plan(late, 300).status.contains("GAP"))
     }
 
+    /** S8 span: default retention covers pre-window + max incident at a busy control rate; shortfall is a GAP. */
+    @Test fun defaultRetentionCoversTheWholeIncidentSpanAndAShortRetentionIsReportedAsAGap() {
+        val recordBytes = 16 + 16 + 40 // header-only control TCP record
+        val busyControlPps = 50
+        val retainedSeconds = GeelyPacketCapture.defaultSegments(256L shl 20) * GeelyPacketCapture.DEFAULT_SEGMENT_BYTES /
+            (busyControlPps * recordBytes)
+        assertTrue("retained $retainedSeconds s >= 120 s pre-window + 300 s incident", retainedSeconds >= 420)
+
+        // Scaled-down retention (segments of ~1000 records, last 2 kept) at 50 pps: the window start was dropped.
+        val directory = folder.newFolder("short")
+        for (sequence in 0L..5L) segment(directory, sequence, (sequence * 20)..(sequence * 20 + 19))
+        File(directory, "seg-0000000000.pcap").delete(); File(directory, "seg-0000000001.pcap").delete()
+        File(directory, "seg-0000000002.pcap").delete(); File(directory, "seg-0000000003.pcap").delete()
+        val plan = plan(directory, 60)
+        assertTrue(plan.status, plan.status.contains("GAP:retained_from_ms=80000,requested_from_ms=60000,retention_removed_older_segments"))
+        assertEquals((80L..119L).toList(), records(export(plan)))
+    }
+
     // ---- managed capture lifecycle --------------------------------------------------------------------
     private class FakeLease : GeelyPacketCapture.Lease {
         var renewals = 0

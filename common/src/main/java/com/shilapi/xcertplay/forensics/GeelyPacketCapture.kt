@@ -31,7 +31,8 @@ class GeelyPacketCapture(
     private val stopConfirmMillis: Long = 2_000L,
     private val interfaces: () -> List<String> = ::hotspotInterfaces,
     private val controlPort: () -> Int = { com.shilapi.xcertplay.forensics.ForensicsHub.controlListenerPort },
-    private val clock: () -> Long = System::currentTimeMillis,
+    /** Boot-relative ms (immune to wall-clock jumps; the lifetime fallback is measured in it). */
+    private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) : ManagedCapture {
     /** Seam over the bridge so the lifecycle is host-testable. */
     interface Launcher {
@@ -122,8 +123,9 @@ class GeelyPacketCapture(
             stopped = true
             current?.let { stopping(it, "STOPPED") }
         }
-        val end = clock() + stopConfirmMillis
-        while (clock() < end) {
+        // A real-time bound (never the injectable clock, which may not advance).
+        val end = System.nanoTime() + stopConfirmMillis * 1_000_000L
+        while (System.nanoTime() < end) {
             synchronized(lock) { confirmStopped(clock()) }
             if (synchronized(lock) { runs.isEmpty() }) break
             Thread.sleep(50)

@@ -260,8 +260,13 @@ class ForensicsStore(
     fun externalBytes(): Long = countedExternal.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) } +
         producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }
 
-    /** Growth existing producers may still realize (bound - actual): also kept off the free-space floor. */
-    fun producerHeadroomBytes(): Long = producers.sumOf { (it.bound(blockBytes) - it.actual(blockBytes)).coerceAtLeast(0) }
+    /**
+     * Free-space promise of existing producers: their FULL charge max(actual, bound), not bound - actual.
+     * Producers do not take this lock, so an "actual" scanned after the free-space snapshot could already
+     * include bytes the snapshot did not see (old available + new actual). Like open reservations, the whole
+     * promise is deducted; the realized part is counted twice, bounded by the producers' bounds.
+     */
+    fun producerPromiseBytes(): Long = producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }
 
     /** Per-producer accounting for the capability report. */
     fun producerReport(): String = producers.joinToString(";") {
@@ -276,7 +281,7 @@ class ForensicsStore(
     fun checkOutsideBudget(bytes: Long): String? = synchronized(lock) {
         val available = runCatching { freeSpace.availableBytes() }.getOrDefault(-1L)
         if (available < 0) return@synchronized "free_space_unknown"
-        val outstanding = open.values.sumOf { it.reservedBytes } + producerHeadroomBytes()
+        val outstanding = open.values.sumOf { it.reservedBytes } + producerPromiseBytes()
         if (available - outstanding - bytes < budget.freeReserveBytes)
             "LOW_SPACE:available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}" else null
     }
@@ -318,8 +323,8 @@ class ForensicsStore(
         // can exceed its reservation, free space after all of them write is >= snapshot - promises
         // - request >= floor in every interleaving. Cost: bytes already written by still-open
         // reservations are counted twice, bounded by those reservations' size.
-        // Existing producers' not-yet-realized normal growth will also consume this partition.
-        val outstanding = open.values.sumOf { it.reservedBytes } + producerHeadroomBytes()
+        // Existing producers' full promise (see producerPromiseBytes) is kept off the floor as well.
+        val outstanding = open.values.sumOf { it.reservedBytes } + producerPromiseBytes()
         if (available - outstanding - bytes < budget.freeReserveBytes) {
             return RefusalReason.LOW_SPACE to
                 "available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}"
@@ -456,6 +461,7 @@ object OwnedNames {
     val segment = Regex("^segment-[AB]\\.bin$")
     val capture = Regex("^capture-[0-9a-f]{32}$")
     val helperOutput = Regex("^out-[0-9a-f]{32}$")
+    val helperClaim = Regex("^out-[0-9a-f]{32}\\.claim$")
 }
 
 /** Retention priority stored in each committed incident (`PRIORITY` file); missing → lowest. */

@@ -95,7 +95,8 @@ main 合入 `milestone/usb-smooth-userspace-ncm-20261108`，保留已归档的�
 
 不改变既有构建参数：仍使用 `-PgeelyPerformanceStage=B` 与 geelyUsb 变体。新增内容均为独立产物：
 
-- `libdiplay_forensics.so`（4 ABI，`shared/src/main/jni/Android.mk` 末尾独立模块，`-fvisibility=hidden`）；
+- `libdiplay_forensics.so`（App 进程 TCP_INFO）与 `libdiplay_capture.so`（仅 root helper 加载的抓包），各 4 ABI，
+  `shared/src/main/jni/Android.mk` 末尾两个独立模块，`-fvisibility=hidden`；
 - `assets/geely-forensics/helper.dex`（任务 `:shared:packageGeelyForensicsHelper`，仅 `GeelyForensics{Helper,Capture,Policy,Snapshot}`，
   android-18 bootclasspath、min-api 18、DEX035）；既有 `assets/geely-usb/helper.dex` 的源码清单与任务未改。
 
@@ -107,6 +108,7 @@ cc -std=c99 -Wall -Wextra -Werror -I shared/src/main/jni shared/src/main/jni/for
    shared/src/test/native/forensics_socket_test.c -o /tmp/fx_socket && /tmp/fx_socket
 cc -std=c99 -Wall -Wextra -Werror -fsanitize=address,undefined -I shared/src/main/jni shared/src/main/jni/forensics_capture.c \
    shared/src/test/native/forensics_capture_test.c -o /tmp/fx_capture && /tmp/fx_capture /tmp/fx-capture-test
+# Linux root 才运行（真实 AF_PACKET 于 lo）：shared/src/test/native/forensics_capture_linux_test.c、scripts/linux-packet-length-probe.py
 python3 -m unittest scripts/test_verify_geely_forensics_apk.py
 ```
 
@@ -117,8 +119,9 @@ python3 scripts/verify-geely-forensics-apk.py --apk <候选.apk> --baseline-apk 
 ```
 
 基线须为同一台机器、同一检出路径构建的不含本组件版本（原生库嵌入构建路径与 build-id，跨机器/跨路径不可逐字节比较）。
-门禁要求：基线全部 `.so` 与 `geely-usb/helper.dex` 逐字节一致；新增仅 4×`libdiplay_forensics.so` + `geely-forensics/helper.dex`；
-forensics 库只导出两个 JNI 入口、导入在 API18 允许表内；helper dex 只含 forensics 四类。
+门禁要求：基线全部 `.so` 与全部 assets（含 `geely-usb/helper.dex`）逐字节一致；新增仅 4×`libdiplay_forensics.so` +
+4×`libdiplay_capture.so` + `geely-forensics/helper.dex`；两库各自只导出一个 JNI 入口、导入在各自允许表内；helper dex 只含 forensics 四类。
+45 候选的精确 Windows 构建/门禁命令见 `docs/FORENSICS-45-20261205.md`。
 
 运行时：仅 `RuntimeDiagnostics.enabled()` 且完整 H53 构建时由 Host 启动；配置文件 `files/forensics/config.properties`
 （`limitBytes`、`freeReserveBytes`，缺省 256 MiB / 512 MiB，硬上限 3,000,000,000 字节）。未在车机执行：Dalvik/app_process、

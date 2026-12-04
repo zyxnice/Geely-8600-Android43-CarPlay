@@ -182,6 +182,10 @@ class ForensicsRuntime private constructor(
             .put("storeConfig", budget.configNote)
             .put("storeBlockBytes", store.blockBytes)
             .put("legacyProducers", store.producerReport())
+            // The total cap holds only while no legacy producer is unbounded (persistent private audio marker).
+            .put("hardCapGuarantee", if (store.producerReport().contains("ENABLED_UNBOUNDED"))
+                "NOT_GUARANTEED:private_audio_capture_marker_present (legacy producer without a cross-session cap; precondition: marker absent)"
+            else "OK:all_known_producers_bounded")
             .put("programAreaBytes", "${FileSafety.sizeOf(GeelyForensicsBackends.privateDirectory(filesDir), blockBytes = store.blockBytes)} (code; outside the diagnostic cap, floor-checked)")
             .put("recovery", recovery.joinToString(";"))
             .put("emergencyLog", emergency.status)

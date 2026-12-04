@@ -6,7 +6,8 @@ forensics component is allowed to change. It does NOT replace or loosen any exis
 
 Checks (pure Python, no SDK tools, Windows/macOS/Linux):
   1. Every native library in the baseline (the protected media/USB/hotspot/i2c libraries, e.g. 4 modules
-     x 4 ABIs = 16) and assets/geely-usb/helper.dex are present and byte-identical (SHA-256).
+     x 4 ABIs = 16) and every baseline asset (assets/geely-usb/helper.dex and any authentication assets the
+     baseline carries) are present and byte-identical (SHA-256).
   2. Entries that exist only in the candidate are exactly the declared additions:
      lib/<abi>/libdiplay_forensics.so and lib/<abi>/libdiplay_capture.so for each baseline ABI and
      assets/geely-forensics/helper.dex.
@@ -179,8 +180,10 @@ def verify(apk_path, baseline_path, allow=None):
     problems = report["problems"]
     with zipfile.ZipFile(apk_path) as apk, zipfile.ZipFile(baseline_path) as base:
         names, base_names = set(apk.namelist()), set(base.namelist())
+        # Every baseline native library and EVERY baseline asset (geely-usb/helper.dex, authentication assets
+        # when the baseline carries them, ...) must be byte-identical.
         protected = sorted(name for name in base_names
-                           if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name) or name == USB_DEX)
+                           if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name) or (name.startswith("assets/") and not name.endswith("/")))
         abis = sorted({name.split("/")[1] for name in base_names if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name)})
         if not protected:
             problems.append("baseline contains no native library or geely-usb helper: wrong baseline?")
@@ -245,7 +248,7 @@ def main(argv=None):
     parser.add_argument("--apk", required=True, help="candidate APK")
     parser.add_argument("--baseline-apk", required=True, help="APK whose libraries/helper must stay byte-identical")
     parser.add_argument("--expect-protected", type=int, default=None,
-                        help="exact number of protected entries expected (e.g. 17 = 16 .so + geely-usb helper)")
+                        help="exact number of protected entries expected (16 .so + every baseline asset)")
     parser.add_argument("--report", help="write the JSON report here")
     arguments = parser.parse_args(argv)
     report = verify(arguments.apk, arguments.baseline_apk)

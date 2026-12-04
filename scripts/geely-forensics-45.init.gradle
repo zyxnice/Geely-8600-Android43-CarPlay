@@ -1,0 +1,19 @@
+// Fixed version identity for the unattended-forensics diagnostic candidate 45 (feature branch
+// feat/unattended-forensics-20261204). Overrides the geelyUsb variant OUTPUT identity to versionCode 45 /
+// versionName 1.2.13-FORENSICS by registering an onVariants callback AFTER the project's own, exactly like
+// geely-startup-44.init.gradle. Does not alter runtime behavior, package name, signing or UI.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(45)
+                        out.versionName.set('1.2.13-FORENSICS')
+                    }
+                }
+            }
+        }
+    }
+}

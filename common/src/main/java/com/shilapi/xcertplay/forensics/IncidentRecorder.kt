@@ -26,6 +26,12 @@ interface PrivilegedEvidence {
      * `TIMEOUT:writer_unconfirmed` stays withheld (and reserved) until this is true.
      */
     fun writerIdle(): Boolean = true
+
+    /**
+     * Is a helper process whose command line carries [token] (the output directory name) alive?
+     * null = unknown. Unlike [writerIdle] this survives an app-process restart (it reads /proc).
+     */
+    fun writerAlive(token: String): Boolean? = null
 }
 
 /** Header-only packet ring (S7). Implementations must bound their own time. */
@@ -98,6 +104,10 @@ class IncidentRecorder(
     private val onJoinWindow: (waiting: Boolean) -> Unit = {},
     /** Bounded stack capture (shared live-thread cap in [ThreadSnapshot]); injectable for tests. */
     private val stackCapture: (Thread?, Long) -> Evidence<String> = { thread, millis -> ThreadSnapshot.javaStack(thread, millis) },
+    /** Kernel boot id (claims of a previous boot belong to dead writers). */
+    private val bootId: () -> String? = { ProcNetReader().bootId().value },
+    /** Boot-relative milliseconds, the helper's own deadline domain (survives app restarts and wall jumps). */
+    private val elapsed: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) : ForensicsSink {
     private class Signal(val atNs: Long, val wallMs: Long, val kind: String, val text: String, val trigger: ForensicTrigger?)
 
@@ -119,9 +129,17 @@ class IncidentRecorder(
     private var open: OpenIncident? = null
     private var serial = 0
     /** Helper outputs whose writer exit is not yet confirmed (outside any bundle, still reserved). */
-    private class Withheld(val directory: File, val hold: Reservation, val phase: String, val notBeforeNs: Long = 0L)
+    /**
+     * An external helper output whose writer is not confirmed gone. [claim] is the persisted record written
+     * BEFORE the helper was started (boot id, elapsed-realtime deadline, maximum size), so a restarted app
+     * process can still decide. [hold] is null only if the promise could not be re-reserved after a restart:
+     * then no new incident is opened until it is released.
+     */
+    private class Withheld(val directory: File, val claimFile: File, val hold: Reservation?, val phase: String,
+                           val inProcess: Boolean, val notBeforeNs: Long, val claim: HelperClaim?)
+    private val withheldLock = Any()
     private val withheld = ArrayList<Withheld>()
-    val withheldCount: Int get() = withheld.size
+    val withheldCount: Int get() = synchronized(withheldLock) { withheld.size }
     var committedCount = 0; private set
     var incompleteCount = 0; private set
     var skippedCount = 0; private set
@@ -239,11 +257,11 @@ class IncidentRecorder(
         open?.let { close(it, reason) }
         // Bounded wait for unconfirmed writers (the helper hard-halts at its own deadline <= 10 s).
         val end = monotonic() + settings.withheldShutdownWaitNs
-        while (withheld.isNotEmpty() && monotonic() < end) {
+        while (withheldCount > 0 && monotonic() < end) {
             releaseWithheld()
-            if (withheld.isNotEmpty()) Thread.sleep(50)
+            if (withheldCount > 0) Thread.sleep(50)
         }
-        withheld.forEach { emergency.write(wall(), "HELPER_OUTPUT_STILL_UNCONFIRMED_AT_STOP ${it.directory.name}") }
+        synchronized(withheldLock) { withheld.toList() }.forEach { emergency.write(wall(), "HELPER_OUTPUT_STILL_UNCONFIRMED_AT_STOP ${it.directory.name}") }
         flushBlackBox()
     }
 
@@ -304,6 +322,11 @@ class IncidentRecorder(
     }
 
     private fun openIncident(trigger: ForensicTrigger, signal: Signal) {
+        if (expansionBlocked) {
+            skippedCount++
+            emergency.write(signal.wallMs, "SKIPPED_UNRESERVED_LEFTOVER_WRITER trigger=${trigger.kind}")
+            return
+        }
         store.enforceCount(settings.maxIncidentsKept)
         val budget = minOf(settings.incidentBudgetBytes, store.limitBytes / 4)
         val bundle = IncidentBundle.open(store, signal.wallMs, ++serial, budget)
@@ -341,37 +364,71 @@ class IncidentRecorder(
         open = null
     }
 
-    /** Deletes withheld helper outputs once their writer is observed gone, then releases their budget. */
+    /** Deletes withheld helper outputs once their writer is confirmed gone, then releases their budget. */
     private fun releaseWithheld() {
-        if (withheld.isEmpty()) return
-        if (privileged?.writerIdle() != true) return
-        val now = monotonic()
-        val ready = withheld.filter { now >= it.notBeforeNs }
+        val ready = synchronized(withheldLock) { withheld.filter { writerGone(it) } }
         ready.forEach {
             FileSafety.deleteOwned(it.directory)
-            it.hold.release()
+            it.claimFile.delete()
+            it.hold?.release()
             emergency.write(wall(), "HELPER_OUTPUT_RELEASED_AFTER_WRITER_EXIT ${it.directory.name} phase=${it.phase}")
         }
-        withheld.removeAll(ready)
+        synchronized(withheldLock) { withheld.removeAll(ready) }
     }
 
     /**
-     * Startup: helper outputs left by an earlier generation. If no writer can still run they are removed
-     * (owned names only); otherwise they are re-reserved at their maximum and withheld like above.
+     * Evidence that the writer of [w] cannot write any more:
+     * - /proc has no process carrying its token (works across app restarts);
+     * - in this process: the OEM call returned (and, after a transport failure, the hard deadline passed);
+     * - its claim is from another boot (a reboot killed it);
+     * - liveness unknown, same boot: the helper's own hard deadline (elapsed realtime) has passed.
+     * The app's in-memory flight state is NEVER used for writers of an earlier app process.
+     */
+    private fun writerGone(w: Withheld): Boolean {
+        val alive = privileged?.writerAlive(w.directory.name)
+        if (alive == false) return true
+        if (w.inProcess && privileged?.writerIdle() == true && monotonic() >= w.notBeforeNs) return true
+        if (w.inProcess) return false
+        val claim = w.claim ?: return false
+        val boot = bootId()
+        if (claim.boot != null && boot != null && claim.boot != boot) return true
+        return alive == null && claim.boot != null && claim.boot == boot && elapsed() > claim.deadlineElapsedMs
+    }
+
+    /**
+     * Startup: helper outputs and claims left by an earlier app process. Each is re-reserved at its claimed
+     * maximum BEFORE any new allocation and withheld until [writerGone]; if the promise cannot be
+     * re-reserved, no new incident opens until it is released (expansion stops, nothing is deleted early).
      */
     fun adoptLeftoverHelperOutputs() {
-        val leftovers = store.helperOut.listFiles()?.filter { OwnedNames.helperOutput.matches(it.name) && !FileSafety.isSymlink(it) }.orEmpty()
-        for (directory in leftovers) {
-            if (privileged?.writerIdle() != false) {
+        val entries = store.helperOut.listFiles().orEmpty().filter { !FileSafety.isSymlink(it) }
+        val tokens = entries.mapNotNull { file ->
+            when {
+                OwnedNames.helperOutput.matches(file.name) -> file.name
+                OwnedNames.helperClaim.matches(file.name) -> file.name.removeSuffix(".claim")
+                else -> null
+            }
+        }.toSortedSet()
+        for (token in tokens) {
+            val directory = File(store.helperOut, token)
+            val claimFile = File(store.helperOut, "$token.claim")
+            val claim = HelperClaim.read(claimFile)
+            val candidate = Withheld(directory, claimFile, null, "leftover", false, 0L, claim)
+            if (writerGone(candidate)) {
                 FileSafety.deleteOwned(directory)
-                emergency.write(wall(), "HELPER_OUTPUT_LEFTOVER_REMOVED ${directory.name}")
+                claimFile.delete()
+                emergency.write(wall(), "HELPER_OUTPUT_LEFTOVER_REMOVED $token claim=${claim?.text()?.replace('\n', ' ') ?: "none"}")
                 continue
             }
-            val hold = store.reserve(HELPER_MAX_BYTES + (HELPER_MAX_FILES + 1) * store.blockBytes, listOf(directory), "helper:leftover").reservation
-            if (hold != null) withheld += Withheld(directory, hold, "leftover")
-            else emergency.write(wall(), "HELPER_OUTPUT_LEFTOVER_UNRESERVED ${directory.name} refusal=${store.lastRefusal}")
+            val maxBytes = (claim?.maxBytes ?: HELPER_MAX_BYTES) + ((claim?.maxFiles ?: HELPER_MAX_FILES) + 2) * store.blockBytes
+            val hold = store.reserve(maxBytes, listOf(directory, claimFile), "helper:leftover", evictable = false).reservation
+            if (hold == null) emergency.write(wall(), "HELPER_OUTPUT_LEFTOVER_UNRESERVED $token refusal=${store.lastRefusal}; expansion stopped")
+            synchronized(withheldLock) { withheld += Withheld(directory, claimFile, hold, "leftover", false, 0L, claim) }
         }
     }
+
+    /** True while a leftover writer's promise could not be reserved: no new incidents (no expansion). */
+    private val expansionBlocked: Boolean get() = synchronized(withheldLock) { withheld.any { it.hold == null } }
 
     private fun randomHex(): String {
         val bytes = ByteArray(16)
@@ -430,11 +487,19 @@ class IncidentRecorder(
         else {
             val budget = minOf(bundle.remainingBytes / 3, HELPER_MAX_BYTES)
             // The helper writes ONLY into a fresh store area reserved here, never into the bundle.
-            val out = File(store.helperOut, "out-" + randomHex())
-            val hold = store.reserve(budget + (HELPER_MAX_FILES + 1) * store.blockBytes, listOf(out), "helper:$phase").reservation
+            val token = "out-" + randomHex()
+            val out = File(store.helperOut, token)
+            val claimFile = File(store.helperOut, "$token.claim")
+            val hold = store.reserve(budget + (HELPER_MAX_FILES + 2) * store.blockBytes, listOf(out, claimFile), "helper:$phase").reservation
             if (hold == null) bundle.note("$phase/helper", "TRUNCATED_QUOTA", "helper_reservation_refused:${store.lastRefusal}")
             else {
-                val prepared = runCatching { hold.mkdirs(out) }
+                // Persist the claim first (fsync'd): a restarted app process must not take a missing in-memory
+                // flight for "the writer stopped". Deadline in the helper's own elapsed-realtime domain.
+                val claim = HelperClaim(bootId(), elapsed() + GeelyHelperLimits.WINDOW_CEILING_MS + 2_000L, budget, HELPER_MAX_FILES)
+                val prepared = runCatching {
+                    hold.outputStream(claimFile).use { it.write(claim.text().toByteArray()) }
+                    hold.mkdirs(out)
+                }
                 val status = if (prepared.isFailure) "ERROR:prepare_${prepared.exceptionOrNull()!!.javaClass.simpleName}" else runCatching {
                     helper.snapshot(out, myPid(), probes.map { it.state().nativeTid }.filter { it >= 0 }, budget, settings.helperDeadlineMs)
                 }.getOrElse { "ERROR:${it.javaClass.simpleName}" }
@@ -446,11 +511,12 @@ class IncidentRecorder(
                     // its reservation until the writer is observed gone (flight ended) and, after a transport
                     // failure, also until the helper's own hard deadline has passed.
                     val notBefore = if (transportFailed) monotonic() + (settings.helperDeadlineMs + 2_000L) * 1_000_000L else 0L
-                    withheld += Withheld(out, hold, phase, notBefore)
+                    synchronized(withheldLock) { withheld += Withheld(out, claimFile, hold, phase, true, notBefore, claim) }
                     bundle.note("$phase/helper", "WITHHELD_UNCONFIRMED_WRITER", "kept_outside_bundle=${out.name}")
                 } else {
                     bundle.adoptExternalDirectory("$phase/helper", out, budget, HELPER_MAX_FILES)
                     if (out.exists()) FileSafety.deleteOwned(out)
+                    claimFile.delete()
                     hold.release()
                 }
             }
@@ -665,4 +731,24 @@ object ProcessCommandRunner : CommandRunner {
             Thread.currentThread().interrupt()
         }
     }
+}
+
+/** Persisted before an external helper starts; read by a later app process (same file format both ways). */
+class HelperClaim(val boot: String?, val deadlineElapsedMs: Long, val maxBytes: Long, val maxFiles: Int) {
+    fun text(): String = "boot=${boot ?: "UNKNOWN"}\ndeadline_elapsed_ms=$deadlineElapsedMs\nmax_bytes=$maxBytes\nmax_files=$maxFiles\n"
+
+    companion object {
+        fun read(file: File): HelperClaim? = runCatching {
+            if (!file.isFile || FileSafety.isSymlink(file) || file.length() > 1024) return null
+            val fields = file.readLines().mapNotNull { line -> line.indexOf('=').takeIf { it > 0 }?.let { line.substring(0, it) to line.substring(it + 1) } }.toMap()
+            HelperClaim(fields["boot"]?.takeIf { it != "UNKNOWN" }, fields.getValue("deadline_elapsed_ms").toLong(),
+                fields.getValue("max_bytes").toLong(), fields.getValue("max_files").toInt())
+        }.getOrNull()
+    }
+}
+
+/** Upper bounds shared with the shared-module helper protocol (GeelyForensicsPolicy). */
+object GeelyHelperLimits {
+    /** The helper's deadline window is clamped to at most 10 s (GeelyForensicsPolicy.MAX_WINDOW_MS). */
+    const val WINDOW_CEILING_MS = 10_000L
 }

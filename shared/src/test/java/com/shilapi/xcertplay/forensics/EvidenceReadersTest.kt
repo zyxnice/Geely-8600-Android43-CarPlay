@@ -126,6 +126,26 @@ class EvidenceReadersTest {
         assertEquals(EvidenceStatus.MISSING, TcpInfoProbe(fakeNative(), { 1 }).read(null).status)
     }
 
+    @Test fun socketClosedDuringTheNativeSampleIsNeverOk() {
+        withConnectedSocket { socket ->
+            // Native returns a perfectly valid tuple/struct, but the original socket closed meanwhile:
+            // the descriptor could have been reused by an identical 4-tuple, so the sample is refused.
+            val closing = object : TcpInfoProbe.Native {
+                override fun load() = Evidence.ok(Unit)
+                override fun sample(fd: Int, expected: SocketIdentity, tcpInfo: ByteArray, actual: IntArray): Int {
+                    socket.close()
+                    return 104
+                }
+            }
+            val result = TcpInfoProbe(closing, { 42 }).read(socket)
+            assertEquals(EvidenceStatus.INVALID, result.status)
+            assertEquals("closed_during_sample", result.detail)
+        }
+        withConnectedSocket { socket ->
+            assertEquals(EvidenceStatus.OK, TcpInfoProbe(fakeNative(result = 104), { 42 }).read(socket).status)
+        }
+    }
+
     @Test fun procRowsAreAttributedByTheFullFourTupleInEitherOrder() {
         // Same uid, same ports 7000/0xCF12, different peers (192.168.43.140 vs 192.168.43.141).
         val target = "   0: 012BA8C0:1B58 8C2BA8C0:CF12 01 00000000:00000003 00:00000000 00000000 10036 0 1 1 0 46 4 0 10 -1"

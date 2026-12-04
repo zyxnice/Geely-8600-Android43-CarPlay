@@ -129,8 +129,11 @@ data class TcpInfo(
  * Ownership: the integer descriptor of THIS process's [Socket] is pinned by one native call that
  * dup()s it and performs the full 4-tuple identity check and the TCP_INFO read on that same dup.
  * If the business socket closes and its number is reused before the dup, the dup refers to the other
- * socket and fails the identity check (INVALID). After the dup, reuse of the number cannot affect the
- * sample. Pinning keeps the original socket's open file description alive only for the duration of
+ * socket: a different 4-tuple fails the identity check (INVALID). The 4-tuple is NOT a unique id across
+ * connection generations (a new connection may reuse the same tuple), so the Java socket's closed
+ * state is checked again after the native call: if it closed at any point, the sample is refused as
+ * INVALID("closed_during_sample") rather than attributed to the old probe. After the dup, reuse of the
+ * number cannot affect the sample. Pinning keeps the original socket's open file description alive only for the duration of
  * that call (non-blocking syscalls); a concurrent business close() still returns at once and the
  * final release happens when the call closes its dup.
  */
@@ -167,6 +170,8 @@ class TcpInfoProbe(
         } catch (error: Throwable) {
             return Evidence.fail(EvidenceStatus.ERROR, "sample:${error.javaClass.simpleName}")
         }
+        // Same-generation guard: an identical 4-tuple on a reused descriptor would pass the native check.
+        if (socket.isClosed) return Evidence.fail(EvidenceStatus.INVALID, "closed_during_sample")
         return when {
             result >= 0 -> TcpInfo.parse(raw, result)?.let { Evidence.ok(it) } ?: Evidence.fail(EvidenceStatus.INVALID, "short=$result")
             result == TcpInfoNative.IDENTITY_MISMATCH -> Evidence.fail(

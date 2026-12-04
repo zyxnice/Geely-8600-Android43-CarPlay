@@ -126,3 +126,8 @@
      setup 各副作用前检查取消，hub 在 owner 锁内且仍运行时安装；teardown 释放黑匣子预留；capture 启动失败入能力表。
      latch 交错回归旧语义下 2 项失败，修复后通过。
   common 全量见下次状态。
+- 父会话补充（PARENT-REVIEW-PENDING.md sha256 3716f678b2f5a7d64577b5f7dd0f346fbcad4feb7ff63fc41022647a922c9aba，2026-12-04T14:56Z 读取）：
+  1) 1a94ccd TCP_INFO 同代次保护：native 返回后复查 Java Socket，已关闭则 INVALID("closed_during_sample")；注释更正四元组非跨代唯一；
+     注入“采样期间关闭但返回有效结构”的回归旧行为 OK、现拒绝，未关闭样本仍 OK。
+  2) 抓包租约心跳改为每代次独立守护线程（1 s），不再由被冻结阻塞的 worker tick 发出；teardown 中断不等待；能力表记录
+     beats/failures/最近成功。慢 helper（3.2 s）冻结场景旧实现心跳 0 次、现 >= 2 次；停止后心跳停止。S7 helper 租约超时取 10 s。

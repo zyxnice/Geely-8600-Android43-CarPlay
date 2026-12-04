@@ -201,7 +201,7 @@ class ForensicsStoreTest {
         val notes = store.recoverAfterRestart()
         val recovered = File(store.incidents, "incident-0000000000005-1.incomplete")
         assertTrue(recovered.isDirectory)
-        assertTrue(File(recovered, "RECOVERED_INCOMPLETE").isFile)
+        assertEquals("rename-only: original content, no marker", listOf("control-stages.csv"), recovered.list()!!.toList())
         assertFalse(File(store.exports, "incident-0000000000005-9.zip.tmp").exists())
         assertTrue(notes.any { it.startsWith("recovered:") })
     }

@@ -88,6 +88,7 @@ class ForensicsRuntime private constructor(
         store.initialize()
         val recovery = store.recoverAfterRestart()
         val emergency = EmergencyLog(store).also { it.initialize() }
+        recovery.forEach { emergency.write(System.currentTimeMillis(), "STARTUP_RECOVERY $it") }
         val blackBox = BlackBox(store).also { it.start() }
         val legacy = SessionLogFile.REPORT_NAMES.map { File(logs, it) } + File(logs, "wifi-disconnects.jsonl")
         val privileged = runCatching { backends.privileged(appContext, store) }.getOrNull()

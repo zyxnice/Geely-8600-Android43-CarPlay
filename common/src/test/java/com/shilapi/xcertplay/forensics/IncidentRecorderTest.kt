@@ -155,13 +155,14 @@ class IncidentRecorderTest {
         val recovered = nextProcess.incidents.listFiles()!!.single { OwnedNames.incomplete.matches(it.name) }
         assertTrue(notes.single().startsWith("recovered:"))
         assertTrue(File(recovered, "early/control-stages.csv").isFile)
-        assertTrue(File(recovered, "RECOVERED_INCOMPLETE").isFile)
+        assertFalse("recovery is rename-only", File(recovered, "RECOVERED_INCOMPLETE").exists())
     }
 
     @Test fun lowSpaceSkipsTheBundleAndRecordsWhy() {
         val recorder = recorder(RecorderSettings(maxIncidentNs = 1L, cooldownNs = 0L))
-        // Full-size bundle does not fit above the 512 MiB floor, the 1 MiB minimal one does.
-        available = 513 * mib
+        // Full-size bundle does not fit above the 512 MiB floor, the 1 MiB minimal one does. The black
+        // box's reserved-but-unwritten segments (~24 KiB) also count against free space, hence +64 KiB.
+        available = 513 * mib + 64 * 1024
         recorder.onTrigger(ForensicTrigger(TriggerKind.WRITE_STALL, now, 1, "write"))
         recorder.tick()
         assertTrue(recorder.hasOpenIncident)

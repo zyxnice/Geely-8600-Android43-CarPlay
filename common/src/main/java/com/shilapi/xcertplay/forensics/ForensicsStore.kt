@@ -198,6 +198,7 @@ class ForensicsStore(
     /** Physical allocation unit used for every charge and scan (sane bounds if StatFs is odd). */
     val blockBytes: Long = runCatching { freeSpace.blockSize() }.getOrDefault(FreeSpace.DEFAULT_BLOCK_BYTES).coerceIn(512L, 65536L)
     private val open = LinkedHashMap<Long, Reservation>()
+    private val leases = HashMap<File, Int>()
     private var nextId = 1L
     @Volatile var lastRefusal: String = ""; private set
 
@@ -260,8 +261,12 @@ class ForensicsStore(
         }
         val available = runCatching { freeSpace.availableBytes() }.getOrDefault(-1L)
         if (available < 0) return RefusalReason.LOW_SPACE to "free_space_unknown"
-        if (available - bytes < budget.freeReserveBytes) {
-            return RefusalReason.LOW_SPACE to "available=$available request=$bytes floor=${budget.freeReserveBytes}"
+        // The filesystem's free count already reflects blocks open writers have allocated; what it
+        // does not reflect is the rest of their promise. Subtract only that unrealized part.
+        val outstanding = outstandingLocked()
+        if (available - outstanding - bytes < budget.freeReserveBytes) {
+            return RefusalReason.LOW_SPACE to
+                "available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}"
         }
         return null
     }
@@ -282,6 +287,12 @@ class ForensicsStore(
         if (!owner || !isInside(file)) throw IOException("write_outside_reservation:${file.name}")
     }
 
+    /** Sum over open reservations of (reserved - physically allocated under their paths), >= 0 each. */
+    private fun outstandingLocked(): Long = open.values.sumOf { reservation ->
+        val realized = reservation.ownedPaths.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) }
+        (reservation.reservedBytes - realized).coerceAtLeast(0L)
+    }
+
     private fun chargedLocked(): Long {
         val excluded = open.values.flatMap { it.ownedPaths }
         val scanned = FileSafety.sizeOf(root, excluded, blockBytes)
@@ -300,6 +311,7 @@ class ForensicsStore(
         incidents.listFiles()?.filter { OwnedNames.incomplete.matches(it.name) }?.forEach { candidates += 1 to it }
         incidents.listFiles()?.filter { OwnedNames.incident.matches(it.name) }?.forEach { candidates += (10 + IncidentPriority.read(it)) to it }
         val ordered = candidates
+            .filter { (_, file) -> !leasedLocked(file) }
             .filter { (_, file) -> held.none { it == file.absoluteFile || isAncestor(it, file.absoluteFile) || isAncestor(file.absoluteFile, it) } }
             .sortedWith(compareBy<Pair<Int, File>> { it.first }.thenBy { it.second.lastModified() }.thenBy { it.second.name })
         for ((_, file) in ordered) {
@@ -311,7 +323,7 @@ class ForensicsStore(
     /** Deletes committed incidents beyond [maxCount] (lowest priority/oldest first). */
     fun enforceCount(maxCount: Int) {
         synchronized(lock) {
-            val committed = incidents.listFiles()?.filter { OwnedNames.incident.matches(it.name) }.orEmpty()
+            val committed = incidents.listFiles()?.filter { OwnedNames.incident.matches(it.name) && !leasedLocked(it) }.orEmpty()
             if (committed.size <= maxCount) return
             committed.sortedWith(compareBy<File> { IncidentPriority.read(it) }.thenBy { it.lastModified() }.thenBy { it.name })
                 .take(committed.size - maxCount)
@@ -320,25 +332,57 @@ class ForensicsStore(
     }
 
     /**
-     * Startup recovery: in-progress bundles left by a crash/power loss are renamed to `.incomplete`
-     * (kept and counted), half-written exports are deleted, and stale capture directories whose lease
-     * is gone are left for the capture owner to clean (they are still counted).
+     * Startup recovery, rename-only: an in-progress bundle left by a crash/power loss is renamed to
+     * `<name>.incomplete` (kept, still charged by the scan); nothing is written into it, so no link
+     * can be followed and no byte is added even at full quota or at the free-space floor. A leftover
+     * that is itself a symbolic link is unlinked (its target untouched). Half-written exports are
+     * removed. The returned notes are for the fixed-size emergency log.
      */
     fun recoverAfterRestart(): List<String> = synchronized(lock) {
         val notes = ArrayList<String>()
         incidents.listFiles()?.filter { OwnedNames.temporary.matches(it.name) }?.forEach { leftover ->
-            val target = File(incidents, leftover.name.removePrefix(".tmp-") + ".incomplete")
-            val marker = File(leftover, "RECOVERED_INCOMPLETE")
-            runCatching { marker.writeText("process_ended_before_commit\n") }
-            notes += if (!FileSafety.isSymlink(leftover) && leftover.renameTo(target)) "recovered:${target.name}" else {
-                FileSafety.deleteOwned(leftover); "discarded_unrenamable:${leftover.name}"
+            if (FileSafety.isSymlink(leftover)) {
+                leftover.delete()
+                notes += "unlinked_symlink:${leftover.name}"
+                return@forEach
             }
+            val target = File(incidents, leftover.name.removePrefix(".tmp-") + ".incomplete")
+            notes += if (!target.exists() && leftover.renameTo(target)) "recovered:${target.name}" else "unrenamable_kept:${leftover.name}"
         }
         exports.listFiles()?.filter { OwnedNames.exportTemporary.matches(it.name) }?.forEach {
-            FileSafety.deleteOwned(it); notes += "removed_partial_export:${it.name}"
+            FileSafety.deleteOwned(it)
+            notes += "removed_partial_export:${it.name}"
         }
         notes
     }
+
+    /**
+     * Read lease on a committed/recovered incident: while held, eviction and count enforcement skip
+     * it. The directory stays in the usage scan (it is not an owned path), so it is still charged.
+     */
+    inner class ReadLease internal constructor(val directory: File) {
+        @Volatile var released = false; private set
+        fun release() {
+            synchronized(lock) {
+                if (released) return
+                released = true
+                val count = (leases[directory] ?: 1) - 1
+                if (count <= 0) leases.remove(directory) else leases[directory] = count
+            }
+        }
+    }
+
+    /** Leases [directory] (an `incident-*` or `*.incomplete` entry directly in incidents/). */
+    fun leaseForRead(directory: File): ReadLease? = synchronized(lock) {
+        val absolute = directory.absoluteFile
+        if (absolute.parentFile != incidents.absoluteFile) return null
+        if (!(OwnedNames.incident.matches(absolute.name) || OwnedNames.incomplete.matches(absolute.name))) return null
+        if (FileSafety.isSymlink(absolute) || !absolute.isDirectory) return null
+        leases[absolute] = (leases[absolute] ?: 0) + 1
+        ReadLease(absolute)
+    }
+
+    private fun leasedLocked(file: File): Boolean = leases.containsKey(file.absoluteFile)
 
     fun isInside(file: File): Boolean = FileSafety.isInside(root, file)
 

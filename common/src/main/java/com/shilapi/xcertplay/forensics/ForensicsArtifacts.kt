@@ -21,6 +21,17 @@ object IncidentExporter {
             return null
         }
         if (FileSafety.isSymlink(incident)) return null
+        // The lease spans enumeration, reservation (which may evict), compression and rename, so the
+        // source can never be chosen for eviction to make room for its own copy.
+        val lease = store.leaseForRead(incident) ?: return null
+        try {
+            return exportLeased(store, incident, name)
+        } finally {
+            lease.release()
+        }
+    }
+
+    private fun exportLeased(store: ForensicsStore, incident: File, name: String): File? {
         val files = incident.walkTopDown().filter { it.isFile && !FileSafety.isSymlink(it) }.toList()
         val payload = files.sumOf { it.length() }
         // Deflate stored-block fallback: <= 5 bytes per 16 KiB block; plus ~(30+46+name) per entry.

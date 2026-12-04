@@ -362,7 +362,9 @@ class GeelyPacketCapture(
          * configuration. App-side pins are not added: they are descriptors of the dead app process.
          */
         fun leftoverDebtBytes(store: ForensicsStore, directory: File): Long {
-            val actual = FileSafety.sizeOf(directory, blockBytes = store.blockBytes)
+            // The debt excludes both the directory and its claim from the scan: both belong to "actual".
+            val actual = FileSafety.sizeOf(directory, blockBytes = store.blockBytes) +
+                FileSafety.sizeOf(claimFileFor(directory), blockBytes = store.blockBytes)
             val claim = CaptureClaim.read(claimFileFor(directory))
             val writerMax = claim?.writerMaxBytes
                 ?: (CAPTURE_PROTOCOL_MAX_LIVE_BYTES + (CAPTURE_PROTOCOL_MAX_SEGMENTS + 3) * store.blockBytes + 4096)

@@ -277,3 +277,5 @@
      红（旧代码）：64×4 MiB 旧 run 与缺 claim 均只得 71,393,280 字节；真实 Runtime 次序下 BlackBox 获批。绿：≥ claim / ≥512 MiB，BlackBox SKIPPED，证据保留。
   3) docs/FORENSICS-45-20261205.md 改为 5 段×4 MiB=20 MiB 钉住余量并写明 claim 与 API18 检查命令；配额未改。
   native/Android.mk/assets 未改（门禁结论沿用 54bffc2 同路径结果）。全量：shared 938（4 跳过同前）、common 345，0 失败。
+- 父会话补充（PARENT-REVIEW-PENDING.md sha256 b44adc515656…，R2 存储预审）：leftoverDebtBytes 的 actual 只计目录，而债务同时把目录与
+  同级 .claim 排除出扫描。改为 actual = sizeOf(目录) + sizeOf(.claim)（同一块计费）。红：actual>claim 时少计恰 4096 字节（claim 块）；绿。

@@ -443,7 +443,10 @@ class PacketCaptureTest {
         val store = store()
         val directory = leftover(store, "d".repeat(32), "boot=UNKNOWN\nsegment_bytes=65536\nmax_segments=2\nwriter_max_bytes=200000\n", actualBytes = 3 * 1024 * 1024)
         val restored = GeelyPacketCapture.restoreLeftovers(store) { true }
-        assertTrue(restored.adopted.single().debt.reservedBytes >= FileSafety.sizeOf(directory, blockBytes = store.blockBytes))
+        // the debt excludes BOTH the directory and its sibling claim from the scan, so both are in "actual"
+        val actual = FileSafety.sizeOf(directory, blockBytes = store.blockBytes) +
+            FileSafety.sizeOf(GeelyPacketCapture.claimFileFor(directory), blockBytes = store.blockBytes)
+        assertTrue("debt ${restored.adopted.single().debt.reservedBytes} >= actual $actual", restored.adopted.single().debt.reservedBytes >= actual)
     }
 
     @Test fun eachRunWritesItsDurableClaimBeforeTheWriterIsLaunched() {

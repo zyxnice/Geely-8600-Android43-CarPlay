@@ -204,3 +204,28 @@ class BlackBox(private val store: ForensicsStore, private val segmentBytes: Long
         const val DEFAULT_SEGMENT_BYTES = 512L * 1024
     }
 }
+
+/** Re-checks a bundle against its manifest: every listed file's size and SHA-256. */
+object IncidentVerifier {
+    /** Empty list = consistent; otherwise one entry per problem (MISSING_MANIFEST, MISSING:, SIZE:, SHA256:). */
+    fun verify(bundle: File): List<String> {
+        val manifestFile = File(bundle, "manifest.json")
+        if (!manifestFile.isFile || FileSafety.isSymlink(manifestFile)) return listOf("MISSING_MANIFEST")
+        val manifest = runCatching { org.json.JSONObject(manifestFile.readText()) }.getOrNull() ?: return listOf("INVALID_MANIFEST")
+        val files = manifest.optJSONArray("files") ?: return listOf("INVALID_MANIFEST:no_files")
+        val problems = ArrayList<String>()
+        for (index in 0 until files.length()) {
+            val entry = files.getJSONObject(index)
+            val relative = entry.getString("file")
+            val expectedHash = entry.optString("sha256", "")
+            if (expectedHash.isEmpty()) continue
+            val file = File(bundle, relative)
+            when {
+                !file.isFile || FileSafety.isSymlink(file) -> problems += "MISSING:$relative"
+                file.length() != entry.optLong("bytes", -1) -> problems += "SIZE:$relative"
+                IncidentBundle.sha256(file) != expectedHash -> problems += "SHA256:$relative"
+            }
+        }
+        return problems
+    }
+}

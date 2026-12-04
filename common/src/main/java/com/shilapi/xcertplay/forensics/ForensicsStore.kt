@@ -105,10 +105,10 @@ class Reservation internal constructor(
     }
 
     /** A file stream that refuses bytes beyond this reservation (throws [QuotaExceededException]). */
-    fun outputStream(file: File, append: Boolean = false): OutputStream {
+    fun outputStream(file: File, append: Boolean = false): QuotaStream {
         store.requireOwnedPath(file)
         if (!(append && file.isFile)) chargeEntry("file:${file.name}")
-        return QuotaOutputStream(FileOutputStream(file, append), this)
+        return QuotaStream(FileOutputStream(file, append), this)
     }
 
     /** Creates missing directories up to [directory], charging one block per created level. */
@@ -141,7 +141,13 @@ class Reservation internal constructor(
 
 class QuotaExceededException(message: String) : IOException(message)
 
-private class QuotaOutputStream(private val delegate: FileOutputStream, private val reservation: Reservation) : OutputStream() {
+/**
+ * File stream bounded by a [Reservation]. [close] flushes and fsyncs; an fsync failure does not throw
+ * (the bytes were written) but is kept in [syncError] so callers report "written, not durable"
+ * instead of silent success.
+ */
+class QuotaStream internal constructor(private val delegate: FileOutputStream, private val reservation: Reservation) : OutputStream() {
+    @Volatile var syncError: String? = null; private set
     override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
     override fun write(b: ByteArray, off: Int, len: Int) {
         if (len <= 0) return
@@ -151,11 +157,14 @@ private class QuotaOutputStream(private val delegate: FileOutputStream, private 
         delegate.write(b, off, len)
     }
     override fun flush() = delegate.flush()
-    fun sync() = delegate.fd.sync()
     override fun close() {
         try {
             delegate.flush()
-            runCatching { delegate.fd.sync() }
+            try {
+                delegate.fd.sync()
+            } catch (error: IOException) {
+                syncError = error.javaClass.simpleName
+            }
         } finally {
             delegate.close()
         }

@@ -114,7 +114,7 @@ class ForensicsStorageReviewRegressionTest {
         val store = store(limit = ForensicsBudget.MIN_LIMIT_BYTES)
         val bundle = IncidentBundle.open(store, 5L, 1, 3 * mib)!!
         bundle.writeBytes("payload.bin", ByteArray(2_000_000) { (it * 13).toByte() })
-        val source = bundle.commit(JSONObject(), IncidentPriority.RECOVERED_EARLY)!!
+        val source = bundle.commit(JSONObject(), IncidentPriority.RECOVERED_EARLY).published!!
         val before = source.walkTopDown().filter { it.isFile }.associate { it.relativeTo(source).path to it.readBytes() }
         // Leave less room than the export needs; the only evictable entry is the source itself.
         val filler = store.reserve(store.limitBytes - store.chargedBytes() - 512 * 1024,
@@ -128,7 +128,7 @@ class ForensicsStorageReviewRegressionTest {
 
     @Test fun leasedBundleIsSkippedByCountEnforcement() {
         val store = store()
-        val first = IncidentBundle.open(store, 1L, 1, mib)!!.commit(JSONObject(), IncidentPriority.RECOVERED_EARLY)!!
+        val first = IncidentBundle.open(store, 1L, 1, mib)!!.commit(JSONObject(), IncidentPriority.RECOVERED_EARLY).published!!
         IncidentBundle.open(store, 2L, 1, mib)!!.commit(JSONObject(), IncidentPriority.DISCONNECT)
         val lease = store.leaseForRead(first)!!
         store.enforceCount(1)

@@ -81,6 +81,8 @@ class IncidentRecorder(
     private val capture: PacketCapture? = null,
     private val capabilities: () -> JSONObject = { JSONObject() },
     private val onJoinWindow: (waiting: Boolean) -> Unit = {},
+    /** Bounded stack capture (shared live-thread cap in [ThreadSnapshot]); injectable for tests. */
+    private val stackCapture: (Thread?, Long) -> Evidence<String> = { thread, millis -> ThreadSnapshot.javaStack(thread, millis) },
 ) : ForensicsSink {
     private class Signal(val atNs: Long, val wallMs: Long, val kind: String, val text: String, val trigger: ForensicTrigger?)
 
@@ -100,6 +102,7 @@ class IncidentRecorder(
     private var open: OpenIncident? = null
     private var serial = 0
     var committedCount = 0; private set
+    var incompleteCount = 0; private set
     var skippedCount = 0; private set
 
     private inner class OpenIncident(
@@ -162,14 +165,30 @@ class IncidentRecorder(
             queued.decrementAndGet()
             remember(events, "${signal.atNs},${signal.wallMs},${signal.kind},${signal.text.replace(',', ';')}", 400)
             when (signal.kind) {
-                "connection" -> {
-                    if (signal.text.contains("stage=CarPlayStatus\$WaitingForWifiJoin")) onJoinWindow(true)
-                    if (signal.text.contains("stage=CarPlayStatus\$Failed")) open?.annotations?.add("attempt_failed")
-                }
+                "connection" -> handleConnectionStage(signal.text)
                 "control_open" -> onJoinWindow(false)
                 "media_route" -> if (signal.text.contains("restoration")) lastMediaRestoreNs = signal.atNs
             }
             signal.trigger?.let { handleTrigger(it, signal) }
+        }
+    }
+
+    /**
+     * Controller stage text is `stage=<name>` where <name> is either `WaitingForWifiJoin` (JVM
+     * simpleName) or `CarPlayStatus$WaitingForWifiJoin` (seen in the car's diplay.log on API 18).
+     * WaitingForWifiJoin opens the join-wait window; a terminal or successful stage, or a teardown,
+     * closes it so a cancelled/failed attempt cannot leave a stale window behind.
+     */
+    private fun handleConnectionStage(text: String) {
+        if (text.contains("teardown begin")) onJoinWindow(false)
+        val stage = STAGE.find(text)?.groupValues?.get(1) ?: return
+        when (stage) {
+            "WaitingForWifiJoin" -> onJoinWindow(true)
+            "WirelessActive", "ControlEnded", "RunningControl" -> onJoinWindow(false)
+            "Failed" -> {
+                onJoinWindow(false)
+                open?.annotations?.add("attempt_failed")
+            }
         }
     }
 
@@ -279,8 +298,13 @@ class IncidentRecorder(
     private fun close(incident: OpenIncident, reason: String) {
         freeze(incident, "final", incident.openedNs - settings.preWindowNs)
         val metadata = metadata(incident).put("closeReason", reason)
-        incident.bundle.commit(metadata, incident.priority)
-        committedCount++
+        when (val result = incident.bundle.commit(metadata, incident.priority)) {
+            is IncidentBundle.CommitResult.Committed -> committedCount++
+            is IncidentBundle.CommitResult.Incomplete -> {
+                incompleteCount++
+                emergency.write(wall(), "INCIDENT_NOT_COMMITTED ${incident.bundle.name} reason=${result.reason} at=${result.directory?.name ?: "none"}")
+            }
+        }
         open = null
     }
 
@@ -307,7 +331,7 @@ class IncidentRecorder(
                 (clock?.let { "synced=${it.synced} offsetNs=${it.offsetNs} rttNs=${it.rttNs}" } ?: "MISSING")
         })
         val stacks = probes.joinToString("\n") { probe ->
-            val stack = ThreadSnapshot.javaStack(probe.controlThread(), settings.stackTimeoutMs)
+            val stack = stackCapture(probe.controlThread(), settings.stackTimeoutMs)
             "session=${probe.serial} status=${stack.status} ${stack.detail}\n${stack.value ?: ""}"
         }
         bundle.writeText("$phase/control-thread-stacks.txt", stacks.ifEmpty { "no open control sessions\n" })
@@ -333,14 +357,24 @@ class IncidentRecorder(
                     helper.snapshot(out, myPid(), probes.map { it.state().nativeTid }.filter { it >= 0 }, budget, settings.helperDeadlineMs)
                 }.getOrElse { "ERROR:${it.javaClass.simpleName}" }
                 bundle.note("$phase/helper", if (status.startsWith("OK")) "OK" else "DEGRADED", status)
+                // Register what the external writer actually left, under the same hard caps.
+                bundle.finalizeExternalDirectory("$phase/helper", out, budget, HELPER_MAX_FILES, writerConfirmedDone = !status.startsWith("TIMEOUT"))
             }
         }
         val packets = capture
         if (packets == null) bundle.note("$phase/capture", "UNAVAILABLE", "no_capture_backend")
-        else runCatching { packets.freeze() }.getOrElse { emptyList() }.forEach { bundle.copyRaw("$phase/capture/${it.name}", it) }
+        else {
+            val frozen = runCatching { packets.freeze() }
+            frozen.exceptionOrNull()?.let { bundle.note("$phase/capture", "ERROR", "freeze:${it.javaClass.simpleName}:${it.message ?: ""}") }
+            val files = frozen.getOrNull().orEmpty()
+            if (frozen.isSuccess && files.isEmpty()) bundle.note("$phase/capture", "EMPTY", packets.status())
+            files.forEach { bundle.copyRaw("$phase/capture/${it.name}", it) }
+        }
 
         bundle.writeText("$phase/capabilities.json", capabilities().put("capture", capture?.status() ?: "UNAVAILABLE")
-            .put("privileged", privileged?.status() ?: "UNAVAILABLE").toString(2))
+            .put("privileged", privileged?.status() ?: "UNAVAILABLE")
+            .put("stackCapturesLive", ThreadSnapshot.liveCaptures)
+            .put("stackCaptureMaxLive", ThreadSnapshot.MAX_LIVE_CAPTURES).toString(2))
     }
 
     private fun metadata(incident: OpenIncident): JSONObject = JSONObject()
@@ -353,6 +387,8 @@ class IncidentRecorder(
         .put("triggers", incident.triggers)
         .put("annotations", JSONArray(incident.annotations.toList()))
         .put("droppedSignals", dropped.get())
+        .put("committedBefore", committedCount)
+        .put("incompleteBefore", incompleteCount)
         .put("blackBox", blackBox.status)
         .put("blackBoxDroppedLines", blackBox.droppedLines)
         .put("emergencyLog", emergency.status)
@@ -394,6 +430,8 @@ class IncidentRecorder(
         -1
     }
 }
+
+private val STAGE = Regex("stage=(?:CarPlayStatus\\$)?([A-Za-z]+)")
 
 /** Caps given to the root helper; it must not write more bytes/files than these. */
 const val HELPER_MAX_BYTES = 4L * 1024 * 1024

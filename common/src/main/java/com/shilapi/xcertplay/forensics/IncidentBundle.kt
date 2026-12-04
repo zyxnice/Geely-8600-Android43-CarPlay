@@ -40,8 +40,9 @@ class IncidentBundle internal constructor(
         val target = target(relative) ?: return
         var written = 0L
         var status = "OK"
+        var stream: QuotaStream? = null
         try {
-            reservation.outputStream(target).use { output ->
+            reservation.outputStream(target).also { stream = it }.use { output ->
                 // Room is measured after the open, which already charged this file's block.
                 val room = remainingBytes
                 val count = if (bytes.size > room) room.toInt() else bytes.size
@@ -54,7 +55,13 @@ class IncidentBundle internal constructor(
         } catch (error: IOException) {
             status = "WRITE_ERROR:${error.javaClass.simpleName}"
         }
-        record(relative, target, status, bytes.size.toLong(), written)
+        record(relative, target, withSync(status, stream), bytes.size.toLong(), written)
+    }
+
+    /** "OK" with a failed fsync becomes "OK_NOT_SYNCED:<error>" (written, durability not confirmed). */
+    private fun withSync(status: String, stream: QuotaStream?): String {
+        val error = stream?.syncError ?: return status
+        return "${status}_NOT_SYNCED:$error"
     }
 
     /** Raw copy of [source] (never modified); cut at the reservation boundary if needed. */
@@ -102,30 +109,99 @@ class IncidentBundle internal constructor(
     }
 
     /**
-     * Writes the manifest last, then publishes the bundle atomically. If even the manifest cannot be
-     * stored the directory is still renamed and the failure is visible as a missing manifest.
+     * Writes the manifest last and publishes the bundle under its final name ONLY if the manifest was
+     * written completely and fsync'd. Otherwise, or if the final rename fails, the directory is
+     * renamed to `<name>.incomplete` (or left as `.tmp-*` for startup recovery if even that fails)
+     * and [CommitResult.Incomplete] says why. The reservation is released in every case.
+     *
+     * Durability boundary: file contents are fsync'd; API 18 offers no directory fsync, so the
+     * rename itself is atomic but its persistence across power loss is not guaranteed here.
      */
-    fun commit(metadata: JSONObject, priority: Int): File? {
-        if (committed) return null
-        val priorityFile = File(directory, "PRIORITY")
-        runCatching { reservation.outputStream(priorityFile).use { it.write("$priority\n".toByteArray()) } }
-        val manifest = JSONObject(metadata.toString())
-            .put("bundle", name)
-            .put("files", files)
-            .put("problems", problems)
-            .put("reservedBytes", reservation.reservedBytes)
-            .put("usedBytes", reservation.usedBytes)
-        val manifestFile = File(directory, "manifest.json")
-        try {
-            reservation.outputStream(manifestFile).use { it.write(manifest.toString(2).toByteArray(Charsets.UTF_8)) }
-        } catch (error: IOException) {
-            problems.put(JSONObject().put("file", "manifest.json").put("status", "WRITE_ERROR").put("detail", error.javaClass.simpleName))
-        }
-        val published = File(store.incidents, name)
-        val renamed = directory.renameTo(published)
-        reservation.release()
+    fun commit(metadata: JSONObject, priority: Int): CommitResult {
+        if (committed) return CommitResult.Incomplete(null, "already_committed")
         committed = true
-        return if (renamed) published else null
+        try {
+            val priorityFile = File(directory, "PRIORITY")
+            try {
+                reservation.outputStream(priorityFile).use { it.write("$priority\n".toByteArray()) }
+            } catch (error: IOException) {
+                note("PRIORITY", "WRITE_ERROR", error.javaClass.simpleName)
+            }
+            val manifest = JSONObject(metadata.toString())
+                .put("bundle", name)
+                .put("files", files)
+                .put("problems", problems)
+                .put("reservedBytes", reservation.reservedBytes)
+                .put("usedBytes", reservation.usedBytes)
+                .put("durability", "file_contents_fsynced;directory_rename_not_fsynced_api18")
+            val manifestFile = File(directory, "manifest.json")
+            val manifestFailure = try {
+                val stream = reservation.outputStream(manifestFile)
+                stream.use { it.write(manifest.toString(2).toByteArray(Charsets.UTF_8)) }
+                stream.syncError?.let { "manifest_not_synced:$it" }
+            } catch (error: IOException) {
+                "manifest_write_failed:${error.javaClass.simpleName}"
+            }
+            if (manifestFailure != null) return markIncomplete(manifestFailure)
+            val published = File(store.incidents, name)
+            if (published.exists() || !directory.renameTo(published)) return markIncomplete("final_rename_failed")
+            return CommitResult.Committed(published)
+        } finally {
+            reservation.release()
+        }
+    }
+
+    private fun markIncomplete(reason: String): CommitResult {
+        val target = File(store.incidents, "$name.incomplete")
+        return if (!target.exists() && directory.renameTo(target)) CommitResult.Incomplete(target, reason)
+        else CommitResult.Incomplete(directory, "$reason;left_for_startup_recovery")
+    }
+
+    /**
+     * Bounded finalization of a directory written by an external writer (the root helper) after the
+     * writer returned. Never follows links: symbolic links and non-regular entries are removed;
+     * files beyond [maxFiles] or beyond [maxBytes] in total (name order) are removed; every kept
+     * file is registered with size, SHA-256 and status. [writerConfirmedDone]=false (the writer timed
+     * out) marks kept files UNCONFIRMED_WRITER_TIMEOUT: they may still change, and verification
+     * against the manifest will reveal it.
+     */
+    fun finalizeExternalDirectory(relative: String, directory: File, maxBytes: Long, maxFiles: Int, writerConfirmedDone: Boolean) {
+        if (FileSafety.isSymlink(directory) || !directory.isDirectory) {
+            note(relative, "INVALID", "external_directory_missing_or_link")
+            return
+        }
+        val kept = ArrayList<File>()
+        var bytes = 0L
+        var entries = 0
+        fun visit(current: File) {
+            val children = current.listFiles()?.sortedBy { it.name } ?: return
+            for (child in children) {
+                val childRelative = "$relative/${child.relativeTo(directory).path}"
+                when {
+                    FileSafety.isSymlink(child) -> { child.delete(); note(childRelative, "REJECTED_SYMLINK", "removed") }
+                    child.isDirectory -> {
+                        entries++
+                        if (entries > maxFiles) { FileSafety.deleteOwned(child); note(childRelative, "OVER_LIMIT_REMOVED", "entries>$maxFiles") }
+                        else visit(child)
+                    }
+                    !child.isFile -> { child.delete(); note(childRelative, "REJECTED_SPECIAL", "removed") }
+                    else -> {
+                        entries++
+                        val length = child.length()
+                        if (entries > maxFiles || bytes + length > maxBytes) {
+                            child.delete()
+                            note(childRelative, "OVER_LIMIT_REMOVED", "entries=$entries bytes=${bytes + length} max=$maxBytes/$maxFiles")
+                        } else {
+                            bytes += length
+                            kept += child
+                        }
+                    }
+                }
+            }
+        }
+        visit(directory)
+        val status = if (writerConfirmedDone) "OK" else "UNCONFIRMED_WRITER_TIMEOUT"
+        for (file in kept) record("$relative/${file.relativeTo(directory).path}", file, status, file.length(), file.length())
     }
 
     /** Abandons the bundle (used only when the store refuses mid-way); nothing partial is published. */
@@ -161,7 +237,8 @@ class IncidentBundle internal constructor(
     private fun copy(input: InputStream, target: File): Pair<Long, String> {
         var written = 0L
         var status = "OK"
-        reservation.outputStream(target).use { output ->
+        val stream = reservation.outputStream(target)
+        stream.use { output ->
             val buffer = ByteArray(16 * 1024)
             while (true) {
                 val count = input.read(buffer)
@@ -179,7 +256,7 @@ class IncidentBundle internal constructor(
                 written += count
             }
         }
-        return written to status
+        return written to withSync(status, stream)
     }
 
     private fun record(relative: String, file: File, status: String, sourceBytes: Long, written: Long) {
@@ -188,6 +265,19 @@ class IncidentBundle internal constructor(
         if (file.isFile) entry.put("sha256", sha256(file))
         files.put(entry)
         if (status != "OK") problems.put(JSONObject().put("file", relative).put("status", status))
+    }
+
+    sealed class CommitResult {
+        /** The final directory if (and only if) the bundle was committed. */
+        open val published: File? get() = null
+
+        /** Published under the final name with a complete, fsync'd manifest. */
+        class Committed(val directory: File) : CommitResult() {
+            override val published: File get() = directory
+        }
+
+        /** Not published; [directory] is the `.incomplete` (or left `.tmp-*`) location, if any. */
+        class Incomplete(val directory: File?, val reason: String) : CommitResult()
     }
 
     companion object {

@@ -168,7 +168,7 @@ class ForensicsStoreTest {
         bundle.writeText("incident.json", "{}")
         bundle.copyRaw("logs/big.bin", source)
         bundle.copyRaw("logs/absent.log", File(appFiles, "absent.log"))
-        val published = bundle.commit(JSONObject().put("trigger", "TEST"), IncidentPriority.DISCONNECT)!!
+        val published = bundle.commit(JSONObject().put("trigger", "TEST"), IncidentPriority.DISCONNECT).published!!
         assertFalse(File(store.incidents, ".tmp-${published.name}").exists())
         val manifest = JSONObject(File(published, "manifest.json").readText())
         val files = manifest.getJSONArray("files")
@@ -188,7 +188,7 @@ class ForensicsStoreTest {
         val bundle = IncidentBundle.open(store, 1L, 2, 128 * 1024)!!
         bundle.writeText("../escape.txt", "x")
         bundle.writeText("/abs.txt", "x")
-        val published = bundle.commit(JSONObject(), IncidentPriority.RECOVERED_EARLY)!!
+        val published = bundle.commit(JSONObject(), IncidentPriority.RECOVERED_EARLY).published!!
         assertFalse(File(store.incidents, "escape.txt").exists())
         assertTrue(File(published, "manifest.json").readText().contains("bad_relative_path"))
     }
@@ -210,7 +210,7 @@ class ForensicsStoreTest {
         val store = store(limit = 8 * mib)
         val bundle = IncidentBundle.open(store, 7L, 1, 2 * mib)!!
         bundle.writeBytes("payload.bin", ByteArray(1_000_000) { (it * 31).toByte() })
-        val published = bundle.commit(JSONObject(), IncidentPriority.DISCONNECT)!!
+        val published = bundle.commit(JSONObject(), IncidentPriority.DISCONNECT).published!!
         val beforeExport = store.chargedBytes()
         val zip = IncidentExporter.export(store, published)
         assertNotNull(zip)
@@ -229,9 +229,9 @@ class ForensicsStoreTest {
 
     @Test fun shrinkingTheQuotaEvictsLowPriorityOldestFirstAndKeepsLogs() {
         val big = store(limit = 64 * mib)
-        val low = IncidentBundle.open(big, 1L, 1, 3 * mib)!!.also { it.writeBytes("p", ByteArray(2_500_000)) }.commit(JSONObject(), IncidentPriority.RECOVERED_EARLY)!!
-        val mid = IncidentBundle.open(big, 2L, 1, 3 * mib)!!.also { it.writeBytes("p", ByteArray(2_500_000)) }.commit(JSONObject(), IncidentPriority.RECONNECT_FAILURE)!!
-        val high = IncidentBundle.open(big, 3L, 1, 3 * mib)!!.also { it.writeBytes("p", ByteArray(2_500_000)) }.commit(JSONObject(), IncidentPriority.DISCONNECT)!!
+        val low = IncidentBundle.open(big, 1L, 1, 3 * mib)!!.also { it.writeBytes("p", ByteArray(2_500_000)) }.commit(JSONObject(), IncidentPriority.RECOVERED_EARLY).published!!
+        val mid = IncidentBundle.open(big, 2L, 1, 3 * mib)!!.also { it.writeBytes("p", ByteArray(2_500_000)) }.commit(JSONObject(), IncidentPriority.RECONNECT_FAILURE).published!!
+        val high = IncidentBundle.open(big, 3L, 1, 3 * mib)!!.also { it.writeBytes("p", ByteArray(2_500_000)) }.commit(JSONObject(), IncidentPriority.DISCONNECT).published!!
         val foreign = File(big.incidents, "notes-from-someone.txt").apply { writeText("keep") }
 
         val shrunk = store(limit = 8 * mib)

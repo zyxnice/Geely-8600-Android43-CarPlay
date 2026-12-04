@@ -148,3 +148,28 @@
   测试：shared GeelyForensicsHelperTest 15/15（含真实子进程截断/超时/退出码、桥接超时边界 2.9–6 s 与单飞）、
   common forensics 47/47（真实 runtime→recorder→bundle 路径：OK 输出入包、UNAVAILABLE 记 DEGRADED）。
   未执行：Dalvik/app_process/Libcore 反射（lstat/open/setUid）与 OEM 桥实机路径；补充组 Groups 在降权后仅记录未清除（API18 Java 无 setgroups）。
+- S7 独立报头抓包（6aa3b4a）：
+  native `forensics_capture.{h,c}`（加入独立模块 diplay_forensics，`-fvisibility=hidden`，仅导出两 JNI 入口）：cBPF 仅放行
+  IPv4/IPv6 并把内核拷贝截到 192 B；用户态解析 IPv4（版本/IHL/总长/分片偏移）、IPv6（载荷长、逐跳/路由/分片/目的选项/AH，
+  ESP 仅留 SPI+序号、无下一头停止，链长 ≤8）、TCP 数据偏移、UDP/ICMP/ICMPv6 定长头；只写到最后一个已识别报头末尾
+  （keep ≤ caplen 且 ≤ IP 声明长度，链路填充不写），原始长度取 recvmsg(MSG_TRUNC)。pcap LINUX_SLL A/B 环（段上限、轮转截断另一段）。
+  抓包循环：root 建 AF_PACKET+过滤+bind 热点接口、以 O_NOFOLLOW 打开目录/租约并校验属主=app uid，然后 setgroups(0)+setresgid+setresuid
+  降为 app uid 且确认无法回到 root，之后才 openat 输出；租约计数 10 s 不变、被截断/不匹配、寿命到期即停止；每秒 status.txt（含内核丢包）。
+  Java `GeelyForensicsCapture`（helper dex）：capture-check 同步校验（uid0/H53/协议/boot/租约/目录属主/库属主 system|root 且组/他不可写），
+  capture 分离运行（标准 FD 全部重定向）；`GeelyForensicsBridge.startCapture` 先 check 再 launch，任一失败取消租约；`CaptureLease` 定宽计数原地重写，
+  取消先截断再删除（已打开描述符立即可见）。
+  App 侧 `GeelyPacketCapture`（ManagedCapture）：store 预留 2×段+状态+条目；接口固定名单 ap>softap>swlan>wlan；无接口/拒绝/忙 30 s 后重试（新 nonce、
+  先删本模块旧 capture-*）；心跳续租、每 5 s 读 helper 状态；`PcapWindow` 常量内存按时间窗导出（跨段时间序、忽略正在写的残尾、损坏记录止步并报告），
+  超预算丢最旧并注明实际起点；复制期间段轮转（rotations 变化）标 CHANGED_DURING_COPY。记录器：early 导出 [触发−120 s, 现在]，
+  final 只导出 early 未覆盖部分；每阶段 ≤ min(剩余/2, 12 MiB)。非 H53：仅状态对象，不重试。
+  设计修正（测试/门禁发现）：整段复制会被 24 MiB 包预算截掉最新端 → 改为时间窗导出；strncpy/CMSG_NXTHDR 引入 API21 符号
+  （__strncpy_chk2/__cmsg_nxthdr）会使整库在 API18 加载失败（连带 S3 TCP_INFO）→ 去除，fortify 符号限于受保护库在车上已导入者；
+  内部 fx_* 符号被导出 → 隐藏。
+  门禁 `scripts/verify-geely-forensics-apk.py`（纯 Python）：基线全部 .so 与 geely-usb/helper.dex 逐字节一致；新增仅限 4×libdiplay_forensics.so
+  + geely-forensics/helper.dex；ELF 机型/导出恰为两 JNI/DT_NEEDED⊆libc,libdl,libm/导入 ⊆ API18 允许表；helper dex 仅 GeelyForensics 四类。
+  自测 8/8（每条拒绝规则在构造输入上触发）。同路径干净构建（删除 shared/.cxx 与 build 后分别构建 d5d3c4c 与本分支）：17 项受保护条目全部一致，
+  新增恰为 5 项声明条目，门禁通过；跨路径构建因 build-id/路径嵌入不可比（与既往 Mac/Windows 结论一致），正式比较须在 Windows 同一检出路径。
+  测试：宿主 C（ASan/UBSan）过滤器解释执行、IPv4/IPv6 正反例与 30 万轮模糊（keep ≤ caplen/总长）、环形轮转、租约解析 PASS；
+  tcpdump 可读两段并显示原始长度 1400；shared 20/20、common forensics 59/59；NDK 4 ABI -Werror 通过。
+  红证据：final 窗口改回整段预窗口时回归失败（“final starts where the early export started reading”），恢复后通过。
+  未执行：AF_PACKET/BPF/降权/接口选择与 API18 dlopen 的真机路径；BPF 截断与 MSG_TRUNC 长度仅宿主模拟。

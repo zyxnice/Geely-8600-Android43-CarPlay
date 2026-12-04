@@ -112,3 +112,17 @@
   NDK：`:shared:assembleGeelyUsb -PgeelyPerformanceStage=B` 4 ABI 编译新模块通过（-Werror，含 Linux TCP_INFO 分支）。
   macOS 无 Linux TCP_INFO，宿主仅验证身份部分；Linux getsockopt 路径待设备验证。
   全量：shared 910（4 跳过同前）、common 275，0 失败。
+- 存储 R2 + 记录器独立审查整改（INDEPENDENT-STORAGE-REVIEW-R2 / INDEPENDENT-RECORDER-REVIEW）：
+  1) 0f2acdf 剩余空间：可用快照与“已兑现”扫描非原子且写者不持锁、黑匣子非单调 → 保守扣除全部开放预留；
+     latch 交错回归（B 持旧快照、A 经已开流写满）旧实现批准、现 LOW_SPACE。代价：开放预留已落盘部分重复计，受其大小约束。
+  2) 7e0c934 命令总 deadline：exitValue 有界轮询（API18 无 waitFor(timeout)），超时销毁+有界清理，读流异常入状态；
+     真实子进程（关 stdout 后 sleep 2s，50ms）旧实现 OK、现 TIMEOUT 且总耗时受限。
+  3) 517d77d 提交结果：仅 manifest 完整写出且 fsync 成功并正式 rename 才 Committed，否则 .incomplete/保留 .tmp + 原因；
+     记录器按真实结果计数并写应急事实；fsync 失败逐文件标 *_NOT_SYNCED；目录 rename 在 API18 无目录 fsync 如实标注。
+     helper 外部目录有界 finalize（拒链接/特殊文件，文件数/字节上限删除超额，逐文件 size+SHA256）；IncidentVerifier 识别篡改；
+     capture.freeze 异常持久化；控制器阶段文本兼容 `X` 与 `CarPlayStatus$X`（车上 diplay.log 为后者），失败/激活/拆除清 join-wait。
+     旧行为下 5 项回归失败（真实 I/O 失败注入）；采栈上限已在 beb3099，新回归两版均通过、证明 recorder 走同一上限。
+  4) 本提交 runtime 代次：进程级 owner 覆盖 setup/run/收尾，stop 不等待，停止中 start 排队由旧 worker 收尾后启动；
+     setup 各副作用前检查取消，hub 在 owner 锁内且仍运行时安装；teardown 释放黑匣子预留；capture 启动失败入能力表。
+     latch 交错回归旧语义下 2 项失败，修复后通过。
+  common 全量见下次状态。

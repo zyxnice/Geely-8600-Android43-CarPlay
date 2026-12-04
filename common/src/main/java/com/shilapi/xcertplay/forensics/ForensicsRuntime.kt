@@ -30,55 +30,78 @@ interface ManagedCapture : PacketCapture {
 /**
  * Process-wide forensics runtime: one store, one hub installation, one watchdog, one worker thread.
  *
- * [start] is idempotent and cheap on the caller (setup runs on the worker thread). [stop] only
- * signals: the worker commits any open incident and exits on its own; callers never wait on it.
+ * Generation ownership: at most ONE generation owns the store root and the hub at any time, from
+ * the start of its setup until its worker has finished the final commit and teardown. [stop] never
+ * waits: it marks the generation as stopping. A [start] while a generation is still stopping is
+ * recorded as a single pending start, launched by the exiting worker itself after teardown, so a new
+ * generation can never recover the old one's active `.tmp` bundle as a crash leftover, and an old
+ * setup can never install its hub over a newer one (setup checks cancellation before each side
+ * effect and installs the hub under the owner lock only while still running).
  * Everything is disabled when [RuntimeDiagnostics.enabled] is false (quiet builds).
  */
 class ForensicsRuntime private constructor(
     private val appContext: Context,
     private val backends: PrivilegedBackends,
+    val generation: Int,
 ) {
     @Volatile private var running = true
     @Volatile private var worker: Thread? = null
     @Volatile var startupStatus: String = "STARTING"; private set
+    @Volatile var exited = false; private set
     private var installation: ForensicsHub.Installation? = null
     private var watchdog: ControlProgressWatchdog? = null
     private var recorder: IncidentRecorder? = null
     private var capture: ManagedCapture? = null
+    private var blackBox: BlackBox? = null
     private var capabilityReport = JSONObject()
 
+    internal val installationForTest: ForensicsHub.Installation? get() = installation
+    internal val recorderForTest: IncidentRecorder? get() = recorder
+
+    private class Cancelled : RuntimeException("generation stopped during setup")
+
     private fun launch() {
-        val thread = Thread({ run() }, "diplay-forensics")
+        val thread = Thread({ run() }, "diplay-forensics-$generation")
         thread.isDaemon = true
         thread.priority = Thread.MIN_PRIORITY
         worker = thread
         thread.start()
     }
 
+    private fun checkRunning() {
+        if (!running) throw Cancelled()
+    }
+
     private fun run() {
         try {
-            setUp()
-        } catch (error: Throwable) {
-            startupStatus = "FAILED:${error.javaClass.simpleName}:${error.message ?: ""}"
-            Log.w(TAG, "forensics runtime unavailable: $startupStatus")
-            tearDown()
-            return
-        }
-        val self = Thread.currentThread()
-        while (running && worker === self) {
             try {
-                recorder?.tick()
-                capture?.heartbeat()
+                setUp()
             } catch (error: Throwable) {
-                Log.w(TAG, "forensics tick failed: ${error.javaClass.simpleName}")
+                startupStatus = if (error is Cancelled) "CANCELLED_DURING_SETUP"
+                else "FAILED:${error.javaClass.simpleName}:${error.message ?: ""}"
+                if (error !is Cancelled) Log.w(TAG, "forensics runtime unavailable: $startupStatus")
+                return
             }
-            LockSupport.parkNanos(this, TICK_NANOS)
+            val self = Thread.currentThread()
+            while (running && worker === self) {
+                try {
+                    recorder?.tick()
+                    capture?.heartbeat()
+                } catch (error: Throwable) {
+                    Log.w(TAG, "forensics tick failed: ${error.javaClass.simpleName}")
+                }
+                LockSupport.parkNanos(this, TICK_NANOS)
+            }
+            runCatching { recorder?.shutdown("runtime_stopped") }
+        } finally {
+            tearDown()
+            exited = true
+            onGenerationExited(this)
         }
-        runCatching { recorder?.shutdown("runtime_stopped") }
-        tearDown()
     }
 
     private fun setUp() {
+        checkRunning()
         val filesDir = appContext.filesDir
         val root = File(filesDir, "forensics")
         val budget = ForensicsBudget.load(File(root, "config.properties"))
@@ -86,13 +109,18 @@ class ForensicsRuntime private constructor(
         val logs = File(filesDir, "logs")
         val store = ForensicsStore(root, budget, freeSpace, listOf(logs))
         store.initialize()
+        checkRunning()
         val recovery = store.recoverAfterRestart()
         val emergency = EmergencyLog(store).also { it.initialize() }
         recovery.forEach { emergency.write(System.currentTimeMillis(), "STARTUP_RECOVERY $it") }
-        val blackBox = BlackBox(store).also { it.start() }
+        checkRunning()
+        val box = BlackBox(store).also { it.start() }
+        blackBox = box
         val legacy = SessionLogFile.REPORT_NAMES.map { File(logs, it) } + File(logs, "wifi-disconnects.jsonl")
         val privileged = runCatching { backends.privileged(appContext, store) }.getOrNull()
+        checkRunning()
         capture = runCatching { backends.capture(appContext, store) }.getOrNull()
+        checkRunning()
 
         var createdWatchdog: ControlProgressWatchdog? = null
         lateinit var created: IncidentRecorder
@@ -100,40 +128,47 @@ class ForensicsRuntime private constructor(
         created = IncidentRecorder(
             store = store,
             emergency = emergency,
-            blackBox = blackBox,
+            blackBox = box,
             installationProvider = { installation },
             sampler = ControlTcpSampler(reader),
             legacyLogs = legacy,
             privileged = privileged,
             capture = capture,
             capabilities = { JSONObject(capabilityReport.toString()).put("watchdogRunning", createdWatchdog?.running == true)
-                .put("droppedSignals", created.droppedSignals) },
+                .put("droppedSignals", created.droppedSignals).put("generation", generation) },
             onJoinWindow = { waiting -> createdWatchdog?.let { if (waiting) it.noteWaitingForWifiJoin() else it.noteJoinWindowClosed() } },
         )
         created.wakeup = { worker?.let(LockSupport::unpark) }
         recorder = created
-        val hub = ForensicsHub.install(created)
-        installation = hub
+        val hub = synchronized(OWNER_LOCK) {
+            checkRunning()
+            ForensicsHub.install(created).also { installation = it }
+        }
         createdWatchdog = ControlProgressWatchdog(probes = hub::openProbes, sink = created::onTrigger)
         watchdog = createdWatchdog
         createdWatchdog.start()
-        runCatching { capture?.start() }
+        val captureStart = capture?.let { runCatching { it.start() }.exceptionOrNull() }
 
         capabilityReport = JSONObject()
             .put("acceptance", "host-tested only; on-car capability, performance and business acceptance not executed")
+            .put("generation", generation)
             .put("storeLimitBytes", store.limitBytes)
             .put("storeFreeReserveBytes", store.freeReserveBytes)
             .put("storeConfig", budget.configNote)
             .put("storeBlockBytes", store.blockBytes)
             .put("recovery", recovery.joinToString(";"))
             .put("emergencyLog", emergency.status)
-            .put("blackBox", blackBox.status)
+            .put("blackBox", box.status)
             .put("procNetTcp", reader.tcpRows().let { "${it.status}:${it.detail}" })
             .put("procNetCounters", reader.counters().let { "${it.status}:${it.detail}" })
             .put("bootId", reader.bootId().let { it.value ?: "${it.status}:${it.detail}" })
             .put("tcpInfoLibrary", TcpInfoNative.load().let { "${it.status}:${it.detail}" })
             .put("privileged", privileged?.status() ?: "UNAVAILABLE:no_backend")
-            .put("capture", capture?.status() ?: "UNAVAILABLE:no_backend")
+            .put("capture", when {
+                capture == null -> "UNAVAILABLE:no_backend"
+                captureStart != null -> "START_FAILED:${captureStart.javaClass.simpleName}"
+                else -> capture!!.status()
+            })
         startupStatus = "RUNNING"
     }
 
@@ -142,6 +177,7 @@ class ForensicsRuntime private constructor(
         installation = null
         watchdog?.stop()
         runCatching { capture?.stop() }
+        runCatching { blackBox?.stop() }
     }
 
     /** Snapshot of capability states for diagnostics export (worker-written, read anywhere). */
@@ -150,32 +186,64 @@ class ForensicsRuntime private constructor(
     companion object {
         private const val TAG = "DiPlayForensics"
         private const val TICK_NANOS = 250_000_000L
-        @Volatile private var instance: ForensicsRuntime? = null
+        private val OWNER_LOCK = Any()
+        private var active: ForensicsRuntime? = null
+        private var pending: Pair<Context, PrivilegedBackends>? = null
+        private var generations = 0
 
-        /** Starts the runtime once per process; returns null when diagnostics are compiled out. */
+        /**
+         * Starts the runtime once per process. Returns the running generation, or null when
+         * diagnostics are compiled out or when a stopping generation still owns the store (the start
+         * is then queued and launched by that generation's worker after its teardown).
+         */
         @JvmStatic
-        @Synchronized
         fun start(context: Context, backends: PrivilegedBackends = PrivilegedBackends.None): ForensicsRuntime? {
             if (!RuntimeDiagnostics.enabled()) return null
-            instance?.let { return it }
-            val runtime = ForensicsRuntime(context.applicationContext, backends)
-            instance = runtime
+            synchronized(OWNER_LOCK) {
+                val current = active
+                if (current != null && current.running) return current
+                if (current != null) {
+                    pending = context.applicationContext to backends
+                    return null
+                }
+                return launchLocked(context.applicationContext, backends)
+            }
+        }
+
+        /** Signals the current generation to commit and exit, and drops any pending start; never blocks. */
+        @JvmStatic
+        fun stop() {
+            val stopping = synchronized(OWNER_LOCK) {
+                pending = null
+                active?.also { it.running = false }
+            } ?: return
+            stopping.worker?.let(LockSupport::unpark)
+        }
+
+        /** The running generation, or null while none runs (including while one is stopping). */
+        @JvmStatic
+        fun current(): ForensicsRuntime? = synchronized(OWNER_LOCK) { active?.takeIf { it.running } }
+
+        /** True while a generation (running or stopping) still owns the store root. */
+        @JvmStatic
+        fun ownerPresent(): Boolean = synchronized(OWNER_LOCK) { active != null }
+
+        private fun launchLocked(context: Context, backends: PrivilegedBackends): ForensicsRuntime {
+            val runtime = ForensicsRuntime(context, backends, ++generations)
+            active = runtime
             runtime.launch()
             return runtime
         }
 
-        /** Signals the worker to commit and exit; never blocks the caller. */
-        @JvmStatic
-        @Synchronized
-        fun stop() {
-            val runtime = instance ?: return
-            instance = null
-            runtime.running = false
-            runtime.worker?.let(LockSupport::unpark)
+        private fun onGenerationExited(runtime: ForensicsRuntime) {
+            synchronized(OWNER_LOCK) {
+                if (active !== runtime) return
+                active = null
+                val next = pending ?: return
+                pending = null
+                launchLocked(next.first, next.second)
+            }
         }
-
-        @JvmStatic
-        fun current(): ForensicsRuntime? = instance
     }
 }
 

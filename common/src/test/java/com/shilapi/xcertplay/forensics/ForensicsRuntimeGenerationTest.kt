@@ -1,0 +1,108 @@
+package com.shilapi.xcertplay.forensics
+
+import android.content.Context
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowStatFs
+
+/** Regression for INDEPENDENT-RECORDER-REVIEW P1-2 (generation ownership across stop/start). */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29])
+class ForensicsRuntimeGenerationTest {
+    private lateinit var app: Context
+
+    @Before fun setUp() {
+        app = RuntimeEnvironment.getApplication()
+        ShadowStatFs.registerStats(app.filesDir, 4_000_000, 2_000_000, 2_000_000) // ~8 GB free
+        File(app.filesDir, "logs").mkdirs()
+    }
+
+    @After fun tearDown() {
+        ForensicsRuntime.stop()
+        await { !ForensicsRuntime.ownerPresent() }
+    }
+
+    @Test fun startDuringAStoppingSetupIsQueuedAndTheOldSetupCannotInstallItsHub() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val slow = object : PrivilegedBackends {
+            override fun privileged(context: Context, store: ForensicsStore): PrivilegedEvidence? {
+                entered.countDown()
+                release.await(10, TimeUnit.SECONDS)
+                return null
+            }
+            override fun capture(context: Context, store: ForensicsStore): ManagedCapture? = null
+        }
+        val a = ForensicsRuntime.start(app, slow)!!
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        ForensicsRuntime.stop()
+        assertNull("queued while A still owns the store", ForensicsRuntime.start(app, PrivilegedBackends.None))
+        assertNull(ForensicsHub.current())
+        release.countDown()
+
+        await { ForensicsRuntime.current()?.startupStatus == "RUNNING" }
+        val b = ForensicsRuntime.current()!!
+        assertTrue(a.exited)
+        assertEquals("CANCELLED_DURING_SETUP", a.startupStatus)
+        assertNotSame(a, b)
+        assertEquals(a.generation + 1, b.generation)
+        assertSame("the hub belongs to the only running generation", b.installationForTest, ForensicsHub.current())
+        assertNull(a.installationForTest)
+    }
+
+    @Test fun anOpenIncidentIsCommittedByItsOwnerBeforeTheNextGenerationRecovers() {
+        val a = ForensicsRuntime.start(app)!!
+        await { a.startupStatus == "RUNNING" }
+        val incidents = File(app.filesDir, "forensics/incidents")
+        ForensicsHub.current()!!.sink.onTrigger(ForensicTrigger(TriggerKind.HANDLER_STALL, System.nanoTime(), 1, "test"))
+        await { incidents.listFiles()?.any { it.name.startsWith(".tmp-incident-") } == true }
+        ForensicsRuntime.stop()
+        assertNull(ForensicsRuntime.start(app))
+        await { ForensicsRuntime.current()?.startupStatus == "RUNNING" }
+        val names = incidents.list()!!.toList()
+        assertTrue("A committed its own bundle: $names", names.any { OwnedNames.incident.matches(it) })
+        assertTrue("B found nothing to recover: $names", names.none { it.endsWith(".incomplete") || it.startsWith(".tmp-") })
+        assertEquals("", ForensicsRuntime.current()!!.capabilities().getString("recovery"))
+    }
+
+    @Test fun stopDropsAPendingStart() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val slow = object : PrivilegedBackends {
+            override fun privileged(context: Context, store: ForensicsStore): PrivilegedEvidence? {
+                entered.countDown(); release.await(10, TimeUnit.SECONDS); return null
+            }
+            override fun capture(context: Context, store: ForensicsStore): ManagedCapture? = null
+        }
+        ForensicsRuntime.start(app, slow)
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        ForensicsRuntime.stop()
+        ForensicsRuntime.start(app)
+        ForensicsRuntime.stop()
+        release.countDown()
+        await { !ForensicsRuntime.ownerPresent() }
+        assertNull(ForensicsRuntime.current())
+        assertNull(ForensicsHub.current())
+    }
+
+    private fun await(condition: () -> Boolean) {
+        val deadline = System.nanoTime() + 15_000_000_000L
+        while (!condition()) {
+            if (System.nanoTime() > deadline) throw AssertionError("condition not reached")
+            Thread.sleep(25)
+        }
+    }
+}

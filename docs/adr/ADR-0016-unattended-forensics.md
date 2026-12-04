@@ -39,15 +39,19 @@
    不能影响 App。抓包**只保留目标**：内核 cBPF 仅放行 IPv4 TCP 且源/目的端口为控制监听端口（由控制器发布，7000 或回退端口），
    IPv6 内核宽收、用户态解析扩展头后写盘前判定；其他流量只计数；VLAN 标记帧计为 UNSUPPORTED。**只保存到最后一个已识别报头末尾**；
    原始长度取 PACKET_AUXDATA tp_len（BPF 裁剪后 MSG_TRUNC 返回裁后长度，旧核与 WSL 5.15 原语一致），缺失时用 IP 声明长度并计数。
-   写入为追加式编号段（新建 O_EXCL|O_NOFOLLOW、永不原地截断、超限 unlink 最旧），导出前对各段只打开一次并以同一描述符扫描与复制，
-   轮转/保留不会混入新一圈；钉住段的磁盘占用计入抓包预留。helper 第一步即以 root 建 nonce 标记的 status.txt（fchown 给 App），
+   写入为追加式编号段（新建 O_EXCL|O_NOFOLLOW、永不原地截断、超限 unlink 最旧），导出由新到旧逐段打开、只钉所需的有限段
+   （≤ pinLimit，规划后立即关闭无用段），以同一描述符扫描与复制，轮转/保留不会混入新一圈；抓包预留 = 活动段 + 最坏钉住段，
+   导出未关闭前不释放、不删除。内核丢包统计只在全部读取成功时报数值，否则 NOT_SAMPLED/ERROR/PARTIAL。helper 第一步即以 root 建 nonce 标记的 status.txt（fchown 给 App），
    各阶段失败写 stage/errno；App 只在看到本 nonce RUNNING 后视为运行，停止/失败时保留预留与目录直到 /proc 中不再有带该 nonce 的进程。
    故障包按时间窗导出（early：触发前 120 s；final：已保存最新包之后），超预算丢最旧并注明实际起点，缺口写 GAP。
 6. **构建校验**：新增 `scripts/verify-geely-forensics-apk.py`（附自测），以基线 APK 对比既有全部 `.so` 和 `geely-usb/helper.dex`
    必须逐字节一致，只允许新增声明的 forensics 资产并单独校验（ELF 导出/导入/DT_NEEDED、helper dex 类集合）。既有校验脚本不修改、不放宽。
    原生库嵌入构建路径与 build-id，逐字节比较须在同一机器同一检出路径构建的基线与候选之间进行。
-7. **启动顺序**：代次成为 owner 时同步发布纯内存部分（StageRing、有界 DeferredSink、hub、看门狗），磁盘/后端异步准备后接入记录器并按序重放；
-   因此 setup 期间建立的会话从第一次 read 起就有探针。
+7. **启动顺序与前端**：代次成为 owner 时（或前一代仍在收尾时被 start）同步发布纯内存前端：StageRing、hub、看门狗与无锁有界事实队列
+   （`ForensicsFront`）。业务线程只投递带生产者时刻的不可变事实，满即计数丢弃，从不进入与诊断共享的锁；代次 worker 是唯一消费者，
+   记录器按事实原时刻建窗口与计时。前一代收尾期间建立的会话从第一次 read 起归新代次；新代次的磁盘 worker 在旧代次退出后启动。
+   磁盘准备的第一步是把旧进程留下的未确认写者（helper 输出、抓包 run）作为 store 债务恢复（从不拒绝、计入配额与 floor），
+   之后任何类别的新预留统一 fail closed。
 8. **窗口完整性**：阶段环、采样与信号历史均报告窗口是否完整；被覆盖或早于记录开始的部分写为 WINDOW_GAP /
    WINDOW_BEFORE_RECORDING_START，不以较短窗口冒充完整。
 9. **接线与门控**：仅 `RuntimeDiagnostics.enabled()` 且完整 H53 构建时由 Host `onCreate` 启动（进程级、幂等、在自身 worker 上初始化），
@@ -78,3 +82,4 @@
 - 2026-12-04：Claude 建立（Proposed），按 AUTHORIZATION.txt 修正方案中的预算、原日志与抓包报头要求。
 - 2026-12-04：按 S1–S8 实现与各轮独立审查整改更新决策 3–8（既有生产者预算、helper 输出确认、进程级单飞、抓包细节、门禁、窗口完整性、接线）。
 - 2026-12-05：按 S7 早审与 S8 启动竞态整改更新决策 5、7（仅目标/auxdata/不可变段/启动退出确认/独立 capture 库；内存先行发布）。候选身份 45/1.2.13-FORENSICS 见 docs/FORENSICS-45-20261205.md。
+- 2026-12-05：按父会话对 902ae8f 的最终复审更新决策 5、7（有界钉住与预留、债务先于分配、无锁事实前端、排队代次即时前端、内核统计状态）。

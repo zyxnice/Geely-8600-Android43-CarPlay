@@ -19,6 +19,13 @@ interface PrivilegedEvidence {
      * by an open reservation of [maxBytes]). Returns a status line; never throws.
      */
     fun snapshot(outputDirectory: File, pid: Int, tids: List<Int>, maxBytes: Long, deadlineMillis: Long): String
+
+    /**
+     * True once no external writer started by [snapshot] can still be running (the process-wide OEM
+     * call returned, i.e. the helper process exited). Output of a call that returned
+     * `TIMEOUT:writer_unconfirmed` stays withheld (and reserved) until this is true.
+     */
+    fun writerIdle(): Boolean = true
 }
 
 /** Header-only packet ring (S7). Implementations must bound their own time. */
@@ -56,6 +63,8 @@ data class RecorderSettings(
     val sampleHistory: Int = 600,
     val logcatTimeoutMs: Long = 3_000L,
     val helperDeadlineMs: Long = 5_000L,
+    /** At stop, how long to wait for an unconfirmed helper writer before leaving its output withheld. */
+    val withheldShutdownWaitNs: Long = 12_000_000_000L,
     val stackTimeoutMs: Long = 500L,
     val maxIncidentsKept: Int = 20,
 )
@@ -106,6 +115,10 @@ class IncidentRecorder(
     private var lastMediaRestoreNs = 0L
     private var open: OpenIncident? = null
     private var serial = 0
+    /** Helper outputs whose writer exit is not yet confirmed (outside any bundle, still reserved). */
+    private class Withheld(val directory: File, val hold: Reservation, val phase: String, val notBeforeNs: Long = 0L)
+    private val withheld = ArrayList<Withheld>()
+    val withheldCount: Int get() = withheld.size
     var committedCount = 0; private set
     var incompleteCount = 0; private set
     var skippedCount = 0; private set
@@ -203,6 +216,7 @@ class IncidentRecorder(
     fun tick() {
         val now = monotonic()
         processPending()
+        releaseWithheld()
         if (lastSampleNs == Long.MIN_VALUE || now - lastSampleNs >= sampleInterval()) {
             lastSampleNs = now
             sampleOnce(now)
@@ -218,6 +232,13 @@ class IncidentRecorder(
     fun shutdown(reason: String) {
         processPending()
         open?.let { close(it, reason) }
+        // Bounded wait for unconfirmed writers (the helper hard-halts at its own deadline <= 10 s).
+        val end = monotonic() + settings.withheldShutdownWaitNs
+        while (withheld.isNotEmpty() && monotonic() < end) {
+            releaseWithheld()
+            if (withheld.isNotEmpty()) Thread.sleep(50)
+        }
+        withheld.forEach { emergency.write(wall(), "HELPER_OUTPUT_STILL_UNCONFIRMED_AT_STOP ${it.directory.name}") }
         flushBlackBox()
     }
 
@@ -315,6 +336,44 @@ class IncidentRecorder(
         open = null
     }
 
+    /** Deletes withheld helper outputs once their writer is observed gone, then releases their budget. */
+    private fun releaseWithheld() {
+        if (withheld.isEmpty()) return
+        if (privileged?.writerIdle() != true) return
+        val now = monotonic()
+        val ready = withheld.filter { now >= it.notBeforeNs }
+        ready.forEach {
+            FileSafety.deleteOwned(it.directory)
+            it.hold.release()
+            emergency.write(wall(), "HELPER_OUTPUT_RELEASED_AFTER_WRITER_EXIT ${it.directory.name} phase=${it.phase}")
+        }
+        withheld.removeAll(ready)
+    }
+
+    /**
+     * Startup: helper outputs left by an earlier generation. If no writer can still run they are removed
+     * (owned names only); otherwise they are re-reserved at their maximum and withheld like above.
+     */
+    fun adoptLeftoverHelperOutputs() {
+        val leftovers = store.helperOut.listFiles()?.filter { OwnedNames.helperOutput.matches(it.name) && !FileSafety.isSymlink(it) }.orEmpty()
+        for (directory in leftovers) {
+            if (privileged?.writerIdle() != false) {
+                FileSafety.deleteOwned(directory)
+                emergency.write(wall(), "HELPER_OUTPUT_LEFTOVER_REMOVED ${directory.name}")
+                continue
+            }
+            val hold = store.reserve(HELPER_MAX_BYTES + (HELPER_MAX_FILES + 1) * store.blockBytes, listOf(directory), "helper:leftover").reservation
+            if (hold != null) withheld += Withheld(directory, hold, "leftover")
+            else emergency.write(wall(), "HELPER_OUTPUT_LEFTOVER_UNRESERVED ${directory.name} refusal=${store.lastRefusal}")
+        }
+    }
+
+    private fun randomHex(): String {
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    }
+
     /** Freeze one phase of the incident. All copies are raw; failures are recorded, never hidden. */
     private fun freeze(incident: OpenIncident, phase: String, sinceNs: Long) {
         val bundle = incident.bundle
@@ -358,14 +417,30 @@ class IncidentRecorder(
         if (helper == null) bundle.note("$phase/helper", "UNAVAILABLE", "no_privileged_backend")
         else {
             val budget = minOf(bundle.remainingBytes / 3, HELPER_MAX_BYTES)
-            val out = bundle.prepareExternalDirectory("$phase/helper", budget, HELPER_MAX_FILES)
-            if (out != null) {
-                val status = runCatching {
+            // The helper writes ONLY into a fresh store area reserved here, never into the bundle.
+            val out = File(store.helperOut, "out-" + randomHex())
+            val hold = store.reserve(budget + (HELPER_MAX_FILES + 1) * store.blockBytes, listOf(out), "helper:$phase").reservation
+            if (hold == null) bundle.note("$phase/helper", "TRUNCATED_QUOTA", "helper_reservation_refused:${store.lastRefusal}")
+            else {
+                val prepared = runCatching { hold.mkdirs(out) }
+                val status = if (prepared.isFailure) "ERROR:prepare_${prepared.exceptionOrNull()!!.javaClass.simpleName}" else runCatching {
                     helper.snapshot(out, myPid(), probes.map { it.state().nativeTid }.filter { it >= 0 }, budget, settings.helperDeadlineMs)
                 }.getOrElse { "ERROR:${it.javaClass.simpleName}" }
                 bundle.note("$phase/helper", if (status.startsWith("OK")) "OK" else "DEGRADED", status)
-                // Register what the external writer actually left, under the same hard caps.
-                bundle.finalizeExternalDirectory("$phase/helper", out, budget, HELPER_MAX_FILES, writerConfirmedDone = !status.startsWith("TIMEOUT"))
+                val unconfirmed = status == "TIMEOUT:writer_unconfirmed"
+                val transportFailed = status.startsWith("ERROR:transport_")
+                if (unconfirmed || transportFailed) {
+                    // Exit not confirmed: the directory may still change. Keep it OUT of the bundle and keep
+                    // its reservation until the writer is observed gone (flight ended) and, after a transport
+                    // failure, also until the helper's own hard deadline has passed.
+                    val notBefore = if (transportFailed) monotonic() + (settings.helperDeadlineMs + 2_000L) * 1_000_000L else 0L
+                    withheld += Withheld(out, hold, phase, notBefore)
+                    bundle.note("$phase/helper", "WITHHELD_UNCONFIRMED_WRITER", "kept_outside_bundle=${out.name}")
+                } else {
+                    bundle.adoptExternalDirectory("$phase/helper", out, budget, HELPER_MAX_FILES)
+                    if (out.exists()) FileSafety.deleteOwned(out)
+                    hold.release()
+                }
             }
         }
         val packets = capture

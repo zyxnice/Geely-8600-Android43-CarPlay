@@ -54,7 +54,7 @@ public final class GeelyForensicsHelper {
                 throw new IOException("forensics_mode");
             GeelyForensicsPolicy.Snapshot request = GeelyForensicsPolicy.Snapshot.parse(arguments, SystemClock.elapsedRealtime());
             haltAtElapsed = request.deadline;
-            line = GeelyForensicsPolicy.OK_TOKEN + snapshot(request);
+            line = token(snapshot(request));
         } catch (Throwable failure) {
             line = GeelyForensicsPolicy.FAILED_TOKEN + GeelyForensicsPolicy.reason(failure, "forensics_helper_failure");
         }
@@ -63,7 +63,20 @@ public final class GeelyForensicsHelper {
         System.exit(0);
     }
 
-    private static String snapshot(GeelyForensicsPolicy.Snapshot request) throws Exception {
+    /**
+     * OK only if the status file and at least one evidence file were written without any failure;
+     * DEGRADED keeps the first failure; FAILED when cancelled, the status file failed, or nothing was
+     * written. Never reports an unwritten result as success.
+     */
+    static String token(GeelyForensicsSnapshot.Persisted result) {
+        if (result.cancelled) return GeelyForensicsPolicy.FAILED_TOKEN + "forensics_cancelled";
+        if (!result.statusWritten) return GeelyForensicsPolicy.FAILED_TOKEN + "status_write_" + result.statusFailure;
+        if (result.items > 0 && result.evidenceFiles() == 0) return GeelyForensicsPolicy.FAILED_TOKEN + "no_evidence_written";
+        if (result.failures > 0) return GeelyForensicsPolicy.DEGRADED_TOKEN + result.summary() + " first_failure=" + result.firstFailure;
+        return GeelyForensicsPolicy.OK_TOKEN + result.summary();
+    }
+
+    private static GeelyForensicsSnapshot.Persisted snapshot(final GeelyForensicsPolicy.Snapshot request) throws Exception {
         verifyLease(request);
         String boot = text("/proc/sys/kernel/random/boot_id", 64);
         if (!request.boot.equals(boot)) throw new IOException("forensics_boot_changed");
@@ -86,11 +99,18 @@ public final class GeelyForensicsHelper {
 
         // The app deletes the lease when it stops waiting: then nothing may be written any more.
         verifyLease(request);
-        String groups = statusLine("/proc/self/status", "Groups:");
         dropTo(request.appUid);
+        // Sampled AFTER the drop (supplementary groups are not cleared on API 18 Java; recorded as found).
+        String groups = statusLine("/proc/self/status", "Groups:");
         String preamble = "mode=snapshot uid=" + Process.myUid() + " groups_after_drop=" + groups
                 + " pid=" + request.pid + " tids=" + request.tids.length + " collected_bytes=" + snapshot.collectedBytes() + "\n";
-        return snapshot.persist(output, NoFollowWriter.INSTANCE, preamble);
+        // Re-checked before every file: a cancelled request stops creating files at once.
+        return snapshot.persist(output, NoFollowWriter.INSTANCE, preamble, new GeelyForensicsSnapshot.Guard() {
+            @Override public boolean proceed() {
+                try { verifyLease(request); return true; }
+                catch (IOException cancelled) { return false; }
+            }
+        });
     }
 
     static void verifyLease(GeelyForensicsPolicy.Snapshot request) throws IOException {
@@ -110,9 +130,9 @@ public final class GeelyForensicsHelper {
         try {
             for (String line : text(path, 4096).split("\n"))
                 if (line.startsWith(prefix)) return line.substring(prefix.length()).trim().replace('\t', ' ').replace(' ', ',');
-            return "MISSING";
+            return "UNKNOWN_MISSING";
         } catch (IOException failure) {
-            return "UNREADABLE";
+            return "UNKNOWN_UNREADABLE";
         }
     }
 

@@ -158,6 +158,25 @@ class IncidentBundle internal constructor(
     }
 
     /**
+     * Moves a directory written by an external writer whose exit WAS confirmed (from the store's helper
+     * area) into this bundle at [relative], claiming its caps on this bundle's reservation first, then
+     * registers it like [finalizeExternalDirectory]. On any refusal the source is left for the caller
+     * to delete and the reason is noted; nothing outside the bundle is published.
+     */
+    fun adoptExternalDirectory(relative: String, source: File, maxBytes: Long, maxFiles: Int) {
+        if (FileSafety.isSymlink(source) || !source.isDirectory) {
+            note(relative, "INVALID", "external_source_missing_or_link")
+            return
+        }
+        val directory = prepareExternalDirectory(relative, maxBytes, maxFiles) ?: return
+        if (!(directory.delete() || !directory.exists()) || !source.renameTo(directory)) {
+            note(relative, "ADOPT_FAILED", "rename_into_bundle_failed")
+            return
+        }
+        finalizeExternalDirectory(relative, directory, maxBytes, maxFiles, writerConfirmedDone = true)
+    }
+
+    /**
      * Bounded finalization of a directory written by an external writer (the root helper) after the
      * writer returned. Never follows links: symbolic links and non-regular entries are removed;
      * files beyond [maxFiles] or beyond [maxBytes] in total (name order) are removed; every kept

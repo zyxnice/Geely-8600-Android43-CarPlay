@@ -22,6 +22,8 @@ class GeelyForensicsBackends(
         fun snapshot(output: File, pid: Int, tids: IntArray, maxBytes: Long, timeoutMillis: Long): String
         /** Capture launcher over the same bridge; [library] is the installed libdiplay_forensics.so. */
         fun captureLauncher(privateDirectory: File, library: String): GeelyPacketCapture.Launcher
+        /** No OEM call of this process in flight (process-wide, across bridge instances). */
+        fun writerIdle(): Boolean = GeelyForensicsBridge.flightIdle()
     }
 
     private class BridgeAdapter(private val bridge: GeelyForensicsBridge) : Bridge {
@@ -54,20 +56,40 @@ class GeelyForensicsBackends(
     private val lock = Any()
     private var opened: Bridge? = null
 
-    /** One bridge per backends instance (helper asset extracted once, single-flight shared). */
-    private fun bridge(context: Context): Bridge = synchronized(lock) { opened ?: openBridge(context).also { opened = it } }
+    /** A bridge that cannot be used; every call reports [reason]. */
+    private class Unusable(private val reason: String) : Bridge {
+        override fun status() = reason
+        override fun snapshot(output: File, pid: Int, tids: IntArray, maxBytes: Long, timeoutMillis: Long) = reason
+        override fun captureLauncher(privateDirectory: File, library: String): GeelyPacketCapture.Launcher = error(reason)
+    }
+
+    /**
+     * One bridge per backends instance (helper asset extracted once; the in-flight slot is process-wide).
+     * The helper's program files (dex copy + temporary, VM cache, leases) are code, OUTSIDE the
+     * diagnostic cap, but they must not break the partition floor: the asset is at most
+     * [PROGRAM_AREA_MARGIN_BYTES]/3 (bridge limit 4 MiB) and the check reserves room for the installed
+     * dex, its temporary copy and a VM cache of the same order. This is a floor margin, not a claimed
+     * VM-cache bound; the real size is reported in the capabilities (programAreaBytes).
+     */
+    private fun bridge(context: Context, store: ForensicsStore): Bridge = synchronized(lock) {
+        opened ?: run {
+            val refusal = store.checkOutsideBudget(PROGRAM_AREA_MARGIN_BYTES)
+            if (refusal != null) Unusable("UNAVAILABLE:program_area_$refusal") else openBridge(context)
+        }.also { opened = it }
+    }
 
     override fun privileged(context: Context, store: ForensicsStore): PrivilegedEvidence {
-        val bridge = bridge(context)
+        val bridge = bridge(context, store)
         return object : PrivilegedEvidence {
             override fun status(): String = bridge.status()
             override fun snapshot(outputDirectory: File, pid: Int, tids: List<Int>, maxBytes: Long, deadlineMillis: Long): String =
                 bridge.snapshot(outputDirectory, pid, tids.toIntArray(), maxBytes, deadlineMillis)
+            override fun writerIdle(): Boolean = bridge.writerIdle()
         }
     }
 
     override fun capture(context: Context, store: ForensicsStore): ManagedCapture {
-        val bridge = bridge(context)
+        val bridge = bridge(context, store)
         val status = bridge.status()
         if (status != "OK") return UnavailableCapture(status)
         val library = File(context.applicationInfo.nativeLibraryDir ?: "", "libdiplay_forensics.so").path
@@ -75,7 +97,10 @@ class GeelyForensicsBackends(
     }
 
     companion object {
-        /** Module-owned program files (helper dex, its dalvik-cache, leases): counted, never deleted by the store. */
+        /** Floor check for the helper program area (3 x the 4 MiB asset limit), see [bridge]. */
+        const val PROGRAM_AREA_MARGIN_BYTES = 12L * 1024 * 1024
+
+        /** Module-owned program files (helper dex, its dalvik-cache, leases): code, not diagnostic data. */
         fun privateDirectory(filesDir: File): File = File(filesDir, "geely-forensics")
     }
 }

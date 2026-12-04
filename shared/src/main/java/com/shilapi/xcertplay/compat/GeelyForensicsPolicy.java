@@ -22,12 +22,18 @@ final class GeelyForensicsPolicy {
     static final int MAX_TIDS = 16;
     static final String OK_TOKEN = "GEELY_FORENSICS_OK:";
     static final String FAILED_TOKEN = "GEELY_FORENSICS_FAILED:";
+    static final String DEGRADED_TOKEN = "GEELY_FORENSICS_DEGRADED:";
 
     static final Pattern NONCE = Pattern.compile("[a-f0-9]{32}");
     static final Pattern BOOT_ID = Pattern.compile("[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}");
-    /** The ONLY writable target: a helper directory inside an open (uncommitted) incident bundle. */
+    /**
+     * The ONLY writable target: a fresh helper output directory of the forensics store
+     * (files/forensics/helper/out-<nonce>), reserved by the app before the call. It is moved into an
+     * incident only after the writer's exit was confirmed, so a published bundle never contains a
+     * directory a still-running helper could change.
+     */
     static final Pattern SNAPSHOT_OUTPUT = Pattern.compile(
-            Pattern.quote(APP_FILES + "/forensics/incidents/") + "\\.tmp-incident-[0-9]{13}-[0-9]{1,6}/(early|final)/helper");
+            Pattern.quote(APP_FILES + "/forensics/helper/") + "out-[0-9a-f]{32}");
 
     private GeelyForensicsPolicy() { }
 

@@ -30,7 +30,15 @@ public final class GeelyForensicsBridge {
     static final long WAIT_MARGIN_MS = 1_000L;
     static final long MIN_WINDOW_MS = 2_000L;
     static final int MAX_ASSET_BYTES = 4 * 1024 * 1024;
+    /** After cancelling (lease deleted), how long to wait for the helper's exit to be confirmed. */
+    static final long CONFIRM_GRACE_MS = 2_000L;
     private static final SecureRandom RANDOM = new SecureRandom();
+    /**
+     * ONE in-flight OEM call per process, shared by every Bridge instance and runtime generation: a
+     * Binder call that never returns keeps it busy, so no further waiting threads are ever created.
+     */
+    private static final AtomicBoolean FLIGHT = new AtomicBoolean();
+    private static final Object IDLE = new Object();
 
     interface Transport {
         String execute(String command) throws IOException;
@@ -50,7 +58,6 @@ public final class GeelyForensicsBridge {
     private final String bootId;
     private final int appUid;
     private final String status;
-    private final AtomicBoolean inFlight = new AtomicBoolean();
 
     GeelyForensicsBridge(File privateDirectory, Transport transport, Clock clock, String bootId, int appUid, String status) {
         this.privateDirectory = privateDirectory;
@@ -91,12 +98,14 @@ public final class GeelyForensicsBridge {
 
     /**
      * Requests one snapshot into [output] (an open incident's helper directory). Returns
-     * {@code OK:<summary>}, {@code FAILED:<reason>}, {@code TIMEOUT:<reason>}, {@code SKIPPED:<reason>},
+     * {@code OK:<summary>}, {@code DEGRADED:<summary> first_failure=..}, {@code FAILED:<reason>},
+     * {@code TIMEOUT:writer_stopped} (cancelled, exit confirmed), {@code TIMEOUT:writer_unconfirmed}
+     * (cancelled, exit NOT confirmed: the directory may still change), {@code SKIPPED:<reason>},
      * {@code UNAVAILABLE:<reason>} or {@code ERROR:<reason>}; never throws.
      */
     public String snapshot(File output, int pid, int[] tids, long maxBytes, long timeoutMillis) {
         if (!"OK".equals(status)) return status;
-        if (!inFlight.compareAndSet(false, true)) return "SKIPPED:bridge_busy";
+        if (!FLIGHT.compareAndSet(false, true)) return "SKIPPED:bridge_busy";
         boolean handedOff = false;
         File lease = null;
         try {
@@ -121,8 +130,8 @@ public final class GeelyForensicsBridge {
                     catch (Throwable failure) { result.set(failure); }
                     finally {
                         ownedLease.delete();
-                        inFlight.set(false);
                         done.countDown();
+                        endFlight();
                     }
                 }
             }, "geely-forensics-bridge");
@@ -130,24 +139,67 @@ public final class GeelyForensicsBridge {
             handedOff = true;
             call.start();
             long wait = deadline - clock.elapsedRealtime() + WAIT_MARGIN_MS;
+            boolean interrupted = false;
             boolean finished;
             try { finished = done.await(Math.max(0, wait), TimeUnit.MILLISECONDS); }
-            catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); finished = false; }
+            catch (InterruptedException stop) { interrupted = true; finished = false; }
             if (!finished) {
-                // Cancel: the helper re-checks the lease before it creates any file.
+                // Cancel: the helper re-checks the lease before EVERY file it creates. Then wait a bounded
+                // grace for the call to return (the OEM daemon returns only after the child exited).
                 lease.delete();
-                return "TIMEOUT:bridge_wait";
+                boolean stopped = awaitLatch(done, CONFIRM_GRACE_MS);
+                if (interrupted) Thread.currentThread().interrupt();
+                return stopped ? "TIMEOUT:writer_stopped" : "TIMEOUT:writer_unconfirmed";
             }
+            if (interrupted) Thread.currentThread().interrupt();
             Object value = result.get();
-            if (value instanceof Throwable) return "ERROR:" + GeelyForensicsPolicy.reason((Throwable) value, value.getClass().getSimpleName());
+            // The Binder call failed: the helper child's exit is NOT observed (only its own hard deadline bounds it).
+            if (value instanceof Throwable) return "ERROR:transport_" + GeelyForensicsPolicy.reason((Throwable) value, "failure");
             return parse((String) value);
         } catch (Exception failure) {
             return "ERROR:" + GeelyForensicsPolicy.reason(failure, failure.getClass().getSimpleName());
         } finally {
             if (!handedOff) {
                 if (lease != null) lease.delete();
-                inFlight.set(false);
+                endFlight();
             }
+        }
+    }
+
+    private static boolean awaitLatch(CountDownLatch latch, long millis) {
+        long end = System.nanoTime() + millis * 1_000_000L;
+        boolean interrupted = false;
+        try {
+            for (;;) {
+                long left = end - System.nanoTime();
+                try { return latch.await(Math.max(0, left), TimeUnit.NANOSECONDS); }
+                catch (InterruptedException stop) { interrupted = true; }
+            }
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt();
+        }
+    }
+
+    private static void endFlight() {
+        synchronized (IDLE) {
+            FLIGHT.set(false);
+            IDLE.notifyAll();
+        }
+    }
+
+    /** True when no OEM call of this process is in flight (a previous helper's exit was observed). */
+    public static boolean flightIdle() { return !FLIGHT.get(); }
+
+    /** Waits up to [millis] for the process-wide flight to end. */
+    public static boolean awaitIdle(long millis) {
+        long end = System.nanoTime() + millis * 1_000_000L;
+        synchronized (IDLE) {
+            while (FLIGHT.get()) {
+                long left = (end - System.nanoTime()) / 1_000_000L;
+                if (left <= 0) return false;
+                try { IDLE.wait(left); } catch (InterruptedException stop) { Thread.currentThread().interrupt(); return !FLIGHT.get(); }
+            }
+            return true;
         }
     }
 
@@ -190,21 +242,21 @@ public final class GeelyForensicsBridge {
 
     /** Bounded single-flight raw call; returns the raw output, or TIMEOUT:/SKIPPED:/ERROR: text. */
     private String call(final String command, long waitMillis) {
-        if (!inFlight.compareAndSet(false, true)) return "SKIPPED:bridge_busy";
+        if (!FLIGHT.compareAndSet(false, true)) return "SKIPPED:bridge_busy";
         final AtomicReference<Object> result = new AtomicReference<Object>();
         final CountDownLatch done = new CountDownLatch(1);
         Thread worker = new Thread(new Runnable() {
             @Override public void run() {
                 try { result.set(transport.execute(command)); }
                 catch (Throwable failure) { result.set(failure); }
-                finally { inFlight.set(false); done.countDown(); }
+                finally { done.countDown(); endFlight(); }
             }
         }, "geely-forensics-bridge");
         worker.setDaemon(true);
         try {
             worker.start();
         } catch (Throwable failure) {
-            inFlight.set(false);
+            endFlight();
             return "ERROR:thread_start";
         }
         boolean finished;
@@ -262,12 +314,16 @@ public final class GeelyForensicsBridge {
         public synchronized long counter() { return counter; }
     }
 
-    boolean inFlightForTest() { return inFlight.get(); }
+    boolean inFlightForTest() { return FLIGHT.get(); }
 
     static String parse(String output) {
         String captured = output == null ? "" : output;
-        Matcher ok = Pattern.compile(Pattern.quote(GeelyForensicsPolicy.OK_TOKEN) + "(files=[0-9]{1,3} bytes=[0-9]{1,9} items=[0-9]{1,3})").matcher(captured);
+        String summary = "(files=[0-9]{1,3} bytes=[0-9]{1,9} items=[0-9]{1,3} truncated=[0-9]{1,3} skipped=[0-9]{1,3}";
+        Matcher ok = Pattern.compile(Pattern.quote(GeelyForensicsPolicy.OK_TOKEN) + summary + ")").matcher(captured);
         if (ok.find()) return "OK:" + ok.group(1);
+        Matcher degraded = Pattern.compile(Pattern.quote(GeelyForensicsPolicy.DEGRADED_TOKEN) + summary
+                + " first_failure=[A-Za-z0-9_.-]{1,64}:[a-z_]{1,48})").matcher(captured);
+        if (degraded.find()) return "DEGRADED:" + degraded.group(1);
         Matcher failed = Pattern.compile(Pattern.quote(GeelyForensicsPolicy.FAILED_TOKEN) + "([a-z_]{1,64})").matcher(captured);
         if (failed.find()) return "FAILED:" + failed.group(1);
         return "FAILED:no_verified_response_" + (captured.isEmpty() ? "empty" : "unparsed_" + captured.length());

@@ -27,7 +27,7 @@ public class GeelyForensicsHelperTest {
     private static final String NONCE = "0123456789abcdef0123456789abcdef";
     private static final String BOOT = "01234567-89ab-cdef-0123-456789abcdef";
     private static final String OUTPUT = GeelyForensicsPolicy.APP_FILES
-            + "/forensics/incidents/.tmp-incident-1796400000000-123456/early/helper";
+            + "/forensics/helper/out-00112233445566778899aabbccddeeff";
     @Rule public TemporaryFolder folder = new TemporaryFolder();
 
     private static String[] valid(long now) {
@@ -64,11 +64,13 @@ public class GeelyForensicsHelperTest {
         assertRejected("forensics_max_bytes", replace(valid(1_000), 9, "100"));
         assertRejected("forensics_max_files", replace(valid(1_000), 10, "33"));
         for (String output : new String[] {
-                GeelyForensicsPolicy.APP_FILES + "/forensics/incidents/incident-1796400000000-1/early/helper", // committed
-                GeelyForensicsPolicy.APP_FILES + "/forensics/incidents/.tmp-incident-1796400000000-1/early/helper/x",
-                GeelyForensicsPolicy.APP_FILES + "/forensics/incidents/.tmp-incident-1796400000000-1/late/helper",
-                GeelyForensicsPolicy.APP_FILES + "/forensics/incidents/.tmp-incident-1796400000000-1/../../../../x/early/helper",
-                "/data/local/tmp/forensics/incidents/.tmp-incident-1796400000000-1/early/helper",
+                GeelyForensicsPolicy.APP_FILES + "/forensics/incidents/.tmp-incident-1796400000000-1/early/helper", // bundles: never
+                GeelyForensicsPolicy.APP_FILES + "/forensics/incidents/incident-1796400000000-1/early/helper",
+                GeelyForensicsPolicy.APP_FILES + "/forensics/helper/out-00112233445566778899aabbccddeeff/x",
+                GeelyForensicsPolicy.APP_FILES + "/forensics/helper/out-00112233445566778899AABBCCDDEEFF",
+                GeelyForensicsPolicy.APP_FILES + "/forensics/helper/out-0011",
+                GeelyForensicsPolicy.APP_FILES + "/forensics/helper/../capture/out-00112233445566778899aabbccddeeff",
+                "/data/local/tmp/forensics/helper/out-00112233445566778899aabbccddeeff",
                 OUTPUT + "/",
         }) assertRejected("forensics_output_path", replace(valid(1_000), 8, output));
     }
@@ -102,7 +104,7 @@ public class GeelyForensicsHelperTest {
         GeelyForensicsSnapshot snapshot = new GeelyForensicsSnapshot(env, maxBytes, 32, Long.MAX_VALUE);
         snapshot.collect(77, new int[] {77});
         File out = folder.newFolder("out");
-        String summary = snapshot.persist(out, new ExclusiveWriter(), "pre\n");
+        String summary = snapshot.persist(out, new ExclusiveWriter(), "pre\n", () -> true).summary();
 
         long total = 0;
         for (File file : out.listFiles()) total += file.length();
@@ -130,7 +132,7 @@ public class GeelyForensicsHelperTest {
         GeelyForensicsSnapshot snapshot = new GeelyForensicsSnapshot(env, 1024 * 1024, 3, Long.MAX_VALUE);
         snapshot.collect(5, new int[] {5, 6, 7, 8});
         File out = folder.newFolder("out");
-        String summary = snapshot.persist(out, new ExclusiveWriter(), "");
+        String summary = snapshot.persist(out, new ExclusiveWriter(), "", () -> true).summary();
         assertEquals(3, out.listFiles().length);
         assertTrue(new File(out, "helper-status.txt").isFile());
         String status = new String(Files.readAllBytes(new File(out, "helper-status.txt").toPath()), "UTF-8");
@@ -147,7 +149,7 @@ public class GeelyForensicsHelperTest {
         snapshot.collect(5, new int[] {5});
         assertTrue(env.commands.isEmpty());
         File out = folder.newFolder("out");
-        snapshot.persist(out, new ExclusiveWriter(), "");
+        snapshot.persist(out, new ExclusiveWriter(), "", () -> true);
         String status = new String(Files.readAllBytes(new File(out, "helper-status.txt").toPath()), "UTF-8");
         assertTrue(status, status.contains("thread-5.txt SKIPPED deadline"));
         assertTrue(status, status.contains("proc-net.txt SKIPPED deadline"));
@@ -159,7 +161,7 @@ public class GeelyForensicsHelperTest {
         snapshot.collect(5, new int[0]);
         File out = folder.newFolder("out");
         write(new File(out, "dmesg.txt"), "planted"); // O_EXCL: an existing entry is never opened
-        String summary = snapshot.persist(out, new ExclusiveWriter(), "");
+        String summary = snapshot.persist(out, new ExclusiveWriter(), "", () -> true).summary();
         assertEquals("planted", new String(Files.readAllBytes(new File(out, "dmesg.txt").toPath()), "UTF-8"));
         String status = new String(Files.readAllBytes(new File(out, "helper-status.txt").toPath()), "UTF-8");
         assertTrue(status, status.contains("dmesg.txt OK bytes=0 source_bytes=0 WRITE_ERROR:create_refused"));
@@ -198,7 +200,9 @@ public class GeelyForensicsHelperTest {
     }
 
     @Test public void outputTokensAreParsedStrictly() {
-        assertEquals("OK:files=3 bytes=10 items=2", GeelyForensicsBridge.parse("x\nGEELY_FORENSICS_OK:files=3 bytes=10 items=2\n"));
+        assertEquals("OK:files=3 bytes=10 items=2 truncated=0 skipped=1",
+                GeelyForensicsBridge.parse("x\nGEELY_FORENSICS_OK:files=3 bytes=10 items=2 truncated=0 skipped=1\n"));
+        assertEquals("FAILED:no_verified_response_unparsed_42", GeelyForensicsBridge.parse("GEELY_FORENSICS_OK:files=0 bytes=0 items=4"));
         assertEquals("FAILED:forensics_pid_uid", GeelyForensicsBridge.parse("GEELY_FORENSICS_FAILED:forensics_pid_uid\n"));
         assertEquals("FAILED:no_verified_response_empty", GeelyForensicsBridge.parse(""));
         assertEquals("FAILED:no_verified_response_unparsed_9", GeelyForensicsBridge.parse("Segfault\n"));
@@ -214,10 +218,10 @@ public class GeelyForensicsHelperTest {
                 assertEquals(1, leases.length);
                 leaseSeen.set(new String(Files.readAllBytes(leases[0].toPath()), "US-ASCII"));
                 assertTrue(command.contains("snapshot-" + leaseSeen.get() + ".lease"));
-                return "GEELY_FORENSICS_OK:files=2 bytes=99 items=1\n";
+                return "GEELY_FORENSICS_OK:files=2 bytes=99 items=1 truncated=0 skipped=0\n";
             }
         });
-        assertEquals("OK:files=2 bytes=99 items=1", bridge.snapshot(new File(OUTPUT), 4321, new int[] {4321}, 1 << 20, 5_000));
+        assertEquals("OK:files=2 bytes=99 items=1 truncated=0 skipped=0", bridge.snapshot(new File(OUTPUT), 4321, new int[] {4321}, 1 << 20, 5_000));
         assertTrue(leaseSeen.get().matches("[a-f0-9]{32}"));
         assertEquals(0, directory.listFiles().length);
         assertFalse(bridge.inFlightForTest());
@@ -235,10 +239,10 @@ public class GeelyForensicsHelperTest {
             }
         });
         long start = System.nanoTime();
-        String result = bridge.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 2_000); // window 2 s + 1 s margin
+        String result = bridge.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 2_000); // 2 s + 1 s margin + 2 s grace
         long waited = (System.nanoTime() - start) / 1_000_000;
-        assertEquals("TIMEOUT:bridge_wait", result);
-        assertTrue("waited " + waited, waited >= 2_900 && waited < 6_000);
+        assertEquals("TIMEOUT:writer_unconfirmed", result);
+        assertTrue("waited " + waited, waited >= 4_900 && waited < 8_000);
         assertTrue(entered.await(1, TimeUnit.SECONDS));
         assertEquals("lease removed at once so the helper writes nothing", 0, directory.listFiles().length);
         assertTrue(bridge.inFlightForTest());
@@ -254,7 +258,8 @@ public class GeelyForensicsHelperTest {
         GeelyForensicsBridge failing = bridge(directory, new GeelyForensicsBridge.Transport() {
             @Override public String execute(String command) throws IOException { throw new IOException("oem_bridge_denied"); }
         });
-        assertEquals("ERROR:oem_bridge_denied", failing.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 5_000));
+        assertEquals("transport failure: helper exit not observed", "ERROR:transport_oem_bridge_denied",
+                failing.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 5_000));
         assertEquals("ERROR:forensics_output_path",
                 failing.snapshot(folder.newFolder("elsewhere"), 4321, new int[0], 1 << 20, 5_000));
         assertEquals(0, directory.listFiles().length);
@@ -280,6 +285,121 @@ public class GeelyForensicsHelperTest {
         } catch (IOException expected) { assertEquals("helper_asset_format", expected.getMessage()); }
         assertArrayEquals("a rejected asset never replaces the installed one", dex, Files.readAllBytes(installed.toPath()));
         assertFalse(new File(directory, "helper.dex.tmp").exists());
+    }
+
+    // ---- INDEPENDENT-HELPER-REVIEW regressions ----------------------------------------------
+
+    /** P2-4: one in-flight OEM call per PROCESS, not per Bridge instance (runtime generations reopen it). */
+    @Test public void flightIsProcessWideAcrossBridgeInstances() throws Exception {
+        final CountDownLatch release = new CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
+        GeelyForensicsBridge.Transport stuck = command -> {
+            calls.incrementAndGet();
+            try { release.await(30, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            return "GEELY_FORENSICS_OK:files=1 bytes=1 items=1";
+        };
+        GeelyForensicsBridge first = bridge(folder.newFolder("a"), stuck);
+        GeelyForensicsBridge second = bridge(folder.newFolder("b"), stuck);
+        try {
+            assertTrue(first.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 2_000).startsWith("TIMEOUT:"));
+            assertEquals("SKIPPED:bridge_busy", second.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 2_000));
+            assertEquals("SKIPPED:bridge_busy", second.startCapture(
+                    new GeelyForensicsBridge.CaptureLease(folder.newFolder("c"), NONCE), "wlan0", 1 << 20,
+                    "/data/app-lib/" + GeelyForensicsPolicy.PACKAGE + "-1/libdiplay_forensics.so", 60_000));
+            assertEquals("at most one OEM call in flight", 1, calls.get());
+            assertEquals(1, liveBridgeThreads());
+        } finally {
+            release.countDown();
+            assertTrue(GeelyForensicsBridge.awaitIdle(5_000));
+        }
+    }
+
+    /** P2-2: nothing written, or no status file, is never OK. */
+    @Test public void persistResultIsStructuredAndFailuresAreNeverOk() throws Exception {
+        FakeEnv env = new FakeEnv(folder.newFolder("proc"));
+        env.outputs.put("/system/bin/dmesg", new GeelyForensicsSnapshot.Result("OK", bytes(100)));
+        GeelyForensicsSnapshot snapshot = new GeelyForensicsSnapshot(env, 1 << 20, 32, Long.MAX_VALUE);
+        snapshot.collect(5, new int[0]);
+
+        GeelyForensicsSnapshot.Persisted refused = snapshot.persist(folder.newFolder("o1"), file -> { throw new IOException("create_refused"); }, "", () -> true);
+        assertFalse(refused.statusWritten);
+        assertEquals(0, refused.files);
+        assertEquals("GEELY_FORENSICS_FAILED:status_write_create_refused", GeelyForensicsHelper.token(refused));
+
+        File o2 = folder.newFolder("o2");
+        GeelyForensicsSnapshot.Persisted onlyStatus = snapshot.persist(o2, file -> {
+            if (!file.getName().equals(GeelyForensicsSnapshot.STATUS_FILE)) throw new IOException("create_refused");
+            return new FileOutputStream(file);
+        }, "", () -> true);
+        assertTrue(onlyStatus.statusWritten);
+        assertEquals("GEELY_FORENSICS_FAILED:no_evidence_written", GeelyForensicsHelper.token(onlyStatus));
+        assertTrue(new String(Files.readAllBytes(new File(o2, "helper-status.txt").toPath()), "UTF-8").contains("WRITE_ERROR:create_refused"));
+
+        GeelyForensicsSnapshot.Persisted partial = snapshot.persist(folder.newFolder("o3"), file -> {
+            if (file.getName().equals("dmesg.txt")) return new OutputStream() {
+                @Override public void write(int b) throws IOException { throw new IOException("write_failed"); }
+                @Override public void write(byte[] b, int o, int l) throws IOException { throw new IOException("write_failed"); }
+            };
+            return new FileOutputStream(file);
+        }, "", () -> true);
+        String token = GeelyForensicsHelper.token(partial);
+        assertTrue(token, token.startsWith("GEELY_FORENSICS_DEGRADED:files=") && token.endsWith(" first_failure=dmesg.txt:write_failed"));
+        assertEquals("DEGRADED:" + token.substring("GEELY_FORENSICS_DEGRADED:".length()), GeelyForensicsBridge.parse(token + "\n"));
+
+        GeelyForensicsSnapshot.Persisted ok = snapshot.persist(folder.newFolder("o4"), new ExclusiveWriter(), "", () -> true);
+        assertTrue(GeelyForensicsHelper.token(ok), GeelyForensicsHelper.token(ok).startsWith("GEELY_FORENSICS_OK:files="));
+    }
+
+    /** P2-3 (helper side): the lease is re-checked before EVERY file; a cancelled run writes nothing more. */
+    @Test public void cancellationIsCheckedBeforeEachFileAndStopsAllFurtherWrites() throws Exception {
+        FakeEnv env = new FakeEnv(folder.newFolder("proc"));
+        GeelyForensicsSnapshot snapshot = new GeelyForensicsSnapshot(env, 1 << 20, 32, Long.MAX_VALUE);
+        snapshot.collect(5, new int[0]);
+        File out = folder.newFolder("out");
+        final java.util.concurrent.atomic.AtomicInteger checks = new java.util.concurrent.atomic.AtomicInteger();
+        GeelyForensicsSnapshot.Persisted cancelled = snapshot.persist(out, new ExclusiveWriter(), "", () -> checks.incrementAndGet() <= 1);
+        assertTrue(cancelled.cancelled);
+        assertEquals("exactly the file created before cancellation", 1, out.listFiles().length);
+        assertFalse(new File(out, GeelyForensicsSnapshot.STATUS_FILE).exists());
+        assertEquals("GEELY_FORENSICS_FAILED:forensics_cancelled", GeelyForensicsHelper.token(cancelled));
+    }
+
+    /** P2-3 (bridge side): after cancelling, exit is confirmed within a bounded grace or reported unconfirmed. */
+    @Test public void timeoutReportsWhetherTheWriterExitWasConfirmed() throws Exception {
+        File directory = folder.newFolder("geely-forensics");
+        final CountDownLatch release = new CountDownLatch(1);
+        GeelyForensicsBridge stuck = bridge(directory, command -> {
+            try { release.await(30, TimeUnit.SECONDS); } catch (InterruptedException ignored) { }
+            return "GEELY_FORENSICS_FAILED:forensics_cancelled";
+        });
+        try {
+            assertEquals("TIMEOUT:writer_unconfirmed", stuck.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 2_000));
+            assertFalse(GeelyForensicsBridge.flightIdle());
+        } finally {
+            release.countDown();
+        }
+        assertTrue(GeelyForensicsBridge.awaitIdle(5_000));
+
+        // A helper that notices the deleted lease and exits within the grace is a confirmed stop.
+        final File[] leaseDirectory = {folder.newFolder("geely-forensics-2")};
+        GeelyForensicsBridge cooperative = bridge(leaseDirectory[0], command -> {
+            long end = System.nanoTime() + 20_000_000_000L;
+            while (System.nanoTime() < end) {
+                File[] leases = leaseDirectory[0].listFiles();
+                if (leases != null && leases.length == 0) return "GEELY_FORENSICS_FAILED:forensics_cancelled";
+                try { Thread.sleep(20); } catch (InterruptedException ignored) { }
+            }
+            return "";
+        });
+        assertEquals("TIMEOUT:writer_stopped", cooperative.snapshot(new File(OUTPUT), 4321, new int[0], 1 << 20, 2_000));
+        assertTrue(GeelyForensicsBridge.flightIdle());
+    }
+
+    private static int liveBridgeThreads() {
+        int count = 0;
+        for (Thread thread : Thread.getAllStackTraces().keySet())
+            if (thread.isAlive() && thread.getName().equals("geely-forensics-bridge")) count++;
+        return count;
     }
 
     // ---- helpers ---------------------------------------------------------------------------

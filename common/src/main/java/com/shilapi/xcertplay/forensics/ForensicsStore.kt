@@ -70,6 +70,24 @@ fun interface FreeSpace {
 }
 
 /**
+ * An existing diagnostic writer outside the forensics store (e.g. files/logs) whose files are counted
+ * but never written or deleted by this module. Its charge is `max(actual, bound)`: [bound] is the size
+ * the producer can NORMALLY grow to under its own existing rules (derived from its source, per block
+ * size), so its future growth is already budgeted when forensics reserves space; a larger actual size
+ * (unexpected leftovers) is still counted in full. `bound = 0` means "count actual only" (an unbounded
+ * or disabled producer; see [note]).
+ */
+class ExternalProducer(
+    val name: String,
+    val paths: List<File>,
+    /** Normal upper bound for the given physical block size, in bytes. */
+    val bound: (blockBytes: Long) -> Long,
+    val note: String,
+) {
+    fun actual(blockBytes: Long): Long = paths.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) }
+}
+
+/**
  * Bytes promised to one writer. Paths in [ownedPaths] are excluded from the usage scan while the
  * reservation is open (so in-progress bytes are counted once, as the reserved amount).
  *
@@ -202,6 +220,8 @@ class ForensicsStore(
     private val countedExternal: List<File> = emptyList(),
     /** Upper bound on files+directories any single reservation may create. */
     private val maxEntriesPerReservation: Int = 512,
+    /** Existing producers charged as max(actual, normal bound) (see [ExternalProducer]). */
+    private val producers: List<ExternalProducer> = emptyList(),
 ) {
     private val lock = Any()
     /** Physical allocation unit used for every charge and scan (sane bounds if StatFs is odd). */
@@ -237,7 +257,29 @@ class ForensicsStore(
     /** Bytes currently charged: scan (minus open reservations' paths) + open reservations + external. */
     fun chargedBytes(): Long = synchronized(lock) { chargedLocked() }
 
-    fun externalBytes(): Long = countedExternal.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) }
+    fun externalBytes(): Long = countedExternal.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) } +
+        producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }
+
+    /** Growth existing producers may still realize (bound - actual): also kept off the free-space floor. */
+    fun producerHeadroomBytes(): Long = producers.sumOf { (it.bound(blockBytes) - it.actual(blockBytes)).coerceAtLeast(0) }
+
+    /** Per-producer accounting for the capability report. */
+    fun producerReport(): String = producers.joinToString(";") {
+        "${it.name}:actual=${it.actual(blockBytes)},bound=${it.bound(blockBytes)},${it.note}"
+    }
+
+    /**
+     * Free-space check for writes that are deliberately OUTSIDE the diagnostic budget (program code such
+     * as the helper dex and its VM cache): they must still leave the partition floor intact, after all
+     * open promises and producer headroom. Returns null if allowed, else the reason.
+     */
+    fun checkOutsideBudget(bytes: Long): String? = synchronized(lock) {
+        val available = runCatching { freeSpace.availableBytes() }.getOrDefault(-1L)
+        if (available < 0) return@synchronized "free_space_unknown"
+        val outstanding = open.values.sumOf { it.reservedBytes } + producerHeadroomBytes()
+        if (available - outstanding - bytes < budget.freeReserveBytes)
+            "LOW_SPACE:available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}" else null
+    }
 
     /**
      * Reserves [bytes] for [ownedPaths] (which must be inside [root]). Evicts lower-priority owned
@@ -276,7 +318,8 @@ class ForensicsStore(
         // can exceed its reservation, free space after all of them write is >= snapshot - promises
         // - request >= floor in every interleaving. Cost: bytes already written by still-open
         // reservations are counted twice, bounded by those reservations' size.
-        val outstanding = open.values.sumOf { it.reservedBytes }
+        // Existing producers' not-yet-realized normal growth will also consume this partition.
+        val outstanding = open.values.sumOf { it.reservedBytes } + producerHeadroomBytes()
         if (available - outstanding - bytes < budget.freeReserveBytes) {
             return RefusalReason.LOW_SPACE to
                 "available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}"

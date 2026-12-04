@@ -111,8 +111,15 @@ class ForensicsRuntime private constructor(
         val budget = ForensicsBudget.load(File(root, "config.properties"))
         val freeSpace = StatFsFreeSpace(filesDir)
         val logs = File(filesDir, "logs")
-        // files/logs (diplay.log etc.) and the helper's own program directory are counted, never deleted.
-        val store = ForensicsStore(root, budget, freeSpace, listOf(logs, GeelyForensicsBackends.privateDirectory(filesDir)))
+        // Existing diagnostic producers (files/logs, frame-trace, audio-captures) are charged at
+        // max(actual, normal bound) and never written or deleted here. The helper's program files
+        // (dex, VM cache, leases) are code, outside the diagnostic cap, but checked against the floor.
+        val external = runCatching { appContext.getExternalFilesDir(null) }.getOrNull()
+        val frameTrace = runCatching {
+            com.shilapi.xcertplay.compat.RuntimeDiagnostics.enabled() &&
+                com.shilapi.xcertplay.compat.GeelyMediaPerformance.load(appContext).stage == "B"
+        }.getOrDefault(true) // unknown -> assume the producer may run (charge its bound)
+        val store = ForensicsStore(root, budget, freeSpace, producers = LegacyProducers.of(filesDir, external, frameTrace))
         store.initialize()
         checkRunning()
         val recovery = store.recoverAfterRestart()
@@ -141,11 +148,13 @@ class ForensicsRuntime private constructor(
             capture = capture,
             capabilities = { JSONObject(capabilityReport.toString()).put("watchdogRunning", createdWatchdog?.running == true)
                 .put("droppedSignals", created.droppedSignals).put("generation", generation)
+                .put("withheldHelperOutputs", created.withheldCount)
                 .put("captureHeartbeat", heartbeat?.describe() ?: "NOT_RUNNING") },
             onJoinWindow = { waiting -> createdWatchdog?.let { if (waiting) it.noteWaitingForWifiJoin() else it.noteJoinWindowClosed() } },
         )
         created.wakeup = { worker?.let(LockSupport::unpark) }
         recorder = created
+        created.adoptLeftoverHelperOutputs()
         val hub = synchronized(OWNER_LOCK) {
             checkRunning()
             ForensicsHub.install(created).also { installation = it }
@@ -163,6 +172,8 @@ class ForensicsRuntime private constructor(
             .put("storeFreeReserveBytes", store.freeReserveBytes)
             .put("storeConfig", budget.configNote)
             .put("storeBlockBytes", store.blockBytes)
+            .put("legacyProducers", store.producerReport())
+            .put("programAreaBytes", "${FileSafety.sizeOf(GeelyForensicsBackends.privateDirectory(filesDir), blockBytes = store.blockBytes)} (code; outside the diagnostic cap, floor-checked)")
             .put("recovery", recovery.joinToString(";"))
             .put("emergencyLog", emergency.status)
             .put("blackBox", box.status)
@@ -191,6 +202,8 @@ class ForensicsRuntime private constructor(
 
     /** Snapshot of capability states for diagnostics export (worker-written, read anywhere). */
     fun capabilities(): JSONObject = JSONObject(capabilityReport.toString()).put("startup", startupStatus)
+        // Diagnostic read of a worker-owned count (an int field; a stale value is acceptable here).
+        .put("withheldHelperOutputs", recorder?.withheldCount ?: 0)
 
     companion object {
         private const val TAG = "DiPlayForensics"

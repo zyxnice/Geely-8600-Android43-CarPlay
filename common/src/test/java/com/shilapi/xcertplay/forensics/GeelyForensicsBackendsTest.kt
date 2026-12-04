@@ -3,6 +3,8 @@ package com.shilapi.xcertplay.forensics
 import android.content.Context
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -53,7 +55,9 @@ class GeelyForensicsBackendsTest {
         assertEquals(android.os.Process.myPid(), first.pid)
         assertTrue(first.maxBytes in 1..HELPER_MAX_BYTES)
         assertEquals(5_000L, first.timeout)
-        assertTrue("helper writes only into the open bundle: ${first.output}", first.output.path.contains("/.tmp-incident-") && first.output.path.endsWith("/early/helper"))
+        assertTrue("helper writes only into a reserved store helper area, never into a bundle: ${first.output}",
+            Regex(".*/forensics/helper/out-[0-9a-f]{32}$").matches(first.output.path))
+        assertFalse("adopted into the bundle after the writer returned", first.output.exists())
         assertEquals("[<c0>] sk_wait_data\n", File(bundle, "early/helper/thread-1.txt").readText())
         val manifest = JSONObject(File(bundle, "manifest.json").readText())
         assertTrue(manifest.toString(), problem(manifest, "early/helper")?.getString("status") == "OK")
@@ -145,6 +149,108 @@ class GeelyForensicsBackendsTest {
         val runtime = ForensicsRuntime.start(app, GeelyForensicsBackends { bridge })!!
         await { runtime.startupStatus == "RUNNING" }
         assertEquals("UNAVAILABLE:not_h53", runtime.capabilities().getString("capture"))
+    }
+
+    /** INDEPENDENT-HELPER-REVIEW P2-3: an unconfirmed writer's directory never enters a published bundle. */
+    @Test fun anUnconfirmedHelperWriterIsWithheldWithItsBudgetUntilItIsObservedGone() {
+        val release = CountDownLatch(1)
+        val idle = java.util.concurrent.atomic.AtomicBoolean(false)
+        val outputs = CopyOnWriteArrayList<File>()
+        val helper = object : PrivilegedEvidence {
+            override fun status() = "OK"
+            override fun snapshot(outputDirectory: File, pid: Int, tids: List<Int>, maxBytes: Long, deadlineMillis: Long): String {
+                outputs += outputDirectory
+                File(outputDirectory, "thread-1.txt").writeText("early bytes")
+                Thread {
+                    release.await(20, TimeUnit.SECONDS)
+                    File(outputDirectory, "late.txt").writeText("written after the caller gave up")
+                    idle.set(true)
+                }.start()
+                return "TIMEOUT:writer_unconfirmed"
+            }
+            override fun writerIdle() = idle.get()
+        }
+        val runtime = ForensicsRuntime.start(app, object : PrivilegedBackends {
+            override fun privileged(context: Context, store: ForensicsStore) = helper
+            override fun capture(context: Context, store: ForensicsStore): ManagedCapture? = null
+        })!!
+        await { runtime.startupStatus == "RUNNING" }
+        val incidents = File(app.filesDir, "forensics/incidents")
+        ForensicsHub.current()!!.sink.onTrigger(ForensicTrigger(TriggerKind.HANDLER_STALL, System.nanoTime(), 1, "test"))
+        await { File(incidents.listFiles()?.firstOrNull { it.name.startsWith(".tmp-incident-") } ?: File("/nonexistent"), "early/capabilities.json").isFile }
+        val open = incidents.listFiles()!!.single { it.name.startsWith(".tmp-incident-") }
+        assertFalse("nothing of the unconfirmed writer inside the bundle", File(open, "early/helper").exists())
+        assertTrue("still reserved and present outside the bundle", outputs.first().isDirectory)
+        assertEquals(1, runtime.capabilities().getInt("withheldHelperOutputs"))
+
+        release.countDown()
+        await { File(outputs.first(), "late.txt").isFile || !outputs.first().exists() }
+        ForensicsRuntime.stop()
+        await { !ForensicsRuntime.ownerPresent() }
+        val bundle = incidents.listFiles()!!.single { OwnedNames.incident.matches(it.name) }
+        val manifest = JSONObject(File(bundle, "manifest.json").readText())
+        assertEquals("WITHHELD_UNCONFIRMED_WRITER", problem(manifest, "early/helper", "WITHHELD_UNCONFIRMED_WRITER")?.getString("status"))
+        assertFalse(bundle.walkTopDown().any { it.name == "late.txt" || it.name == "thread-1.txt" })
+        // Every file the manifest lists still has the recorded hash (nothing changed after publication).
+        val files = manifest.getJSONArray("files")
+        for (index in 0 until files.length()) {
+            val entry = files.getJSONObject(index)
+            if (!entry.has("sha256")) continue
+            val file = File(bundle, entry.getString("file"))
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+            assertEquals(entry.getString("file"), entry.getString("sha256"), digest)
+        }
+        assertTrue("withheld output removed only after the writer was observed gone",
+            File(app.filesDir, "forensics/helper").listFiles().orEmpty().isEmpty())
+    }
+
+    @Test fun programAreaFloorRefusalNeverOpensTheBridge() {
+        val opened = java.util.concurrent.atomic.AtomicInteger()
+        val backends = GeelyForensicsBackends { opened.incrementAndGet(); error("must not open") }
+        val store = ForensicsStore(File(app.filesDir, "forensics-floor"), ForensicsBudget.of(null),
+            FreeSpace { ForensicsBudget.MIN_FREE_RESERVE_BYTES + 1024 }).also { it.initialize() }
+        val evidence = backends.privileged(app, store)
+        assertTrue(evidence.status(), evidence.status().startsWith("UNAVAILABLE:program_area_LOW_SPACE"))
+        assertEquals(evidence.status(), evidence.snapshot(File(app.filesDir, "x"), 1, emptyList(), 1, 1))
+        assertEquals(evidence.status(), backends.capture(app, store).status())
+        assertEquals(0, opened.get())
+    }
+
+    /** Parent S6/S7 integration: the real managed capture keeps renewing its lease while a slow freeze runs. */
+    @Test fun realPacketCaptureLeaseIsRenewedDuringASlowHelperFreeze() {
+        val renewals = java.util.concurrent.atomic.AtomicInteger()
+        val renewalsDuringSnapshot = java.util.concurrent.atomic.AtomicInteger(-1)
+        val launcher = object : GeelyPacketCapture.Launcher {
+            override fun newNonce() = "a".repeat(32)
+            override fun lease(nonce: String) = object : GeelyPacketCapture.Lease {
+                override fun renew() { renewals.incrementAndGet() }
+                override fun cancel() {}
+            }
+            override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, lifetimeMillis: Long) = "LAUNCHED"
+        }
+        val slow = object : PrivilegedEvidence {
+            override fun status() = "OK"
+            override fun snapshot(outputDirectory: File, pid: Int, tids: List<Int>, maxBytes: Long, deadlineMillis: Long): String {
+                val before = renewals.get()
+                Thread.sleep(3_200)
+                renewalsDuringSnapshot.set(renewals.get() - before)
+                return "OK"
+            }
+        }
+        val runtime = ForensicsRuntime.start(app, object : PrivilegedBackends {
+            override fun privileged(context: Context, store: ForensicsStore) = slow
+            override fun capture(context: Context, store: ForensicsStore) =
+                GeelyPacketCapture(store, launcher, segmentBytes = 1L shl 20, interfaces = { listOf("wlan0") })
+        })!!
+        await { runtime.startupStatus == "RUNNING" }
+        assertTrue(runtime.capabilities().getString("capture"), runtime.capabilities().getString("capture").startsWith("RUNNING iface=wlan0"))
+        ForensicsHub.current()!!.sink.onTrigger(ForensicsTriggerFactory.stall())
+        await { renewalsDuringSnapshot.get() >= 0 }
+        assertTrue("lease renewed during the 3.2 s freeze: ${renewalsDuringSnapshot.get()}", renewalsDuringSnapshot.get() >= 2)
+    }
+
+    private object ForensicsTriggerFactory {
+        fun stall() = ForensicTrigger(TriggerKind.HANDLER_STALL, System.nanoTime(), 1, "slow")
     }
 
     private fun runOneIncident(bridge: GeelyForensicsBackends.Bridge): File {

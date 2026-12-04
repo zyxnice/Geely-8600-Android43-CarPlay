@@ -173,3 +173,24 @@
   tcpdump 可读两段并显示原始长度 1400；shared 20/20、common forensics 59/59；NDK 4 ABI -Werror 通过。
   红证据：final 窗口改回整段预窗口时回归失败（“final starts where the early export started reading”），恢复后通过。
   未执行：AF_PACKET/BPF/降权/接口选择与 API18 dlopen 的真机路径；BPF 截断与 MSG_TRUNC 长度仅宿主模拟。
+- 父会话补充（PARENT-REVIEW-PENDING.md sha256 59c2536958f3…9b08，2026-12-04T15:26:58Z 读取；INDEPENDENT-HELPER-REVIEW.md 7578a715…29ee、
+  STORAGE-INTEGRATION-NOTE.md e7da0fd5…7f31 全文读取）。第1、2段（closed_during_sample、心跳饿死）已在 1a94ccd/f270acb 关闭，未回改。
+  1) 存储集成 P1：根因=旧日志只按当前大小计、无正常增长承诺。新增 `ExternalProducer`（计费 max(实际, 正常上界)，上界未兑现部分同时从
+     分区下限扣除）与 `LegacyProducers` 固定清单（依据各自源码）：会话日志 8×(ceil_B(512KiB+2101)+B)（写前判断 + Redactor 700 UTF-16→≤2101 B，
+     copyTo 覆盖先删）；wifi-disconnects 2×ceil_B(500×4KiB)+3B（AtomicFile 备份与新文件并存；最坏记录实测 <4KiB）；B 阶段 frame-trace 64MiB+9B
+     （外部不可用则 files/，另一路径按实际）；audio-captures 按实际，私有/外部 marker 时另加 3×(16MiB+B) 会话余量并标 ENABLED_UNBOUNDED
+     （生产者自身无跨会话上限，如实报告，不改其语义）。helper 程序区（dex/VM 缓存/租约）界定为代码、不计入诊断上限，但打开前按
+     12MiB 余量做分区下限检查（不声称 VM 缓存上界，能力表报告实际 programAreaBytes）。
+     回归（真实 SessionLogFile 多字节跨块与 8 份轮转 + 真实 WirelessDisconnectReport AtomicFile 重写、并发采样峰值，24MiB 小配额）：旧“只计实际”
+     配置峰值超限（缺陷复现），新配置全程 ≤ cap，旧日志文件集合/阈值语义不变；超大遗留按实际全额；生产者余量阻止超出下限的预留。
+  2) helper 审查 P2-2：persist 返回结构化结果；状态文件失败→FAILED:status_write_*，零证据→FAILED:no_evidence_written，任何写失败→DEGRADED 带首个失败；
+     红证据（旧代码）：全部 create 拒绝得到 GEELY_FORENSICS_OK:files=0 bytes=0 items=4。
+  3) P2-3：helper 每个文件前复查租约（取消后不再创建任何文件，含状态文件）；桥接超时删租约后有界等待 2 s：返回即 TIMEOUT:writer_stopped，
+     否则 TIMEOUT:writer_unconfirmed；传输异常标 ERROR:transport_*。helper 输出改写到 store 预留的 forensics/helper/out-<nonce>（策略只允许此形式），
+     确认退出后才整体移入包（adoptExternalDirectory 先在包预留上申领）；未确认则留在包外并保留其预留，直到进程级在途调用结束
+     （传输异常另需过 helper 自身硬截止）再删除并释放；停止时有界等待 12 s，仍未确认写入应急日志；下一代启动按 writerIdle 删除或重新预留遗留。
+     红证据（旧代码，暂存工作区后运行）：未确认写者的输出位于包内（断言 "nothing of the unconfirmed writer inside the bundle" 失败）。
+  4) P2-4：在途槽改为进程级静态 FLIGHT（快照与抓包启动共用），awaitIdle/flightIdle；红证据：两实例各发起一次 OEM 调用（calls=2）。
+  5) groups_after_drop 改为降权后采样，不可读记 UNKNOWN_*。
+  预期契约变更（非放宽）：成功 token 增加 truncated/skipped 字段；传输错误前缀 transport_；helper 输出路径断言改为 helper/out-<nonce>。
+  全量：shared 935（4 跳过同前）、common 313，0 失败；门禁自测 8/8。

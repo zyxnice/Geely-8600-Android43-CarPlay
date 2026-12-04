@@ -126,36 +126,90 @@ final class GeelyForensicsSnapshot {
         }
     }
 
+    /** Checked before every file (helper: the lease still names this request and the deadline holds). */
+    interface Guard {
+        boolean proceed();
+    }
+
+    /** Structured outcome; {@link GeelyForensicsHelper#token} maps it to OK / DEGRADED / FAILED. */
+    static final class Persisted {
+        final int files;          // including the status file
+        final long bytes;
+        final int items;
+        final int failures;       // create/write failures (any item or the status file)
+        final int truncated;      // items cut by the byte budget
+        final int skipped;        // items not collected/written (deadline, file cap)
+        final boolean statusWritten;
+        final boolean cancelled;
+        final String firstFailure; // "<name>:<reason>" or null
+        final String statusFailure; // reason the status file failed, or null
+
+        Persisted(int files, long bytes, int items, int failures, int truncated, int skipped, boolean statusWritten,
+                boolean cancelled, String firstFailure, String statusFailure) {
+            this.files = files; this.bytes = bytes; this.items = items; this.failures = failures;
+            this.truncated = truncated; this.skipped = skipped; this.statusWritten = statusWritten;
+            this.cancelled = cancelled; this.firstFailure = firstFailure; this.statusFailure = statusFailure;
+        }
+
+        int evidenceFiles() { return statusWritten ? files - 1 : files; }
+
+        String summary() {
+            return "files=" + files + " bytes=" + bytes + " items=" + items + " truncated=" + truncated + " skipped=" + skipped;
+        }
+    }
+
     /**
-     * Phase 2 (app uid): writes the collected items, then the status file. Returns the summary body
-     * ("files=N bytes=M items=K") for the stdout token.
+     * Phase 2 (app uid): writes the collected items, then the status file. [guard] is consulted before
+     * EVERY file; once it says stop, nothing else (not even the status file) is created.
      */
-    String persist(File output, Writer writer, String preamble) {
+    Persisted persist(File output, Writer writer, String preamble, Guard guard) {
         StringBuilder status = new StringBuilder(preamble);
         for (String line : skipped) status.append(line).append('\n');
         int files = 0;
         long written = 0;
+        int failures = 0;
+        int truncated = 0;
+        int skippedCount = skipped.size();
+        String firstFailure = null;
         for (Item item : items) {
+            if (item.status.contains("TRUNCATED_BUDGET")) truncated++;
             if (files >= maxFiles - 1) {
                 status.append(item.name).append(" SKIPPED max_files=").append(maxFiles).append('\n');
+                skippedCount++;
                 continue;
+            }
+            if (!guard.proceed()) {
+                return new Persisted(files, written, items.size(), failures, truncated, skippedCount, false, true, firstFailure, "cancelled");
             }
             long room = maxBytes - STATUS_RESERVE - written;
             int count = (int) Math.max(0, Math.min(item.data.length, room));
             String outcome = write(writer, new File(output, item.name), item.data, count);
             if (outcome.equals("written")) { files++; written += count; }
+            else {
+                failures++;
+                if (firstFailure == null) firstFailure = item.name + ":" + outcome.substring(outcome.indexOf(':') + 1);
+            }
+            if (count < item.data.length && !item.status.contains("TRUNCATED_BUDGET")) truncated++;
             status.append(item.name).append(' ').append(item.status)
                     .append(count < item.data.length ? ";TRUNCATED_BUDGET" : "")
                     .append(" bytes=").append(count).append(" source_bytes=").append(item.data.length)
                     .append(' ').append(outcome).append('\n');
         }
-        byte[] text = status.toString().getBytes(UTF8);
-        int count = (int) Math.max(0, Math.min(text.length, maxBytes - written));
-        if (files < maxFiles && write(writer, new File(output, STATUS_FILE), text, count).equals("written")) {
-            files++;
-            written += count;
+        if (!guard.proceed()) {
+            return new Persisted(files, written, items.size(), failures, truncated, skippedCount, false, true, firstFailure, "cancelled");
         }
-        return "files=" + files + " bytes=" + written + " items=" + items.size();
+        String statusFailure = null;
+        if (files >= maxFiles) statusFailure = "max_files";
+        else {
+            byte[] text = status.toString().getBytes(UTF8);
+            int count = (int) Math.max(0, Math.min(text.length, maxBytes - written));
+            String outcome = write(writer, new File(output, STATUS_FILE), text, count);
+            if (outcome.equals("written")) { files++; written += count; }
+            else statusFailure = outcome.substring(outcome.indexOf(':') + 1);
+        }
+        if (statusFailure != null) failures++;
+        return new Persisted(files, written, items.size(), failures, truncated, skippedCount, statusFailure == null, false,
+                firstFailure, statusFailure);
     }
 
     long collectedBytes() { return collected; }
@@ -200,7 +254,7 @@ final class GeelyForensicsSnapshot {
             return "written";
         } catch (IOException failure) {
             String reason = failure.getMessage();
-            return "WRITE_ERROR:" + (reason != null && reason.matches("[a-z_]{1,64}") ? reason : failure.getClass().getSimpleName());
+            return "WRITE_ERROR:" + (reason != null && reason.matches("[a-z_]{1,48}") ? reason : "io_error");
         } finally {
             if (stream != null) try { stream.close(); } catch (IOException ignored) { }
         }

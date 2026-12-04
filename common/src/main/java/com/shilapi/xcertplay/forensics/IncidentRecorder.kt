@@ -399,11 +399,19 @@ class IncidentRecorder(
 const val HELPER_MAX_BYTES = 4L * 1024 * 1024
 const val HELPER_MAX_FILES = 32
 
-/** `Runtime.exec` with a hard deadline; stdout is buffered in memory up to [limitBytes]. */
+/**
+ * `ProcessBuilder` with ONE monotonic deadline covering stdout reading and process exit, plus a
+ * bounded cleanup ([CLEANUP_BUDGET_MS]) after it. API 18 has no `waitFor(timeout)`, so exit is polled
+ * with `exitValue()`; `waitFor()` is never called. Output is buffered up to [LIMIT_BYTES]; a reader
+ * error is reported in the status instead of being mistaken for success.
+ */
 object ProcessCommandRunner : CommandRunner {
     private const val LIMIT_BYTES = 4 * 1024 * 1024
+    const val CLEANUP_BUDGET_MS = 500L
+    private const val POLL_MS = 10L
 
     override fun run(command: List<String>, timeoutMillis: Long): CommandResult {
+        val deadline = System.nanoTime() + timeoutMillis.coerceAtLeast(1) * 1_000_000L
         val process = try {
             ProcessBuilder(command).redirectErrorStream(true).start()
         } catch (error: java.io.IOException) {
@@ -412,29 +420,62 @@ object ProcessCommandRunner : CommandRunner {
             return CommandResult("DENIED:security", null)
         }
         val buffer = java.io.ByteArrayOutputStream()
+        val readerError = java.util.concurrent.atomic.AtomicReference<String?>(null)
         val reader = Thread {
-            runCatching {
+            try {
                 process.inputStream.use { input ->
                     val chunk = ByteArray(16 * 1024)
                     while (true) {
                         val count = input.read(chunk)
                         if (count < 0) break
-                        synchronized(buffer) { if (buffer.size() < LIMIT_BYTES) buffer.write(chunk, 0, minOf(count, LIMIT_BYTES - buffer.size())) }
+                        synchronized(buffer) {
+                            val room = LIMIT_BYTES - buffer.size()
+                            if (room > 0) buffer.write(chunk, 0, minOf(count, room))
+                        }
                     }
                 }
+            } catch (error: Throwable) {
+                readerError.set(error.javaClass.simpleName)
             }
         }.apply { isDaemon = true; start() }
-        reader.join(timeoutMillis.coerceAtLeast(1))
-        val finished = !reader.isAlive
-        if (!finished) process.destroy()
-        val exit = if (finished) runCatching { process.waitFor() }.getOrDefault(-1) else -1
+
+        var exit: Int? = null
+        while (System.nanoTime() < deadline) {
+            if (exit == null) exit = exitCodeOrNull(process)
+            if (exit != null && !reader.isAlive) break
+            sleepQuietly(POLL_MS)
+        }
+        val completed = exit != null && !reader.isAlive
+        if (!completed) {
+            runCatching { process.destroy() }
+            runCatching { process.inputStream.close() }
+            val cleanupDeadline = System.nanoTime() + CLEANUP_BUDGET_MS * 1_000_000L
+            while (System.nanoTime() < cleanupDeadline && (exitCodeOrNull(process) == null || reader.isAlive)) sleepQuietly(POLL_MS)
+        }
         val bytes = synchronized(buffer) { buffer.toByteArray() }
         val status = when {
-            !finished -> "TIMEOUT:partial_bytes=${bytes.size}"
+            !completed -> "TIMEOUT:partial_bytes=${bytes.size}" +
+                (if (exitCodeOrNull(process) == null) ":child_not_confirmed_exited" else "") +
+                (if (reader.isAlive) ":reader_abandoned" else "")
+            readerError.get() != null -> "READ_ERROR:${readerError.get()}"
             bytes.size >= LIMIT_BYTES -> "TRUNCATED_LIMIT"
             exit != 0 -> "EXIT_$exit"
             else -> "OK"
         }
         return CommandResult(status, bytes.inputStream())
+    }
+
+    private fun exitCodeOrNull(process: Process): Int? = try {
+        process.exitValue()
+    } catch (_: IllegalThreadStateException) {
+        null
+    }
+
+    private fun sleepQuietly(millis: Long) {
+        try {
+            Thread.sleep(millis)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 }

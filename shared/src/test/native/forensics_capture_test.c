@@ -342,6 +342,18 @@ static void test_lengths(void) {
     CHECK(fx_packet_lengths(-1, 192, 0, 0, p, 0x0800, &caplen, &origlen) == FX_ORIG_CAPTURED_ONLY && caplen == 0);
 }
 
+static void test_kernel_stats(void) {
+    char text[200];
+    fx_kernel_stats_describe(0, 0, 0, 0, 0, text, sizeof(text));
+    CHECK(strstr(text, "kernel_stats=NOT_SAMPLED") && strstr(text, "kernel_drops=UNKNOWN") && !strstr(text, "kernel_drops=0"));
+    fx_kernel_stats_describe(0, 2, 13, 0, 0, text, sizeof(text));
+    CHECK(strstr(text, "kernel_stats=ERROR:13") && strstr(text, "kernel_packets=UNKNOWN"));
+    fx_kernel_stats_describe(3, 1, 13, 40, 2, text, sizeof(text));
+    CHECK(strstr(text, "kernel_stats=PARTIAL:13") && strstr(text, "kernel_packets=40+") && strstr(text, "kernel_drops=2+"));
+    fx_kernel_stats_describe(1, 0, 0, 20, 0, text, sizeof(text));
+    CHECK(strcmp(text, "kernel_stats=OK kernel_reads=1 kernel_packets=20 kernel_drops=0") == 0);
+}
+
 static int file_exists(const char *path) { struct stat info; return stat(path, &info) == 0; }
 
 /* Segments: append-only numbered files; retention unlinks the oldest; a reader's pinned fd keeps its bytes. */
@@ -443,6 +455,7 @@ int main(int argc, char **argv) {
     test_segments(argc > 1 ? argv[1] : "/tmp/fx-capture-test");
     test_target_and_filter();
     test_lengths();
+    test_kernel_stats();
     test_lease();
     test_capture_entry_on_host();
     if (failures != 0) {

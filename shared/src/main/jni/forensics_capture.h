@@ -114,6 +114,15 @@ void fx_segment_name(char out[32], uint64_t sequence);
 void fx_sll_header(uint8_t out[FX_SLL_LEN], uint16_t pkttype, uint16_t hatype, uint16_t halen,
                    const uint8_t *address, uint16_t protocol);
 
+/*
+ * Kernel PACKET_STATISTICS summary for status.txt. Counts are only reported as numbers when every read
+ * succeeded: "kernel_stats=OK kernel_reads=N kernel_packets=P kernel_drops=D"; otherwise NOT_SAMPLED (no read
+ * yet), ERROR:<errno> (no successful read) or PARTIAL:<errno> (some reads failed; totals are lower bounds,
+ * printed with a "+" suffix). Never a plain 0 that could be mistaken for "confirmed no drops".
+ */
+int fx_kernel_stats_describe(uint64_t reads_ok, uint64_t reads_failed, int last_errno, uint64_t packets, uint64_t drops,
+                             char *out, size_t size);
+
 /* Lease: "<nonce> <counter>\n". Returns 1 valid (counter in *counter), 0 cancelled/mismatch. */
 int fx_lease_parse(const char *text, size_t length, const char *nonce, uint64_t *counter);
 

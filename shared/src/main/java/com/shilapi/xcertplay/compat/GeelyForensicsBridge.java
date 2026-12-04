@@ -254,8 +254,9 @@ public final class GeelyForensicsBridge {
     }
 
     /**
-     * Is a helper process carrying [nonce] in its command line alive? Scans /proc/[pid]/cmdline (readable
-     * for every process on API 18). Returns null if /proc cannot be listed (unknown, never "dead").
+     * Is a helper process carrying [nonce] in its command line alive? Scans /proc/[pid]/cmdline. Returns TRUE on
+     * a match, FALSE only if every existing process was readable and none matched, and null (UNKNOWN, never
+     * "dead") if /proc cannot be listed or any still-existing process's command line could not be read.
      */
     public static Boolean writerAlive(String nonce) { return writerAlive(new File("/proc"), nonce); }
 
@@ -264,12 +265,19 @@ public final class GeelyForensicsBridge {
         String[] entries = proc.list();
         if (entries == null) return null;
         byte[] needle = nonce.getBytes(GeelyForensicsSnapshot.UTF8);
+        boolean unknown = false;
         for (String entry : entries) {
             if (!entry.matches("[0-9]{1,9}")) continue;
-            GeelyForensicsSnapshot.Read read = GeelyForensicsSnapshot.readFile(new File(proc, entry + "/cmdline"), 4096);
-            if (read.data != null && contains(read.data, needle)) return Boolean.TRUE;
+            File process = new File(proc, entry);
+            GeelyForensicsSnapshot.Read read = GeelyForensicsSnapshot.readFile(new File(process, "cmdline"), 4096);
+            if (read.data != null) {
+                if (contains(read.data, needle)) return Boolean.TRUE;
+            } else if (process.exists()) {
+                // A live process we cannot inspect could be the writer: never conclude "gone" from it.
+                unknown = true;
+            } // else: the process exited between listing and reading
         }
-        return Boolean.FALSE;
+        return unknown ? null : Boolean.FALSE;
     }
 
     private static boolean contains(byte[] haystack, byte[] needle) {

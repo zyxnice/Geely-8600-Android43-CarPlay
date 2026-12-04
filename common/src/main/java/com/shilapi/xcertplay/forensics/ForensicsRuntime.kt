@@ -13,6 +13,13 @@ import org.json.JSONObject
 interface PrivilegedBackends {
     fun privileged(context: Context, store: ForensicsStore): PrivilegedEvidence?
     fun capture(context: Context, store: ForensicsStore): ManagedCapture?
+    /** Liveness of an external writer by its token, without opening anything (a /proc read). null = unknown. */
+    fun writerAlive(token: String): Boolean? = null
+    /**
+     * Called FIRST at setup, before any allocation: adopt leftovers of earlier processes (e.g. capture runs whose
+     * writer may still run) as store debts. Returns log lines.
+     */
+    fun restoreDebts(context: Context, store: ForensicsStore): List<String> = emptyList()
 
     object None : PrivilegedBackends {
         override fun privileged(context: Context, store: ForensicsStore): PrivilegedEvidence? = null
@@ -60,10 +67,13 @@ class ForensicsRuntime private constructor(
     private var heartbeat: CaptureHeartbeat? = null
     private var capabilityReport = JSONObject()
     /** Memory-only front half, published synchronously at launch (see [prepareMemory]). */
-    private val early = DeferredSink()
+    private val front = ForensicsFront()
+    @Volatile private var frontDiscarded = false
 
     internal val installationForTest: ForensicsHub.Installation? get() = installation
     internal val recorderForTest: IncidentRecorder? get() = recorder
+    @Volatile private var storeRef: ForensicsStore? = null
+    internal val storeForTest: ForensicsStore? get() = storeRef
 
     private class Cancelled : RuntimeException("generation stopped during setup")
 
@@ -72,9 +82,21 @@ class ForensicsRuntime private constructor(
      * From this moment every control session gets a probe, whatever the store/backend setup still does.
      */
     private fun prepareMemory() {
-        val hub = ForensicsHub.install(early)
+        front.wakeup = { worker?.let(LockSupport::unpark) }
+        val hub = ForensicsHub.install(front)
         installation = hub
-        watchdog = ControlProgressWatchdog(probes = hub::openProbes, sink = early::onTrigger).also { it.start() }
+        watchdog = ControlProgressWatchdog(probes = hub::openProbes, sink = front::onTrigger).also { it.start() }
+    }
+
+    /** A queued generation that will never run: remove its front (hub, watchdog) and count what it held. */
+    private fun discardFront() {
+        installation?.let { ForensicsHub.uninstall(it) }
+        installation = null
+        watchdog?.stop()
+        val lost = front.discard()
+        frontDiscarded = true
+        startupStatus = "DISCARDED_BEFORE_SETUP;early_signals_dropped=$lost"
+        exited = true
     }
 
     private fun launch() {
@@ -100,14 +122,17 @@ class ForensicsRuntime private constructor(
                 return
             }
             val self = Thread.currentThread()
+            val consumer = recorder!!
             while (running && worker === self) {
                 try {
+                    front.drainTo(consumer::record, 4096)
                     recorder?.tick()
                 } catch (error: Throwable) {
                     Log.w(TAG, "forensics tick failed: ${error.javaClass.simpleName}")
                 }
                 LockSupport.parkNanos(this, TICK_NANOS)
             }
+            runCatching { front.drainTo(consumer::record) }
             runCatching { recorder?.shutdown("runtime_stopped") }
         } finally {
             tearDown()
@@ -132,23 +157,39 @@ class ForensicsRuntime private constructor(
                 com.shilapi.xcertplay.compat.GeelyMediaPerformance.load(appContext).stage == "B"
         }.getOrDefault(true) // unknown -> assume the producer may run (charge its bound)
         val store = ForensicsStore(root, budget, freeSpace, producers = LegacyProducers.of(filesDir, external, frameTrace))
+        storeRef = store
         store.initialize()
         checkRunning()
         val recovery = store.recoverAfterRestart()
+        // Existing obligations FIRST (before the emergency log, black box, capture or any incident allocates):
+        // unconfirmed helper/capture writers of an earlier app process become store debts, so every later
+        // reservation of any category fails closed while they are outstanding.
+        val reader = ProcNetReader()
+        var privilegedRef: PrivilegedEvidence? = null
+        val debts = HelperDebts(store, {
+            privilegedRef ?: object : PrivilegedEvidence {
+                override fun status() = "RESTORE_ONLY"
+                override fun snapshot(outputDirectory: File, pid: Int, tids: List<Int>, maxBytes: Long, deadlineMillis: Long) = "UNAVAILABLE"
+                override fun writerAlive(token: String) = backends.writerAlive(token)
+            }
+        }, { reader.bootId().value }, { android.os.SystemClock.elapsedRealtime() }, System::nanoTime)
+        val debtLog = debts.restore() + runCatching { backends.restoreDebts(appContext, store) }.getOrElse { listOf("CAPTURE_DEBT_RESTORE_FAILED ${it.javaClass.simpleName}") }
+        checkRunning()
         val emergency = EmergencyLog(store).also { it.initialize() }
         recovery.forEach { emergency.write(System.currentTimeMillis(), "STARTUP_RECOVERY $it") }
+        debtLog.forEach { emergency.write(System.currentTimeMillis(), it) }
         checkRunning()
         val box = BlackBox(store).also { it.start() }
         blackBox = box
         val legacy = SessionLogFile.REPORT_NAMES.map { File(logs, it) } + File(logs, "wifi-disconnects.jsonl")
         val privileged = runCatching { backends.privileged(appContext, store) }.getOrNull()
+        privilegedRef = privileged
         checkRunning()
         capture = runCatching { backends.capture(appContext, store) }.getOrNull()
         checkRunning()
 
         var createdWatchdog: ControlProgressWatchdog? = null
         lateinit var created: IncidentRecorder
-        val reader = ProcNetReader()
         created = IncidentRecorder(
             store = store,
             emergency = emergency,
@@ -163,14 +204,14 @@ class ForensicsRuntime private constructor(
                 .put("withheldHelperOutputs", created.withheldCount)
                 .put("captureHeartbeat", heartbeat?.describe() ?: "NOT_RUNNING") },
             onJoinWindow = { waiting -> createdWatchdog?.let { if (waiting) it.noteWaitingForWifiJoin() else it.noteJoinWindowClosed() } },
+            helperDebts = debts,
         )
         created.wakeup = { worker?.let(LockSupport::unpark) }
         recorder = created
-        created.adoptLeftoverHelperOutputs()
         createdWatchdog = watchdog
         checkRunning()
         // Everything buffered since launch (sessions opened, triggers, events) reaches the recorder in order.
-        early.attach(created)
+        // From now on the worker loop drains the front into the recorder (facts keep their original times).
         val captureStart = capture?.let { runCatching { it.start() }.exceptionOrNull() }
         if (capture != null && captureStart == null) heartbeat = CaptureHeartbeat(capture!!, generation).also { it.start() }
 
@@ -182,6 +223,8 @@ class ForensicsRuntime private constructor(
             .put("storeConfig", budget.configNote)
             .put("storeBlockBytes", store.blockBytes)
             .put("legacyProducers", store.producerReport())
+            .put("restoredDebts", debtLog.joinToString(";"))
+            .put("overLimitBytesAtStart", store.overLimitBytes())
             // The total cap holds only while no legacy producer is unbounded (persistent private audio marker).
             .put("hardCapGuarantee", if (store.producerReport().contains("ENABLED_UNBOUNDED"))
                 "NOT_GUARANTEED:private_audio_capture_marker_present (legacy producer without a cross-session cap; precondition: marker absent)"
@@ -195,8 +238,7 @@ class ForensicsRuntime private constructor(
             .put("bootId", reader.bootId().let { it.value ?: "${it.status}:${it.detail}" })
             .put("tcpInfoLibrary", TcpInfoNative.load().let { "${it.status}:${it.detail}" })
             .put("privileged", privileged?.status() ?: "UNAVAILABLE:no_backend")
-            .put("earlySignalsReplayed", early.replayed)
-            .put("earlySignalsDropped", early.dropped)
+            .put("earlySignalsPending", front.pending)
             .put("capture", when {
                 capture == null -> "UNAVAILABLE:no_backend"
                 captureStart != null -> "START_FAILED:${captureStart.javaClass.simpleName}"
@@ -210,7 +252,8 @@ class ForensicsRuntime private constructor(
         heartbeat = null
         installation?.let { ForensicsHub.uninstall(it) }
         installation = null
-        val lost = early.discard()
+        val lost = front.discard()
+        frontDiscarded = true
         if (recorder == null && lost > 0) startupStatus += ";early_signals_dropped=$lost"
         watchdog?.stop()
         runCatching { capture?.stop() }
@@ -219,6 +262,9 @@ class ForensicsRuntime private constructor(
 
     /** Snapshot of capability states for diagnostics export (worker-written, read anywhere). */
     fun capabilities(): JSONObject = JSONObject(capabilityReport.toString()).put("startup", startupStatus)
+        .put("earlySignalsReplayed", front.drained)
+        .put("earlySignalsDropped", front.dropped)
+        .put("earlySignalsMaxDelayMs", front.maxReplayDelayMs)
         // Diagnostic read of a worker-owned count (an int field; a stale value is acceptable here).
         .put("withheldHelperOutputs", recorder?.withheldCount ?: 0)
 
@@ -227,7 +273,7 @@ class ForensicsRuntime private constructor(
         private const val TICK_NANOS = 250_000_000L
         private val OWNER_LOCK = Any()
         private var active: ForensicsRuntime? = null
-        private var pending: Pair<Context, PrivilegedBackends>? = null
+        private var pending: ForensicsRuntime? = null
         private var generations = 0
 
         /**
@@ -242,8 +288,15 @@ class ForensicsRuntime private constructor(
                 val current = active
                 if (current != null && current.running) return current
                 if (current != null) {
-                    pending = context.applicationContext to backends
-                    return null
+                    // A is still finishing its store. B's memory front is published NOW (hub + watchdog), so a
+                    // session accepted meanwhile belongs to B from its first read; B's disk worker starts after A
+                    // exits. A's already-open probes keep routing their closes to A.
+                    pending?.let { return it }
+                    val queued = ForensicsRuntime(context.applicationContext, backends, ++generations)
+                    queued.startupStatus = "QUEUED_FRONT_READY"
+                    queued.prepareMemory()
+                    pending = queued
+                    return queued
                 }
                 return launchLocked(context.applicationContext, backends)
             }
@@ -253,6 +306,7 @@ class ForensicsRuntime private constructor(
         @JvmStatic
         fun stop() {
             val stopping = synchronized(OWNER_LOCK) {
+                pending?.let { it.running = false; it.discardFront() }
                 pending = null
                 active?.also { it.running = false }
             } ?: return
@@ -281,7 +335,9 @@ class ForensicsRuntime private constructor(
                 active = null
                 val next = pending ?: return
                 pending = null
-                launchLocked(next.first, next.second)
+                active = next
+                next.startupStatus = "STARTING"
+                next.launch() // its front (hub, watchdog, queued facts) has been live since start()
             }
         }
     }

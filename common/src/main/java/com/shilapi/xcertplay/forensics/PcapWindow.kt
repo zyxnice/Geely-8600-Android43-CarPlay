@@ -53,6 +53,47 @@ object PcapWindow {
         return files.mapNotNull { (sequence, file) -> runCatching { Segment(file.name, sequence, FileInputStream(file)) }.getOrNull() }
     }
 
+    /**
+     * Pins at most what a window export can need: segments are opened newest first, one at a time, and
+     * opening stops at the segment whose first record is at/before [fromMicros], when the opened segments
+     * already hold [maxBytes], or at [pinLimit] segments. After planning, segments outside the export
+     * ranges are closed at once. Pinned physical bytes are therefore <= pinLimit x segment limit (a pinned
+     * current segment may still grow to the limit), which the capture reservation covers on top of its
+     * live segments - so a writer that rotates/unlinks while a copy is paused cannot exceed the budget.
+     */
+    fun planFrom(directory: File, fromMicros: Long, maxBytes: Long, pinLimit: Int): Plan {
+        val listed = directory.listFiles().orEmpty()
+            .mapNotNull { file -> NAME.find(file.name)?.let { it.groupValues[1].toLong() to file } }
+            .filter { (_, file) -> file.isFile && !FileSafety.isSymlink(file) }
+            .sortedByDescending { it.first }
+        val pinned = ArrayList<Segment>()
+        var bytes = 0L
+        var stoppedEarly = false
+        for ((index, entry) in listed.withIndex()) {
+            if (pinned.size >= pinLimit) { stoppedEarly = index < listed.size; break }
+            val segment = runCatching { Segment(entry.second.name, entry.first, FileInputStream(entry.second)) }.getOrNull() ?: continue
+            pinned += segment
+            bytes += runCatching { segment.channel.size() }.getOrDefault(0L)
+            val first = runCatching { firstMicros(segment) }.getOrNull()
+            if (first != null && first <= fromMicros) break
+            if (bytes >= maxBytes) { stoppedEarly = index + 1 < listed.size; break }
+        }
+        val plan = plan(pinned.reversed(), fromMicros, maxBytes, olderNotPinned = stoppedEarly)
+        plan.releaseUnused()
+        return plan
+    }
+
+    /** Most segments [planFrom] can hold for a window of [maxBytes] (byte stop + the growing current one). */
+    fun pinLimit(maxBytes: Long, segmentBytes: Long, maxSegments: Int): Int =
+        minOf(((maxBytes + segmentBytes - 1) / segmentBytes).toInt() + 2, maxSegments + 1)
+
+    private fun firstMicros(segment: Segment): Long? {
+        val buffer = ByteBuffer.allocate(GLOBAL_HEADER + RECORD_HEADER)
+        while (buffer.hasRemaining()) if (segment.channel.read(buffer, buffer.position().toLong()) < 0) return null
+        val bytes = buffer.array()
+        return le32(bytes, GLOBAL_HEADER) * 1_000_000 + le32(bytes, GLOBAL_HEADER + 4)
+    }
+
     class Range(val segment: Segment, val start: Long, val end: Long) {
         val length: Long get() = end - start
     }
@@ -64,8 +105,17 @@ object PcapWindow {
         val records: Long,
         val firstMicros: Long?,
         val lastMicros: Long?,
-        private val segments: List<Segment>,
+        segments: List<Segment>,
     ) : Closeable {
+        private val held = ArrayList(segments)
+        /** Segments (descriptors) this plan still holds open. */
+        val pinnedCount: Int get() = held.size
+        /** Closes every pinned segment no export range needs (right after planning). */
+        internal fun releaseUnused() {
+            val used = ranges.map { it.segment }.toSet()
+            held.filter { it !in used }.forEach { it.close() }
+            held.retainAll(used)
+        }
         val bytes: Long get() = if (header == null) 0L else GLOBAL_HEADER + ranges.sumOf { it.length }
         fun open(): InputStream {
             val parts = ArrayList<InputStream>()
@@ -74,7 +124,7 @@ object PcapWindow {
             return SequenceInputStream(Collections.enumeration(parts))
         }
         /** Releases the pinned descriptors (and with them the disk space of unlinked segments). */
-        override fun close() = segments.forEach { it.close() }
+        override fun close() { held.forEach { it.close() }; held.clear() }
     }
 
     private class Scan(
@@ -89,7 +139,7 @@ object PcapWindow {
     )
 
     /** Plans over already pinned [segments]; the returned plan owns (closes) them. */
-    fun plan(segments: List<Segment>, fromMicros: Long, maxBytes: Long): Plan {
+    fun plan(segments: List<Segment>, fromMicros: Long, maxBytes: Long, olderNotPinned: Boolean = false): Plan {
         val problems = ArrayList<String>()
         val scans = segments.mapNotNull { segment ->
             val scan = runCatching { scan(segment, fromMicros) }.getOrElse { problems += "${segment.name}:read_${it.javaClass.simpleName}"; null }
@@ -102,7 +152,9 @@ object PcapWindow {
         val header = scans.firstOrNull()?.header
         if (header == null) return Plan(null, emptyList(), (listOf("EMPTY") + problems).joinToString(";"), 0, null, null, segments)
         val oldest = scans.first()
-        if (oldest.firstMicros!! > fromMicros) {
+        if (olderNotPinned && oldest.firstMicros!! > fromMicros) {
+            problems += "TRUNCATED_OLDEST:older_segments_not_pinned(budget_or_pin_limit),from_ms=${oldest.firstMicros / 1000}"
+        } else if (oldest.firstMicros!! > fromMicros) {
             val why = if (oldest.segment.sequence > 0) "retention_removed_older_segments" else "capture_run_started_later"
             problems += "GAP:retained_from_ms=${oldest.firstMicros / 1000},requested_from_ms=${fromMicros / 1000},$why"
         }

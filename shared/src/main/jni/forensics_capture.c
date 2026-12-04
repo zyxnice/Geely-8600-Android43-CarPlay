@@ -327,6 +327,21 @@ int fx_lease_parse(const char *text, size_t length, const char *nonce, uint64_t 
     return 1;
 }
 
+int fx_kernel_stats_describe(uint64_t reads_ok, uint64_t reads_failed, int last_errno, uint64_t packets, uint64_t drops,
+                             char *out, size_t size) {
+    if (reads_ok == 0 && reads_failed == 0)
+        return snprintf(out, size, "kernel_stats=NOT_SAMPLED kernel_reads=0 kernel_packets=UNKNOWN kernel_drops=UNKNOWN");
+    if (reads_ok == 0)
+        return snprintf(out, size, "kernel_stats=ERROR:%d kernel_reads=0 kernel_read_failures=%llu kernel_packets=UNKNOWN kernel_drops=UNKNOWN",
+                        last_errno, (unsigned long long) reads_failed);
+    if (reads_failed > 0)
+        return snprintf(out, size, "kernel_stats=PARTIAL:%d kernel_reads=%llu kernel_read_failures=%llu kernel_packets=%llu+ kernel_drops=%llu+",
+                        last_errno, (unsigned long long) reads_ok, (unsigned long long) reads_failed,
+                        (unsigned long long) packets, (unsigned long long) drops);
+    return snprintf(out, size, "kernel_stats=OK kernel_reads=%llu kernel_packets=%llu kernel_drops=%llu",
+                    (unsigned long long) reads_ok, (unsigned long long) packets, (unsigned long long) drops);
+}
+
 /* Bounded copy without strncpy (its fortified form is not in API-18 bionic). */
 static void set_reason(char *reason, size_t size, const char *text) {
     if (reason == NULL || size == 0) return;
@@ -366,24 +381,28 @@ static uint64_t monotonic_ms(void) {
 typedef struct {
     uint64_t packets, written, other_port, not_tcp, fragments, vlan, unparsed, non_ip;
     uint64_t orig_aux, orig_ip, orig_unknown, kernel_packets, kernel_drops, drained, truncated, invalid, lease_counter;
+    uint64_t kernel_reads_ok, kernel_reads_failed;
+    int kernel_last_errno;
     int aux_enabled;
 } fx_stats;
 
 static void write_status(int fd, const fx_capture_config *config, const char *state, const char *stage, int error,
                          const fx_stats *stats, const fx_segments *segments, uint64_t uptime_ms) {
-    char text[1024];
+    char kernel[200];
+    fx_kernel_stats_describe(stats->kernel_reads_ok, stats->kernel_reads_failed, stats->kernel_last_errno,
+                             stats->kernel_packets, stats->kernel_drops, kernel, sizeof(kernel));
+    char text[1200];
     int length = snprintf(text, sizeof(text),
         "state=%s nonce=%s pid=%d stage=%s errno=%d port=%u packets=%llu written=%llu other_port=%llu not_tcp=%llu "
         "fragments=%llu vlan_unsupported=%llu unparsed=%llu non_ip=%llu orig_auxdata=%llu orig_ip_declared=%llu "
-        "orig_unknown=%llu auxdata=%s kernel_packets=%llu kernel_drops=%llu drained=%llu hdr_truncated=%llu "
+        "orig_unknown=%llu auxdata=%s %s drained=%llu hdr_truncated=%llu "
         "hdr_invalid=%llu segment=%llu rotations=%llu removed=%llu write_errors=%llu lease_counter=%llu uptime_ms=%llu "
         "segment_limit=%lu max_segments=%u snap=%u\n",
         state, config->nonce, (int) getpid(), stage, error, (unsigned) config->control_port,
         (unsigned long long) stats->packets, (unsigned long long) stats->written, (unsigned long long) stats->other_port,
         (unsigned long long) stats->not_tcp, (unsigned long long) stats->fragments, (unsigned long long) stats->vlan,
         (unsigned long long) stats->unparsed, (unsigned long long) stats->non_ip, (unsigned long long) stats->orig_aux,
-        (unsigned long long) stats->orig_ip, (unsigned long long) stats->orig_unknown, stats->aux_enabled ? "on" : "off",
-        (unsigned long long) stats->kernel_packets, (unsigned long long) stats->kernel_drops,
+        (unsigned long long) stats->orig_ip, (unsigned long long) stats->orig_unknown, stats->aux_enabled ? "on" : "off", kernel,
         (unsigned long long) stats->drained, (unsigned long long) stats->truncated, (unsigned long long) stats->invalid,
         (unsigned long long) (segments ? segments->sequence : 0), (unsigned long long) (segments ? segments->rotations : 0),
         (unsigned long long) (segments ? segments->removed : 0), (unsigned long long) (segments ? segments->write_errors : 0),
@@ -392,6 +411,21 @@ static void write_status(int fd, const fx_capture_config *config, const char *st
     if (fd < 0 || length <= 0) return;
     if ((size_t) length >= sizeof(text)) length = (int) sizeof(text) - 1;
     if (pwrite(fd, text, (size_t) length, 0) == length) (void) ftruncate(fd, length);
+}
+
+/* One PACKET_STATISTICS read (the kernel resets its counters on each successful read). */
+static void sample_kernel(int sock, fx_stats *stats) {
+    if (sock < 0) return;
+    struct tpacket_stats kernel;
+    socklen_t size = sizeof(kernel);
+    if (getsockopt(sock, SOL_PACKET, PACKET_STATISTICS, &kernel, &size) == 0) {
+        stats->kernel_packets += kernel.tp_packets;
+        stats->kernel_drops += kernel.tp_drops;
+        stats->kernel_reads_ok++;
+    } else {
+        stats->kernel_reads_failed++;
+        stats->kernel_last_errno = errno;
+    }
 }
 
 static int drop_privileges(int uid) {
@@ -594,21 +628,18 @@ int fx_capture_run(const fx_capture_config *config, char *reason, size_t reason_
         }
         if (now - last_status >= 1000) {
             last_status = now;
-            struct tpacket_stats kernel;
-            socklen_t size = sizeof(kernel);
-            if (getsockopt(sock, SOL_PACKET, PACKET_STATISTICS, &kernel, &size) == 0) {
-                stats.kernel_packets += kernel.tp_packets; /* reading resets the kernel counters */
-                stats.kernel_drops += kernel.tp_drops;
-            }
+            sample_kernel(sock, &stats);
             write_status(status, config, "RUNNING", "running", 0, &stats, &segments, now - start);
         }
     }
     if (segments_open) fx_segments_close(&segments);
+    sample_kernel(sock, &stats); /* final bounded read: short runs are counted too */
     write_status(status, config, "EXITED", reason, result < 0 ? -result : 0, &stats, &segments, monotonic_ms() - start);
     goto done;
 
 failed:
     set_reason(reason, reason_size, stage);
+    sample_kernel(sock, &stats);
     write_status(status, config, "FAILED", stage, result < 0 ? -result : result, &stats, segments_open ? &segments : NULL,
                  monotonic_ms() - start);
     if (segments_open) fx_segments_close(&segments);

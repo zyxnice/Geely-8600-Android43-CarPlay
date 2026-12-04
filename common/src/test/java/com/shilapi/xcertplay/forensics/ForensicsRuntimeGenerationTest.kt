@@ -35,7 +35,7 @@ class ForensicsRuntimeGenerationTest {
         await { !ForensicsRuntime.ownerPresent() }
     }
 
-    @Test fun startDuringAStoppingSetupIsQueuedAndTheHubAlwaysBelongsToTheSingleOwner() {
+    @Test fun startDuringAStoppingSetupPublishesTheNextFrontAtOnceAndQueuesOnlyItsDiskWork() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
         val slow = object : PrivilegedBackends {
@@ -49,13 +49,16 @@ class ForensicsRuntimeGenerationTest {
         val a = ForensicsRuntime.start(app, slow)!!
         assertTrue(entered.await(5, TimeUnit.SECONDS))
         ForensicsRuntime.stop()
-        assertNull("queued while A still owns the store", ForensicsRuntime.start(app, PrivilegedBackends.None))
-        // S8: the owner's memory-only hub exists from launch; it is A's (the only owner) until A exits.
-        assertSame(a.installationForTest, ForensicsHub.current())
+        // FINAL review item 4: the queued start publishes B's memory front at once (A still owns the store).
+        val queued = ForensicsRuntime.start(app, PrivilegedBackends.None)!!
+        assertEquals("QUEUED_FRONT_READY", queued.startupStatus)
+        assertSame("new sessions attach to B immediately", queued.installationForTest, ForensicsHub.current())
+        assertTrue(ForensicsRuntime.ownerPresent())
         release.countDown()
 
         await { ForensicsRuntime.current()?.startupStatus == "RUNNING" }
         val b = ForensicsRuntime.current()!!
+        assertSame("the same generation object continues with its disk worker", queued, b)
         assertTrue(a.exited)
         assertEquals("CANCELLED_DURING_SETUP", a.startupStatus)
         assertNotSame(a, b)
@@ -71,7 +74,7 @@ class ForensicsRuntimeGenerationTest {
         ForensicsHub.current()!!.sink.onTrigger(ForensicTrigger(TriggerKind.HANDLER_STALL, System.nanoTime(), 1, "test"))
         await { incidents.listFiles()?.any { it.name.startsWith(".tmp-incident-") } == true }
         ForensicsRuntime.stop()
-        assertNull(ForensicsRuntime.start(app))
+        assertEquals("QUEUED_FRONT_READY", ForensicsRuntime.start(app)!!.startupStatus) // front now, disk after A
         await { ForensicsRuntime.current()?.startupStatus == "RUNNING" }
         val names = incidents.list()!!.toList()
         assertTrue("A committed its own bundle: $names", names.any { OwnedNames.incident.matches(it) })

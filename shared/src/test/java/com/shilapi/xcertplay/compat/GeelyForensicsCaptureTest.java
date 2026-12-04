@@ -150,6 +150,28 @@ public class GeelyForensicsCaptureTest {
         assertEquals(Boolean.FALSE, GeelyForensicsBridge.writerAlive(proc, "not-a-nonce"));
     }
 
+    /** FINAL review item 7: an existing process whose cmdline cannot be read is UNKNOWN, never "no writer". */
+    @Test public void anUnreadableCommandLineMakesLivenessUnknownNotGone() throws Exception {
+        File proc = folder.newFolder("proc-denied");
+        File other = new File(proc, "77");
+        other.mkdirs();
+        Files.write(new File(other, "cmdline").toPath(), "/system/bin/sh\0".getBytes("UTF-8"));
+        File denied = new File(proc, "4242");
+        denied.mkdirs();
+        File cmdline = new File(denied, "cmdline");
+        Files.write(cmdline.toPath(), ("app_process\0" + NONCE).getBytes("UTF-8"));
+        assertTrue(cmdline.setReadable(false, false));
+        try {
+            assertEquals("permission-denied cmdline of a live pid", null, GeelyForensicsBridge.writerAlive(proc, NONCE));
+            // a pid that vanished between listing and reading is not a reason for UNKNOWN
+            assertTrue(cmdline.setReadable(true, false));
+            assertTrue(cmdline.delete() && denied.delete());
+            assertEquals(Boolean.FALSE, GeelyForensicsBridge.writerAlive(proc, NONCE));
+        } finally {
+            cmdline.setReadable(true, false);
+        }
+    }
+
     private static GeelyForensicsBridge bridge(File directory, GeelyForensicsBridge.Transport transport) {
         return new GeelyForensicsBridge(directory, transport, () -> System.nanoTime() / 1_000_000, BOOT, 10036, "OK");
     }

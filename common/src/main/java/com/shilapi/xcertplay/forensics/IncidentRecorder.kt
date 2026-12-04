@@ -108,6 +108,7 @@ class IncidentRecorder(
     private val bootId: () -> String? = { ProcNetReader().bootId().value },
     /** Boot-relative milliseconds, the helper's own deadline domain (survives app restarts and wall jumps). */
     private val elapsed: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    helperDebts: HelperDebts? = null,
 ) : ForensicsSink {
     private class Signal(val atNs: Long, val wallMs: Long, val kind: String, val text: String, val trigger: ForensicTrigger?)
 
@@ -129,17 +130,9 @@ class IncidentRecorder(
     private var open: OpenIncident? = null
     private var serial = 0
     /** Helper outputs whose writer exit is not yet confirmed (outside any bundle, still reserved). */
-    /**
-     * An external helper output whose writer is not confirmed gone. [claim] is the persisted record written
-     * BEFORE the helper was started (boot id, elapsed-realtime deadline, maximum size), so a restarted app
-     * process can still decide. [hold] is null only if the promise could not be re-reserved after a restart:
-     * then no new incident is opened until it is released.
-     */
-    private class Withheld(val directory: File, val claimFile: File, val hold: Reservation?, val phase: String,
-                           val inProcess: Boolean, val notBeforeNs: Long, val claim: HelperClaim?)
-    private val withheldLock = Any()
-    private val withheld = ArrayList<Withheld>()
-    val withheldCount: Int get() = synchronized(withheldLock) { withheld.size }
+    /** Unconfirmed helper writers (shared with the runtime, which restores leftovers before any allocation). */
+    val debts: HelperDebts = helperDebts ?: HelperDebts(store, { privileged }, bootId, elapsed, monotonic)
+    val withheldCount: Int get() = debts.count
     var committedCount = 0; private set
     var incompleteCount = 0; private set
     var skippedCount = 0; private set
@@ -165,37 +158,49 @@ class IncidentRecorder(
 
     // ---- ForensicsSink: business threads, enqueue only ------------------------------------------
 
-    override fun onTrigger(trigger: ForensicTrigger) = enqueue("trigger", trigger.detail, trigger)
+    override fun onTrigger(trigger: ForensicTrigger) = record(Fact.Trigger(monotonic(), wall(), 0, trigger))
+    override fun onMediaWindow(label: String, readMaxMs: Long, interArrivalMaxMs: Long, ended: Boolean) =
+        record(Fact.MediaWindow(monotonic(), wall(), 0, label, readMaxMs, interArrivalMaxMs, ended))
+    override fun onConnectionEvent(message: String) = record(Fact.Connection(monotonic(), wall(), 0, message))
+    override fun onMediaRouteEvent(message: String) = record(Fact.MediaRoute(monotonic(), wall(), 0, message))
+    override fun onControlOpened(probe: ControlSessionProbe) = record(Fact.ControlOpened(monotonic(), wall(), 0, probe.serial))
+    override fun onControlClosed(probe: ControlSessionProbe) =
+        record(Fact.ControlClosed(monotonic(), wall(), 0, probe.serial, CloseReason.name(probe.closeReason)))
+    override fun onSessionEnded(probe: ControlSessionProbe?, source: String?, reason: String?) =
+        record(Fact.SessionEnded(monotonic(), wall(), 0, probe?.serial ?: -1, source, reason))
 
-    override fun onMediaWindow(label: String, readMaxMs: Long, interArrivalMaxMs: Long, ended: Boolean) {
-        val worst = maxOf(readMaxMs, interArrivalMaxMs)
-        if (worst >= settings.mediaGapMs) {
-            enqueue("media", "label=$label readMaxMs=$readMaxMs interArrivalMaxMs=$interArrivalMaxMs ended=$ended",
-                ForensicTrigger(TriggerKind.MEDIA_GAP, monotonic(), -1, "label=$label readMaxMs=$readMaxMs interArrivalMaxMs=$interArrivalMaxMs"))
+    /**
+     * Records a fact with the time it HAPPENED ([Fact.atNs]/[Fact.wallMs], taken by its producer), never the time
+     * it is handed on: windows, cooldowns and the 5 min incident limit use the original instant.
+     */
+    fun record(fact: Fact) {
+        when (fact) {
+            is Fact.Trigger -> enqueue(fact, "trigger", fact.trigger.detail, fact.trigger)
+            is Fact.MediaWindow -> {
+                val worst = maxOf(fact.readMaxMs, fact.interArrivalMaxMs)
+                if (worst >= settings.mediaGapMs) {
+                    val detail = "label=${fact.label} readMaxMs=${fact.readMaxMs} interArrivalMaxMs=${fact.interArrivalMaxMs}"
+                    enqueue(fact, "media", "$detail ended=${fact.ended}", ForensicTrigger(TriggerKind.MEDIA_GAP, fact.atNs, -1, detail))
+                }
+            }
+            is Fact.Connection -> enqueue(fact, "connection", fact.message, null)
+            is Fact.MediaRoute -> enqueue(fact, "media_route", fact.message, null)
+            is Fact.ControlOpened -> enqueue(fact, "control_open", "session=${fact.serial}", null)
+            is Fact.ControlClosed -> enqueue(fact, "control_close", "session=${fact.serial} reason=${fact.reason}", null)
+            is Fact.SessionEnded -> {
+                val detail = "session=${fact.serial} source=${fact.source ?: "none"} reason=${fact.reason ?: "none"}"
+                enqueue(fact, "session_end", detail, ForensicTrigger(TriggerKind.SESSION_END, fact.atNs, fact.serial, detail))
+            }
         }
     }
 
-    override fun onConnectionEvent(message: String) = enqueue("connection", message, null)
-
-    override fun onMediaRouteEvent(message: String) = enqueue("media_route", message, null)
-
-    override fun onControlOpened(probe: ControlSessionProbe) = enqueue("control_open", "session=${probe.serial}", null)
-
-    override fun onControlClosed(probe: ControlSessionProbe) =
-        enqueue("control_close", "session=${probe.serial} reason=${CloseReason.name(probe.closeReason)}", null)
-
-    override fun onSessionEnded(probe: ControlSessionProbe?, source: String?, reason: String?) {
-        val detail = "session=${probe?.serial ?: -1} source=${source ?: "none"} reason=${reason ?: "none"}"
-        enqueue("session_end", detail, ForensicTrigger(TriggerKind.SESSION_END, monotonic(), probe?.serial ?: -1, detail))
-    }
-
-    private fun enqueue(kind: String, text: String, trigger: ForensicTrigger?) {
+    private fun enqueue(fact: Fact, kind: String, text: String, trigger: ForensicTrigger?) {
         if (queued.incrementAndGet() > settings.queueCapacity) {
             queued.decrementAndGet()
             dropped.incrementAndGet()
             return
         }
-        queue.add(Signal(monotonic(), wall(), kind, text.take(400), trigger))
+        queue.add(Signal(fact.atNs, fact.wallMs, kind, text.take(400), trigger))
         wakeup?.invoke()
     }
 
@@ -261,7 +266,7 @@ class IncidentRecorder(
             releaseWithheld()
             if (withheldCount > 0) Thread.sleep(50)
         }
-        synchronized(withheldLock) { withheld.toList() }.forEach { emergency.write(wall(), "HELPER_OUTPUT_STILL_UNCONFIRMED_AT_STOP ${it.directory.name}") }
+        debts.names().forEach { emergency.write(wall(), "HELPER_OUTPUT_STILL_UNCONFIRMED_AT_STOP $it") }
         flushBlackBox()
     }
 
@@ -322,11 +327,6 @@ class IncidentRecorder(
     }
 
     private fun openIncident(trigger: ForensicTrigger, signal: Signal) {
-        if (expansionBlocked) {
-            skippedCount++
-            emergency.write(signal.wallMs, "SKIPPED_UNRESERVED_LEFTOVER_WRITER trigger=${trigger.kind}")
-            return
-        }
         store.enforceCount(settings.maxIncidentsKept)
         val budget = minOf(settings.incidentBudgetBytes, store.limitBytes / 4)
         val bundle = IncidentBundle.open(store, signal.wallMs, ++serial, budget)
@@ -364,71 +364,11 @@ class IncidentRecorder(
         open = null
     }
 
-    /** Deletes withheld helper outputs once their writer is confirmed gone, then releases their budget. */
-    private fun releaseWithheld() {
-        val ready = synchronized(withheldLock) { withheld.filter { writerGone(it) } }
-        ready.forEach {
-            FileSafety.deleteOwned(it.directory)
-            it.claimFile.delete()
-            it.hold?.release()
-            emergency.write(wall(), "HELPER_OUTPUT_RELEASED_AFTER_WRITER_EXIT ${it.directory.name} phase=${it.phase}")
-        }
-        synchronized(withheldLock) { withheld.removeAll(ready) }
-    }
+    private fun releaseWithheld() = debts.release().forEach { emergency.write(wall(), it) }
 
-    /**
-     * Evidence that the writer of [w] cannot write any more:
-     * - /proc has no process carrying its token (works across app restarts);
-     * - in this process: the OEM call returned (and, after a transport failure, the hard deadline passed);
-     * - its claim is from another boot (a reboot killed it);
-     * - liveness unknown, same boot: the helper's own hard deadline (elapsed realtime) has passed.
-     * The app's in-memory flight state is NEVER used for writers of an earlier app process.
-     */
-    private fun writerGone(w: Withheld): Boolean {
-        val alive = privileged?.writerAlive(w.directory.name)
-        if (alive == false) return true
-        if (w.inProcess && privileged?.writerIdle() == true && monotonic() >= w.notBeforeNs) return true
-        if (w.inProcess) return false
-        val claim = w.claim ?: return false
-        val boot = bootId()
-        if (claim.boot != null && boot != null && claim.boot != boot) return true
-        return alive == null && claim.boot != null && claim.boot == boot && elapsed() > claim.deadlineElapsedMs
-    }
+    /** Startup restore for callers without a runtime (tests); the runtime calls [HelperDebts.restore] first. */
+    fun adoptLeftoverHelperOutputs() = debts.restore().forEach { emergency.write(wall(), it) }
 
-    /**
-     * Startup: helper outputs and claims left by an earlier app process. Each is re-reserved at its claimed
-     * maximum BEFORE any new allocation and withheld until [writerGone]; if the promise cannot be
-     * re-reserved, no new incident opens until it is released (expansion stops, nothing is deleted early).
-     */
-    fun adoptLeftoverHelperOutputs() {
-        val entries = store.helperOut.listFiles().orEmpty().filter { !FileSafety.isSymlink(it) }
-        val tokens = entries.mapNotNull { file ->
-            when {
-                OwnedNames.helperOutput.matches(file.name) -> file.name
-                OwnedNames.helperClaim.matches(file.name) -> file.name.removeSuffix(".claim")
-                else -> null
-            }
-        }.toSortedSet()
-        for (token in tokens) {
-            val directory = File(store.helperOut, token)
-            val claimFile = File(store.helperOut, "$token.claim")
-            val claim = HelperClaim.read(claimFile)
-            val candidate = Withheld(directory, claimFile, null, "leftover", false, 0L, claim)
-            if (writerGone(candidate)) {
-                FileSafety.deleteOwned(directory)
-                claimFile.delete()
-                emergency.write(wall(), "HELPER_OUTPUT_LEFTOVER_REMOVED $token claim=${claim?.text()?.replace('\n', ' ') ?: "none"}")
-                continue
-            }
-            val maxBytes = (claim?.maxBytes ?: HELPER_MAX_BYTES) + ((claim?.maxFiles ?: HELPER_MAX_FILES) + 2) * store.blockBytes
-            val hold = store.reserve(maxBytes, listOf(directory, claimFile), "helper:leftover", evictable = false).reservation
-            if (hold == null) emergency.write(wall(), "HELPER_OUTPUT_LEFTOVER_UNRESERVED $token refusal=${store.lastRefusal}; expansion stopped")
-            synchronized(withheldLock) { withheld += Withheld(directory, claimFile, hold, "leftover", false, 0L, claim) }
-        }
-    }
-
-    /** True while a leftover writer's promise could not be reserved: no new incidents (no expansion). */
-    private val expansionBlocked: Boolean get() = synchronized(withheldLock) { withheld.any { it.hold == null } }
 
     private fun randomHex(): String {
         val bytes = ByteArray(16)
@@ -511,7 +451,7 @@ class IncidentRecorder(
                     // its reservation until the writer is observed gone (flight ended) and, after a transport
                     // failure, also until the helper's own hard deadline has passed.
                     val notBefore = if (transportFailed) monotonic() + (settings.helperDeadlineMs + 2_000L) * 1_000_000L else 0L
-                    synchronized(withheldLock) { withheld += Withheld(out, claimFile, hold, phase, true, notBefore, claim) }
+                    debts.add(HelperDebts.Entry(out, claimFile, hold, phase, true, notBefore, claim))
                     bundle.note("$phase/helper", "WITHHELD_UNCONFIRMED_WRITER", "kept_outside_bundle=${out.name}")
                 } else {
                     bundle.adoptExternalDirectory("$phase/helper", out, budget, HELPER_MAX_FILES)

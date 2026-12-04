@@ -133,6 +133,37 @@ class StartupRaceTest {
         assertNull(ForensicsHub.current())
     }
 
+    /**
+     * FINAL core review P1-3: A is stopping (its setup held), B is started: B's front exists at once. A real
+     * session accepted now is B's from its first read and its early stages reach B's bundle after A exits.
+     */
+    @Test fun aSessionAcceptedWhileThePreviousGenerationIsStillFinishingBelongsToTheNextOne() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val a = ForensicsRuntime.start(app, blockedBackends(entered, release))!!
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        ForensicsRuntime.stop()
+        val b = ForensicsRuntime.start(app, PrivilegedBackends.None)!!
+        assertEquals("QUEUED_FRONT_READY", b.startupStatus)
+        session()
+        await { ForensicsHub.openProbes().any { it.state().active && it.state().handlersCompleted >= 1 } }
+        val probe = ForensicsHub.openProbes().single()
+        assertTrue("the new session's probe is owned by B", b.installationForTest!!.openProbes().any { it === probe })
+        release.countDown()
+        await { b.startupStatus == "RUNNING" }
+        assertTrue(a.exited)
+        assertTrue("B received the session's facts", b.capabilities().getLong("earlySignalsReplayed") >= 1)
+        ForensicsHub.current()!!.sink.onTrigger(ForensicTrigger(TriggerKind.HANDLER_STALL, System.nanoTime(), probe.serial, "pending"))
+        val incidents = File(app.filesDir, "forensics/incidents")
+        await { File(incidents.listFiles()?.firstOrNull { it.name.startsWith(".tmp-incident-") } ?: File("/nonexistent"), "early/capabilities.json").isFile }
+        ForensicsRuntime.stop()
+        await { !ForensicsRuntime.ownerPresent() }
+        val bundle = incidents.listFiles()!!.single { OwnedNames.incident.matches(it.name) }
+        assertTrue(File(bundle, "early/signals.csv").readText().contains("control_open,session=${probe.serial}"))
+        val stages = File(bundle, "early/control-stages.csv").readLines().filter { !it.startsWith("#") && !it.startsWith("sequence") }
+        assertTrue(stages.any { it.split(',')[2] == probe.serial.toString() && it.split(',')[3] == ControlStage.name(ControlStage.HANDLER_EXIT) })
+    }
+
     private fun await(condition: () -> Boolean) {
         val deadline = System.nanoTime() + 15_000_000_000L
         while (!condition()) {

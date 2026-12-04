@@ -310,6 +310,24 @@ class ForensicsStore(
         }
     }
 
+    /**
+     * Registers an EXISTING obligation (an unconfirmed writer of an earlier process may still grow its output
+     * to [bytes]): unlike [reserve] it is never refused, because the bytes may be written whatever we decide.
+     * Registered before any new allocation, it is counted like an open reservation, so every later [reserve]
+     * of any category fails closed (quota and free-space floor) while the debt is outstanding. Owned paths
+     * keep their files; release only after the writer is confirmed gone.
+     */
+    fun adoptDebt(bytes: Long, ownedPaths: List<File>, purpose: String): Reservation = synchronized(lock) {
+        val reservation = Reservation(
+            this, nextId++, bytes.coerceAtLeast(0), ownedPaths.map { it.absoluteFile }, "debt:$purpose", blockBytes, maxEntriesPerReservation,
+        )
+        open[reservation.id] = reservation
+        reservation
+    }
+
+    /** Charged bytes above the limit right now (existing debts can exceed it; nothing new is granted then). */
+    fun overLimitBytes(): Long = (chargedBytes() - budget.limitBytes).coerceAtLeast(0)
+
     private fun check(bytes: Long): Pair<RefusalReason, String>? {
         val charged = chargedLocked()
         if (charged + bytes > budget.limitBytes) {

@@ -93,12 +93,27 @@ class GeelyForensicsBackends(
         }
     }
 
+    override fun writerAlive(token: String): Boolean? =
+        token.removePrefix("out-").removePrefix("capture-").takeIf { Regex("[0-9a-f]{32}").matches(it) }?.let { GeelyForensicsBridge.writerAlive(it) }
+
+    private var restoredCapture: List<GeelyPacketCapture.Leftover> = emptyList()
+
+    /** Capture runs of an earlier process become debts before any allocation (handed to the capture later). */
+    override fun restoreDebts(context: Context, store: ForensicsStore): List<String> {
+        val restored = GeelyPacketCapture.restoreLeftovers(store, ::writerAlive)
+        restoredCapture = restored.adopted
+        return restored.log
+    }
+
     override fun capture(context: Context, store: ForensicsStore): ManagedCapture {
         val bridge = bridge(context, store)
         val status = bridge.status()
-        if (status != "OK") return UnavailableCapture(status)
+        if (status != "OK") {
+            // Restored capture debts stay outstanding (never released without evidence); report them.
+            return UnavailableCapture(if (restoredCapture.isEmpty()) status else "$status;restored_capture_debts=${restoredCapture.size}")
+        }
         val library = File(context.applicationInfo.nativeLibraryDir ?: "", "libdiplay_capture.so").path
-        return GeelyPacketCapture(store, bridge.captureLauncher(privateDirectory(context.filesDir), library))
+        return GeelyPacketCapture(store, bridge.captureLauncher(privateDirectory(context.filesDir), library), leftovers = restoredCapture)
     }
 
     companion object {

@@ -150,6 +150,8 @@ int main(void) {
     if (fd >= 0) { if (read(fd, text, sizeof(text) - 1) < 0) text[0] = 0; close(fd); }
     printf("%s", text);
     CHECK(strncmp(text, "state=EXITED", 12) == 0 && strstr(text, NONCE) != NULL && strstr(text, "auxdata=on") != NULL);
+    /* a short (< 1 s) run still has a real kernel sample from the exit read; never a bare unsampled 0 */
+    CHECK(strstr(text, "kernel_stats=OK kernel_reads=") != NULL && strstr(text, "kernel_packets=UNKNOWN") == NULL);
 
     /* walk all segments */
     int rst = 0;

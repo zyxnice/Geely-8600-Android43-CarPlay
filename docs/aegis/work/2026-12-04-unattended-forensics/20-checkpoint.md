@@ -244,3 +244,25 @@
   6) 交接：候选 45/1.2.13-FORENSICS `scripts/geely-forensics-45.init.gradle`（合并清单已核 45/1.2.13-FORENSICS），`docs/FORENSICS-45-20261205.md`
      精确 Windows 构建/门禁命令与数据上限清单；门禁扩为保护基线全部 assets；`scripts/linux-packet-length-probe.py`（父会话原语工具，原样）。
   全量：shared 937（4 跳过）、common 332，0 失败；门禁自测 8/8。
+- 父会话最终复审 902ae8f 不通过（PARENT-REVIEW-PENDING.md sha256 ab79988b3f9c…3609；FINAL-CORE-REVIEW.md a7dad4f8…e5fe；
+  FINAL-STORAGE-REVIEW.md ee3a13ea…edf，2026-12-04T16:46Z 读取）。旧 READY 存为 READY-FOR-REVIEW-902ae8f-superseded.json。七项整改：
+  1) [P1 pin 预算] 根因：pin() 打开全部段并持有到 close（12 段×4 MiB 全钉，余量仅 16 MiB）。修复：`PcapWindow.planFrom` 由新到旧逐段打开，
+     在覆盖窗口起点/达到字节预算/达到 pinLimit=min(ceil(12MiB/段)+2, 段数+1) 时停止，规划后立即关闭不在导出范围的段；抓包预留改为
+     段数×段长 + pinLimit×段长 + 元数据（默认 12×4 + 5×4 MiB）。导出仍持 FD 时 run 的预留不释放、目录删除延迟到 close；写者已确认
+     消失但被钉住不再阻止新 run。回归：13 段只钉 ≤4（旧 pin 钉 13）、预留 ≥(12+5)×4 MiB、结束 run 的目录/预留在导出关闭后才回收。
+  2) [P1 债务先于分配] 根因：Runtime 先 EmergencyLog/BlackBox 后恢复旧 helper 承诺，失败只禁 incident。修复：`ForensicsStore.adoptDebt`
+     （已存在义务，从不拒绝，按开放预留计入配额与 floor）；`HelperDebts`（自 IncidentRecorder 抽出）与 `GeelyPacketCapture.restoreLeftovers`
+     在 setUp 最前（任何新分配、bridge 打开之前）用 /proc 活性恢复旧 helper/capture 承诺；此后所有类别预留统一 fail closed。
+     回归 RuntimeDebtOrderTest（真实 Runtime 次序、紧 cap、旧 helper 存活并迟到写满）：旧代码 BlackBox 先获批（红），现 SKIPPED 且 charged ≤ cap。
+  3) [P1 非阻塞] 根因：DeferredSink.attach 在与业务共享的 monitor 内重放。修复：`ForensicsFront`——业务入口只构造不可变 Fact 投递到无锁
+     有界队列（满即计数丢弃、unpark 唤醒），代次 worker 单消费者 drainTo(recorder::record)。红：旧 DeferredSink 回放卡住时业务线程 BLOCKED；
+     现 ForensicsFrontTest 业务调用 <1 s 返回。
+  4) [P1 代次] 根因：A 收尾中 start B 只记 pending 返回 null。修复：start 时 B 立即 prepareMemory（hub/看门狗/队列），A 已开 probe 的关闭仍归 A；
+     A 退出后同一 B 对象启动磁盘 worker；stop 丢弃排队 B 的前端并计数。回归（真实 loopback 会话）：A setup 卡住→stop→start B→会话属 B→
+     释放后 B 包含同 serial 的 control_open 与 HANDLER_EXIT。契约变更：排队 start 返回 B（QUEUED_FRONT_READY），两处代次测试相应改断言。
+  5) [P2 时间] Fact 携带生产者时刻（单调+墙钟+序号），recorder.record 用原时刻建 Signal/Trigger；另记 earlySignalsMaxDelayMs。
+     红：旧回放把 T 的 session_end 记为 T+5 s；现 openedMonotonicNs = T。
+  6) [P2 统计] native 记录读取成功/失败次数与 errno，每秒及退出/失败前各补采一次；状态为 OK/NOT_SAMPLED/ERROR/PARTIAL，未采样不再输出 0。
+     红：父会话真实 851 ms 运行 written=20 而 kernel_packets=0。宿主 C 覆盖四态；Linux 测试断言短运行 kernel_stats=OK。
+  7) [活性] writerAlive：仍存在的进程 cmdline 读不到 → UNKNOWN（null），进程在列举后消失才忽略。红：权限拒读时旧代码 FALSE。
+  另：父会话源级核验 API18 bionic 含 openat/unlinkat（不改 syscall）。全量：shared 938（4 跳过同前）、common 340，0 失败；门禁自测 OK；NDK 4 ABI。

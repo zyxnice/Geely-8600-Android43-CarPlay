@@ -170,6 +170,41 @@ class PacketCaptureTest {
         assertEquals((80L..119L).toList(), records(export(plan)))
     }
 
+    /**
+     * FINAL review item 1: an export pins only what it can need. 13 retained segments, a window that reaches
+     * back past all of them: the plan opens at most the pin limit, closes segments outside the ranges, and
+     * says the oldest part was not pinned (the old pin() held every segment until close).
+     */
+    @Test fun anExportPinsABoundedSetOfSegmentsAndClosesTheRest() {
+        val directory = folder.newFolder("pins")
+        for (sequence in 0L..12L) segment(directory, sequence, (sequence * 10)..(sequence * 10 + 9))
+        val segmentSize = File(directory, "seg-0000000000.pcap").length()
+        assertEquals("old behaviour: everything pinned", 13, PcapWindow.pin(directory).also { pinned -> pinned.forEach { it.close() } }.size)
+        val limit = PcapWindow.pinLimit(2 * segmentSize, segmentSize, 12)
+        assertEquals(4, limit)
+        val plan = PcapWindow.planFrom(directory, 0, 2 * segmentSize, limit)
+        assertTrue("pinned ${plan.pinnedCount} <= $limit", plan.pinnedCount <= limit)
+        assertTrue(plan.status, plan.status.contains("TRUNCATED_OLDEST"))
+        val exported = records(export(plan))
+        assertEquals("newest records, contiguous to the end", 129L, exported.last())
+        assertTrue(exported.size.toLong() * (16 + 16 + 40) + 24 <= 2 * segmentSize)
+        plan.close()
+        assertEquals(0, plan.pinnedCount)
+        // a window inside the newest segment opens just that one (plus nothing older)
+        val narrow = PcapWindow.planFrom(directory, 125_000_000, 2 * segmentSize, limit)
+        assertEquals(1, narrow.pinnedCount)
+        assertEquals((125L..129L).toList(), records(export(narrow)))
+        narrow.close()
+    }
+
+    @Test fun theCaptureReservationCoversLiveSegmentsPlusTheWorstCasePinnedSet() {
+        val capture = GeelyPacketCapture(store(), FakeLauncher())
+        val segment = GeelyPacketCapture.DEFAULT_SEGMENT_BYTES
+        assertEquals(5, capture.pinLimit()) // ceil(12 MiB / 4 MiB) + 2
+        // 12 live segments may all be rotated/unlinked while the 5 pinned ones stay allocated
+        assertTrue(capture.reservationBytes() >= (12 + 5) * segment)
+    }
+
     // ---- managed capture lifecycle --------------------------------------------------------------------
     private class FakeLease : GeelyPacketCapture.Lease {
         var renewals = 0
@@ -345,6 +380,33 @@ class PacketCaptureTest {
         now += 1_000; next.heartbeat()
         assertEquals(0, next.reservedRuns)
         assertFalse(File(store.capture, "capture-$nonce").exists())
+    }
+
+    @Test fun anOpenExportKeepsTheEndedRunsReservationAndDirectoryUntilItIsClosed() {
+        val store = store()
+        val launcher = FakeLauncher()
+        val capture = capture(store, launcher)
+        capture.start()
+        val first = launcher.nonces.single()
+        val directory = File(store.capture, "capture-$first")
+        segment(directory, 0, 100L..110L)
+        status(store, first, "state=RUNNING")
+        now += 1_000; capture.heartbeat()
+        val extracts = capture.freezeWindow(100_000_000L, 1L shl 20)!!
+        // the writer exits and is confirmed gone while the export still holds descriptors
+        status(store, first, "state=EXITED stage=lease_expired")
+        launcher.alive[first] = false
+        now += 5_000; capture.heartbeat()
+        now += 1_000; capture.heartbeat()
+        assertEquals("reservation kept while pinned", 1, capture.reservedRuns)
+        now += 30_000; capture.heartbeat() // a new run starts; the old directory must survive the open export
+        assertEquals(2, launcher.starts.size)
+        assertTrue(directory.isDirectory)
+        assertEquals((100L..110L).toList(), records(extracts[0].open().use { it.readBytes() }))
+        extracts.forEach { it.close() }
+        assertFalse("deleted once the export closed", directory.exists())
+        now += 1_000; capture.heartbeat()
+        assertEquals("only the new run is reserved now", 1, capture.reservedRuns)
     }
 
     @Test fun freezeWindowReadsTheLiveRunAndClosesPinnedSegments() {

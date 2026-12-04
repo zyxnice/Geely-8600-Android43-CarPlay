@@ -33,7 +33,13 @@ class GeelyPacketCapture(
     private val controlPort: () -> Int = { com.shilapi.xcertplay.forensics.ForensicsHub.controlListenerPort },
     /** Boot-relative ms (immune to wall-clock jumps; the lifetime fallback is measured in it). */
     private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    /** Capture runs of an earlier process already adopted as store debts (see [restoreLeftovers]). */
+    leftovers: List<Leftover> = emptyList(),
 ) : ManagedCapture {
+    /** A leftover run directory whose writer may still run, adopted as a store debt. */
+    class Leftover(val nonce: String, val directory: File, val debt: Reservation)
+
+    class Restored(val adopted: List<Leftover>, val log: List<String>)
     /** Seam over the bridge so the lifecycle is host-testable. */
     interface Launcher {
         fun newNonce(): String
@@ -63,6 +69,16 @@ class GeelyPacketCapture(
         var phase = Phase.STARTING
         var reason = ""
         var stoppingSinceMs = 0L
+        /** Open export plans holding this run's segment descriptors (unlinked bytes stay allocated). */
+        val pins = java.util.concurrent.atomic.AtomicInteger()
+        /** The writer is confirmed gone (the reservation may still be held for an open export). */
+        @Volatile var writerGone = false
+        @Volatile var deleteWhenUnpinned = false
+    }
+
+    /** Deletes a run's directory - deferred while an export plan still holds its descriptors. */
+    private fun deleteRunDirectory(run: Run) {
+        if (run.pins.get() > 0) run.deleteWhenUnpinned = true else FileSafety.deleteOwned(run.directory)
     }
 
     private val lock = Any()
@@ -74,6 +90,16 @@ class GeelyPacketCapture(
     @Volatile private var stopped = false
     private var nextAttemptMs = 0L
     private var lastStatusCheckMs = 0L
+
+    init {
+        leftovers.forEach { leftover ->
+            runs += Run(leftover.nonce, leftover.directory, null, leftover.debt, "unknown", 0, clock()).also {
+                it.phase = Phase.STOPPING
+                it.reason = "LEFTOVER_WRITER_MAY_RUN"
+                it.stoppingSinceMs = clock()
+            }
+        }
+    }
 
     val reservedRuns: Int get() = synchronized(lock) { runs.count { it.reservation != null && !it.reservation.released } }
 
@@ -140,13 +166,21 @@ class GeelyPacketCapture(
 
     override fun freezeWindow(fromMicros: Long, maxBytes: Long): List<CaptureExtract>? {
         val run = current ?: lastRun ?: return null
-        val plan = PcapWindow.plan(PcapWindow.pin(run.directory), fromMicros, maxBytes)
+        run.pins.incrementAndGet()
+        val plan = runCatching { PcapWindow.planFrom(run.directory, fromMicros, maxBytes, pinLimit()) }
+            .getOrElse { run.pins.decrementAndGet(); throw it }
+        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
         val window = CaptureExtract(
             name = "capture-window.pcap",
             status = "${plan.status} records=${plan.records} bytes=${plan.bytes} iface=${run.interfaceName} port=${run.port} run=${run.phase}",
             open = { if (plan.header == null) java.io.ByteArrayInputStream(ByteArray(0)) else plan.open() },
             lastMicros = plan.lastMicros,
-            close = { plan.close() },
+            close = {
+                if (closed.compareAndSet(false, true)) {
+                    plan.close()
+                    if (run.pins.decrementAndGet() == 0 && run.deleteWhenUnpinned) synchronized(lock) { FileSafety.deleteOwned(run.directory) }
+                }
+            },
         )
         val helperState = File(run.directory, "status.txt")
         return listOf(window) + listOfNotNull(helperState.takeIf { it.isFile && !FileSafety.isSymlink(it) }?.let { status ->
@@ -170,12 +204,14 @@ class GeelyPacketCapture(
             if (run.phase != Phase.STOPPING) return@filter false
             val alive = launcher.alive(run.nonce)
             val terminal = parse(helperStatus(run.directory))["state"] in TERMINAL
-            alive == false || (alive == null && (terminal || now - run.stoppingSinceMs > lifetimeMillis + 60_000L))
+            if (!run.writerGone) run.writerGone = alive == false || (alive == null && (terminal || now - run.stoppingSinceMs > lifetimeMillis + 60_000L))
+            // An export still holding descriptors keeps the (possibly unlinked) segments allocated.
+            run.writerGone && run.pins.get() == 0
         }
         done.forEach { run ->
             run.reservation?.release()
             runs.remove(run)
-            if (run !== lastRun) FileSafety.deleteOwned(run.directory)
+            if (run !== lastRun) deleteRunDirectory(run)
         }
     }
 
@@ -185,8 +221,8 @@ class GeelyPacketCapture(
         adoptLeftovers(now)
         // Never stack runs: a new writer starts only after every earlier one is confirmed gone (capture is down
         // meanwhile; the state says so and incident windows show the gap).
-        if (runs.any { it.phase == Phase.STOPPING }) {
-            state = "WAITING_FOR_PREVIOUS_WRITER_EXIT:" + runs.filter { it.phase == Phase.STOPPING }.joinToString(",") { it.reason }
+        if (runs.any { it.phase == Phase.STOPPING && !it.writerGone }) {
+            state = "WAITING_FOR_PREVIOUS_WRITER_EXIT:" + runs.filter { it.phase == Phase.STOPPING && !it.writerGone }.joinToString(",") { it.reason }
             return // re-checked every heartbeat: the new run starts as soon as the old writer is confirmed gone
         }
         nextAttemptMs = now + retryMillis
@@ -217,7 +253,7 @@ class GeelyPacketCapture(
         when {
             result == "LAUNCHED" -> {
                 // The previous run's directory is only removed once a new run exists and its writer is gone.
-                lastRun?.takeIf { old -> runs.none { it === old } && old.directory != directory }?.let { FileSafety.deleteOwned(it.directory) }
+                lastRun?.takeIf { old -> old.directory != directory }?.let { deleteRunDirectory(it) } // deferred while pinned
                 runs += run
                 current = run
                 lastRun = run
@@ -246,7 +282,7 @@ class GeelyPacketCapture(
                 when (launcher.alive(nonce)) {
                     false -> FileSafety.deleteOwned(directory)
                     else -> {
-                        val hold = store.reserve(reservationBytes(), listOf(directory), "capture:leftover").reservation
+                        val hold = store.adoptDebt(reservationBytes(), listOf(directory), "capture:leftover")
                         runs += Run(nonce, directory, null, hold, "unknown", 0, now).also {
                             it.phase = Phase.STOPPING
                             it.reason = "LEFTOVER_WRITER_MAY_RUN"
@@ -257,9 +293,15 @@ class GeelyPacketCapture(
             }
     }
 
-    /** Live segments + pinned headroom of one freeze (phase max + one segment) + status/entries. */
+    /** Most segments one export can pin (see [PcapWindow.planFrom]); the recorder runs one export at a time. */
+    fun pinLimit(): Int = PcapWindow.pinLimit(CAPTURE_PHASE_MAX_BYTES, segmentBytes, maxSegments)
+
+    /**
+     * Live segments + the worst case of one export's pinned segments (each can be unlinked by rotation while
+     * pinned and the current one can still grow to the limit) + status/entries.
+     */
     fun reservationBytes(): Long =
-        maxSegments * segmentBytes + CAPTURE_PHASE_MAX_BYTES + segmentBytes + (maxSegments + 4) * store.blockBytes + 4096
+        maxSegments * segmentBytes + pinLimit() * segmentBytes + (maxSegments + pinLimit() + 4) * store.blockBytes + 4096
 
     private fun helperStatus(directory: File): String = runCatching {
         val file = File(directory, "status.txt")
@@ -271,6 +313,37 @@ class GeelyPacketCapture(
         private val NAME = Regex("^(wlan|ap|softap|swlan)[0-9]{1,2}$")
         private val TERMINAL = setOf("EXITED", "FAILED")
         const val DEFAULT_SEGMENT_BYTES = 4L * 1024 * 1024
+
+        /**
+         * Startup, before any allocation: every `capture-<nonce>` directory whose writer is not confirmed gone
+         * (liveness by nonce; UNKNOWN keeps it) is adopted as a debt sized for a default run; confirmed-gone
+         * leftovers are removed.
+         */
+        fun restoreLeftovers(store: ForensicsStore, alive: (String) -> Boolean?): Restored {
+            val log = ArrayList<String>()
+            val adopted = ArrayList<Leftover>()
+            val bytes = GeelyPacketCapture(store, NoLauncher).reservationBytes()
+            store.capture.listFiles().orEmpty()
+                .filter { OwnedNames.capture.matches(it.name) && !FileSafety.isSymlink(it) }
+                .forEach { directory ->
+                    val nonce = directory.name.removePrefix("capture-")
+                    if (alive(nonce) == false) {
+                        FileSafety.deleteOwned(directory)
+                        log += "CAPTURE_LEFTOVER_REMOVED ${directory.name}"
+                    } else {
+                        adopted += Leftover(nonce, directory, store.adoptDebt(bytes, listOf(directory), "capture:leftover"))
+                        log += "CAPTURE_LEFTOVER_ADOPTED_AS_DEBT ${directory.name} bytes=$bytes"
+                    }
+                }
+            return Restored(adopted, log)
+        }
+
+        private object NoLauncher : Launcher {
+            override fun newNonce() = error("restore only")
+            override fun lease(nonce: String) = error("restore only")
+            override fun start(lease: Lease, interfaceName: String, segmentBytes: Long, maxSegments: Int, controlPort: Int, lifetimeMillis: Long) = "NOT_LAUNCHED"
+            override fun alive(nonce: String): Boolean? = null
+        }
 
         /** Live segments: about 3/16 of the budget (48 MiB at 256 MiB = 12 x 4 MiB), 2..64 segments. */
         fun defaultSegments(limitBytes: Long): Int = (limitBytes * 3 / 16 / DEFAULT_SEGMENT_BYTES).toInt().coerceIn(2, 64)

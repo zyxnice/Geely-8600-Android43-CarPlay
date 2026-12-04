@@ -50,7 +50,7 @@ class ForensicsStorageReviewRegressionTest {
         first.reservation!!.release()
     }
 
-    @Test fun realizedBytesAreNotChargedTwice() {
+    @Test fun openPromiseWithholdsSpaceUntilReleased() {
         val store = store()
         available = floor + 2 * mib
         val directory = File(store.incidents, ".tmp-incident-0000000000002-1")
@@ -62,8 +62,50 @@ class ForensicsStorageReviewRegressionTest {
         assertNull(store.reserve(1 * mib, listOf(File(store.incidents, ".tmp-incident-0000000000002-2")), "b", false).reservation)
         first.release()
         val afterRelease = store.reserve(512 * 1024, listOf(File(store.incidents, ".tmp-incident-0000000000002-3")), "c", false)
-        assertNotNull("released reservation no longer withholds its unused part", afterRelease.reservation)
+        assertNotNull("released reservation no longer withholds space", afterRelease.reservation)
         afterRelease.reservation!!.release()
+    }
+
+    // R2: an open writer realizing its promise between B's free-space snapshot and B's accounting
+    // must not let B through (stale large `available` + fresh small `outstanding`).
+    @Test fun realizationDuringAnotherReservationsSnapshotCannotCrossTheFloor() {
+        val snapshotTaken = java.util.concurrent.CountDownLatch(1)
+        val writerDone = java.util.concurrent.CountDownLatch(1)
+        var filesystemFree = floor + 2 * mib
+        val pausingThread = java.util.concurrent.atomic.AtomicReference<Thread?>(null)
+        val space = object : FreeSpace {
+            override fun availableBytes(): Long {
+                val value = filesystemFree
+                if (Thread.currentThread() === pausingThread.get()) {
+                    snapshotTaken.countDown()
+                    writerDone.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                return value
+            }
+        }
+        val store = ForensicsStore(File(files, "forensics"), ForensicsBudget.of(64 * mib), space, listOf(File(files, "logs")))
+        store.initialize()
+        val directoryA = File(store.incidents, ".tmp-incident-0000000000003-1")
+        val a = store.reserve(2 * mib, listOf(directoryA), "a", false).reservation!!
+        a.mkdirs(directoryA)
+        val streamA = a.outputStream(File(directoryA, "data"))
+        var resultB: ReservationResult? = null
+        val b = Thread {
+            resultB = store.reserve(1 * mib, listOf(File(store.incidents, ".tmp-incident-0000000000003-2")), "b", false)
+        }
+        pausingThread.set(b)
+        b.start()
+        assertTrue(snapshotTaken.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        // A realizes almost all of its promise while B holds the stale snapshot (no store lock needed).
+        val payload = (a.remainingBytes - store.blockBytes).toInt()
+        streamA.write(ByteArray(payload))
+        streamA.close()
+        filesystemFree -= FileSafety.sizeOf(directoryA, blockBytes = store.blockBytes)
+        writerDone.countDown()
+        b.join(5_000)
+        assertNull("B must not be granted on a stale snapshot", resultB!!.reservation)
+        assertEquals(RefusalReason.LOW_SPACE, resultB!!.refusal)
+        a.release()
     }
 
     // --- 2: export never evicts its own source ------------------------------------------------------

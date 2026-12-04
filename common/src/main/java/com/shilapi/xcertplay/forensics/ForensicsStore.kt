@@ -261,9 +261,13 @@ class ForensicsStore(
         }
         val available = runCatching { freeSpace.availableBytes() }.getOrDefault(-1L)
         if (available < 0) return RefusalReason.LOW_SPACE to "free_space_unknown"
-        // The filesystem's free count already reflects blocks open writers have allocated; what it
-        // does not reflect is the rest of their promise. Subtract only that unrealized part.
-        val outstanding = outstandingLocked()
+        // Conservative by design: subtract the FULL promise of every open reservation. Writers do not
+        // hold this lock, so any "already realized" measurement can be paired with a stale snapshot
+        // (and the black box truncates/rewrites, so realized size is not monotonic). Since no writer
+        // can exceed its reservation, free space after all of them write is >= snapshot - promises
+        // - request >= floor in every interleaving. Cost: bytes already written by still-open
+        // reservations are counted twice, bounded by those reservations' size.
+        val outstanding = open.values.sumOf { it.reservedBytes }
         if (available - outstanding - bytes < budget.freeReserveBytes) {
             return RefusalReason.LOW_SPACE to
                 "available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}"
@@ -285,12 +289,6 @@ class ForensicsStore(
         val absolute = file.absoluteFile
         val owner = open.any { reservation -> reservation.ownedPaths.any { path -> absolute == path || isAncestor(path, absolute) } }
         if (!owner || !isInside(file)) throw IOException("write_outside_reservation:${file.name}")
-    }
-
-    /** Sum over open reservations of (reserved - physically allocated under their paths), >= 0 each. */
-    private fun outstandingLocked(): Long = open.values.sumOf { reservation ->
-        val realized = reservation.ownedPaths.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) }
-        (reservation.reservedBytes - realized).coerceAtLeast(0L)
     }
 
     private fun chargedLocked(): Long {

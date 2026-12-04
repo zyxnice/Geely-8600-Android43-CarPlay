@@ -478,6 +478,7 @@ object OwnedNames {
     val exportTemporary = Regex("^incident-[0-9]{13}-[0-9]{1,6}(\\.incomplete)?\\.zip\\.tmp$")
     val segment = Regex("^segment-[AB]\\.bin$")
     val capture = Regex("^capture-[0-9a-f]{32}$")
+    val captureClaim = Regex("^capture-[0-9a-f]{32}\\.claim$")
     val helperOutput = Regex("^out-[0-9a-f]{32}$")
     val helperClaim = Regex("^out-[0-9a-f]{32}\\.claim$")
 }

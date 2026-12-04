@@ -66,4 +66,25 @@ class RuntimeDebtOrderTest {
         assertTrue("charged ${store.chargedBytes()} <= limit $limit", store.chargedBytes() <= limit)
         assertFalse(store.overLimitBytes() > 0)
     }
+
+    /** R2: an old 64 x 4 MiB capture run (3 GB config) is restored at its claim before the black box allocates. */
+    @Test fun anOldHighCaptureRunIsRestoredAtItsClaimBeforeAnyNewAllocation() {
+        val root = File(app.filesDir, "forensics").apply { mkdirs() }
+        val nonce = "cd".repeat(16)
+        val capture = File(root, "capture").apply { mkdirs() }
+        File(capture, "capture-$nonce").apply { mkdirs() }.let { File(it, "seg-0000000000.pcap").writeBytes(ByteArray(4096)) }
+        val claimed = 64 * 4 * mib + (64 + 3) * 4096 + 4096
+        File(capture, "capture-$nonce.claim").writeText("boot=UNKNOWN\nsegment_bytes=${4 * mib}\nmax_segments=64\nwriter_max_bytes=$claimed\n")
+        val runtime = ForensicsRuntime.start(app, object : PrivilegedBackends {
+            override fun privileged(context: Context, store: ForensicsStore): PrivilegedEvidence? = null
+            override fun capture(context: Context, store: ForensicsStore): ManagedCapture? = null
+            override fun restoreDebts(context: Context, store: ForensicsStore): List<String> =
+                GeelyPacketCapture.restoreLeftovers(store) { true }.log
+        })!!
+        val deadline = System.nanoTime() + 15_000_000_000L
+        while (runtime.startupStatus != "RUNNING" && System.nanoTime() < deadline) Thread.sleep(25)
+        val capabilities = runtime.capabilities()
+        assertTrue(capabilities.toString(), capabilities.getString("blackBox").startsWith("SKIPPED"))
+        assertTrue("old evidence kept", File(capture, "capture-$nonce").isDirectory)
+    }
 }

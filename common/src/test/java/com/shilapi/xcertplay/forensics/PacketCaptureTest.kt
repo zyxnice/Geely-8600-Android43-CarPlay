@@ -409,6 +409,57 @@ class PacketCaptureTest {
         assertEquals("only the new run is reserved now", 1, capture.reservedRuns)
     }
 
+    // ---- R2: leftover runs are sized from their OWN durable claim, never from this process's config ----
+    private fun leftover(store: ForensicsStore, nonce: String, claim: String?, actualBytes: Int = 4096): File {
+        val directory = File(store.capture, "capture-$nonce").apply { mkdirs() }
+        File(directory, "seg-0000000000.pcap").writeBytes(ByteArray(actualBytes))
+        if (claim != null) File(store.capture, "capture-$nonce.claim").writeText(claim)
+        return directory
+    }
+
+    @Test fun anOldHighRunIsRestoredAtItsClaimedMaximumNotTheNewSmallerDefault() {
+        val store = store() // 256 MiB now -> 12 segments by default
+        val mib = 1024L * 1024
+        val claimed = 64 * 4 * mib + (64 + 3) * 4096 + 4096 // the run was started under a 3 GB config: 64 x 4 MiB
+        leftover(store, "a".repeat(32), "boot=UNKNOWN\nsegment_bytes=${4 * mib}\nmax_segments=64\nwriter_max_bytes=$claimed\n")
+        val restored = GeelyPacketCapture.restoreLeftovers(store) { null }
+        assertEquals(1, restored.adopted.size)
+        assertTrue("debt ${restored.adopted[0].debt.reservedBytes} >= claimed $claimed", restored.adopted[0].debt.reservedBytes >= claimed)
+        assertTrue(store.chargedBytes() >= claimed)
+    }
+
+    @Test fun aMissingOrCorruptClaimUsesTheProtocolMaximumAndKeepsTheEvidence() {
+        val store = store()
+        val missing = leftover(store, "b".repeat(32), null)
+        val corrupt = leftover(store, "c".repeat(32), "segment_bytes=oops\n")
+        val restored = GeelyPacketCapture.restoreLeftovers(store) { null }
+        assertEquals(2, restored.adopted.size)
+        restored.adopted.forEach { assertTrue(it.debt.reservedBytes >= GeelyPacketCapture.CAPTURE_PROTOCOL_MAX_LIVE_BYTES) }
+        assertTrue(missing.isDirectory && corrupt.isDirectory)
+        assertTrue("nothing new can be granted past the debts", store.reserve(1L shl 20, listOf(File(store.incidents, ".tmp-incident-1796400000000-1")), "x").reservation == null)
+    }
+
+    @Test fun actualBytesAboveTheClaimAreCountedInFull() {
+        val store = store()
+        val directory = leftover(store, "d".repeat(32), "boot=UNKNOWN\nsegment_bytes=65536\nmax_segments=2\nwriter_max_bytes=200000\n", actualBytes = 3 * 1024 * 1024)
+        val restored = GeelyPacketCapture.restoreLeftovers(store) { true }
+        assertTrue(restored.adopted.single().debt.reservedBytes >= FileSafety.sizeOf(directory, blockBytes = store.blockBytes))
+    }
+
+    @Test fun eachRunWritesItsDurableClaimBeforeTheWriterIsLaunched() {
+        val store = store()
+        val seen = ArrayList<String>()
+        val launcher = object : GeelyPacketCapture.Launcher by FakeLauncher() {
+            override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, maxSegments: Int, controlPort: Int, lifetimeMillis: Long): String {
+                seen += store.capture.listFiles()!!.filter { it.name.endsWith(".claim") }.map { it.readText() }
+                return "LAUNCHED"
+            }
+        }
+        GeelyPacketCapture(store, launcher, segmentBytes = 1L shl 20, maxSegments = 4, interfaces = { listOf("wlan0") }, clock = { now }).start()
+        val claim = seen.single()
+        assertTrue(claim, claim.contains("segment_bytes=${1L shl 20}") && claim.contains("max_segments=4") && claim.contains("writer_max_bytes="))
+    }
+
     @Test fun freezeWindowReadsTheLiveRunAndClosesPinnedSegments() {
         val store = store()
         val launcher = FakeLauncher()

@@ -33,6 +33,8 @@ class GeelyPacketCapture(
     private val controlPort: () -> Int = { com.shilapi.xcertplay.forensics.ForensicsHub.controlListenerPort },
     /** Boot-relative ms (immune to wall-clock jumps; the lifetime fallback is measured in it). */
     private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    /** Kernel boot id, written into each run's claim. */
+    private val bootId: () -> String? = { ProcNetReader().bootId().value },
     /** Capture runs of an earlier process already adopted as store debts (see [restoreLeftovers]). */
     leftovers: List<Leftover> = emptyList(),
 ) : ManagedCapture {
@@ -78,7 +80,7 @@ class GeelyPacketCapture(
 
     /** Deletes a run's directory - deferred while an export plan still holds its descriptors. */
     private fun deleteRunDirectory(run: Run) {
-        if (run.pins.get() > 0) run.deleteWhenUnpinned = true else FileSafety.deleteOwned(run.directory)
+        if (run.pins.get() > 0) run.deleteWhenUnpinned = true else deleteRunFiles(run.directory)
     }
 
     private val lock = Any()
@@ -178,7 +180,7 @@ class GeelyPacketCapture(
             close = {
                 if (closed.compareAndSet(false, true)) {
                     plan.close()
-                    if (run.pins.decrementAndGet() == 0 && run.deleteWhenUnpinned) synchronized(lock) { FileSafety.deleteOwned(run.directory) }
+                    if (run.pins.decrementAndGet() == 0 && run.deleteWhenUnpinned) synchronized(lock) { deleteRunFiles(run.directory) }
                 }
             },
         )
@@ -235,7 +237,8 @@ class GeelyPacketCapture(
         val port = controlPort()
         val nonce = launcher.newNonce()
         val directory = File(store.capture, "capture-$nonce")
-        val reservation = store.reserve(reservationBytes(), listOf(directory), "capture").reservation
+        val claimFile = claimFileFor(directory)
+        val reservation = store.reserve(reservationBytes(), listOf(directory, claimFile), "capture").reservation
         if (reservation == null) {
             state = "UNAVAILABLE:store_refused ${store.lastRefusal}"
             return
@@ -247,6 +250,11 @@ class GeelyPacketCapture(
         }
         val result = runCatching {
             reservation.mkdirs(directory)
+            // Durable run claim BEFORE the writer exists: a later app process sizes this run's debt from it,
+            // never from its own (possibly smaller) configuration.
+            reservation.outputStream(claimFile).use {
+                it.write(CaptureClaim(bootId(), segmentBytes, maxSegments, writerMaxBytes(segmentBytes, maxSegments, store.blockBytes)).text().toByteArray())
+            }
             launcher.start(lease, chosen, segmentBytes, maxSegments, port, lifetimeMillis)
         }.getOrElse { "ERROR:${it.javaClass.simpleName}" }
         val run = Run(nonce, directory, lease, reservation, chosen, port, now)
@@ -266,7 +274,7 @@ class GeelyPacketCapture(
             else -> {
                 runCatching { lease.cancel() }
                 reservation.release()
-                FileSafety.deleteOwned(directory)
+                deleteRunFiles(directory)
                 state = "START_FAILED:$result"
             }
         }
@@ -280,9 +288,9 @@ class GeelyPacketCapture(
             .forEach { directory ->
                 val nonce = directory.name.removePrefix("capture-")
                 when (launcher.alive(nonce)) {
-                    false -> FileSafety.deleteOwned(directory)
+                    false -> deleteRunFiles(directory)
                     else -> {
-                        val hold = store.adoptDebt(reservationBytes(), listOf(directory), "capture:leftover")
+                        val hold = store.adoptDebt(leftoverDebtBytes(store, directory), listOf(directory, claimFileFor(directory)), "capture:leftover")
                         runs += Run(nonce, directory, null, hold, "unknown", 0, now).also {
                             it.phase = Phase.STOPPING
                             it.reason = "LEFTOVER_WRITER_MAY_RUN"
@@ -322,21 +330,55 @@ class GeelyPacketCapture(
         fun restoreLeftovers(store: ForensicsStore, alive: (String) -> Boolean?): Restored {
             val log = ArrayList<String>()
             val adopted = ArrayList<Leftover>()
-            val bytes = GeelyPacketCapture(store, NoLauncher).reservationBytes()
-            store.capture.listFiles().orEmpty()
-                .filter { OwnedNames.capture.matches(it.name) && !FileSafety.isSymlink(it) }
-                .forEach { directory ->
-                    val nonce = directory.name.removePrefix("capture-")
-                    if (alive(nonce) == false) {
-                        FileSafety.deleteOwned(directory)
-                        log += "CAPTURE_LEFTOVER_REMOVED ${directory.name}"
-                    } else {
-                        adopted += Leftover(nonce, directory, store.adoptDebt(bytes, listOf(directory), "capture:leftover"))
-                        log += "CAPTURE_LEFTOVER_ADOPTED_AS_DEBT ${directory.name} bytes=$bytes"
-                    }
+            val nonces = store.capture.listFiles().orEmpty().filter { !FileSafety.isSymlink(it) }.mapNotNull { file ->
+                when {
+                    OwnedNames.capture.matches(file.name) -> file.name.removePrefix("capture-")
+                    OwnedNames.captureClaim.matches(file.name) -> file.name.removePrefix("capture-").removeSuffix(".claim")
+                    else -> null
                 }
+            }.toSortedSet()
+            for (nonce in nonces) {
+                val directory = File(store.capture, "capture-$nonce")
+                if (alive(nonce) == false) {
+                    deleteRunFiles(directory)
+                    log += "CAPTURE_LEFTOVER_REMOVED ${directory.name}"
+                    continue
+                }
+                val bytes = leftoverDebtBytes(store, directory)
+                adopted += Leftover(nonce, directory, store.adoptDebt(bytes, listOf(directory, claimFileFor(directory)), "capture:leftover"))
+                log += "CAPTURE_LEFTOVER_ADOPTED_AS_DEBT ${directory.name} bytes=$bytes claim=${CaptureClaim.read(claimFileFor(directory))?.text()?.replace('\n', ' ') ?: "MISSING_OR_UNREADABLE(protocol_max)"}"
+            }
             return Restored(adopted, log)
         }
+
+        /** Live segments + segment metadata + status: the most one writer of this geometry can hold on disk. */
+        fun writerMaxBytes(segmentBytes: Long, maxSegments: Int, block: Long): Long =
+            maxSegments * segmentBytes + (maxSegments + 3) * block + 4096
+
+        /**
+         * Debt of a leftover run: max(its actual physical bytes, the maximum its writer may reach). The writer
+         * maximum comes from the run's own durable claim; without a readable claim the PROTOCOL maximum
+         * ([CAPTURE_PROTOCOL_MAX_LIVE_BYTES], the helper's own limit) is used - never this process's smaller
+         * configuration. App-side pins are not added: they are descriptors of the dead app process.
+         */
+        fun leftoverDebtBytes(store: ForensicsStore, directory: File): Long {
+            val actual = FileSafety.sizeOf(directory, blockBytes = store.blockBytes)
+            val claim = CaptureClaim.read(claimFileFor(directory))
+            val writerMax = claim?.writerMaxBytes
+                ?: (CAPTURE_PROTOCOL_MAX_LIVE_BYTES + (CAPTURE_PROTOCOL_MAX_SEGMENTS + 3) * store.blockBytes + 4096)
+            return maxOf(actual, writerMax)
+        }
+
+        fun claimFileFor(directory: File) = File(directory.parentFile, directory.name + ".claim")
+
+        private fun deleteRunFiles(directory: File) {
+            FileSafety.deleteOwned(directory)
+            claimFileFor(directory).delete()
+        }
+
+        /** Mirrors GeelyForensicsPolicy.MAX_CAPTURE_TOTAL_BYTES / Capture.MAX_SEGMENTS (the helper rejects more). */
+        const val CAPTURE_PROTOCOL_MAX_LIVE_BYTES = 512L * 1024 * 1024
+        const val CAPTURE_PROTOCOL_MAX_SEGMENTS = 64
 
         private object NoLauncher : Launcher {
             override fun newNonce() = error("restore only")
@@ -379,3 +421,19 @@ class CaptureExtract(
     val lastMicros: Long?,
     val close: () -> Unit,
 )
+
+/** Durable per-run claim written before the capture writer starts (see [GeelyPacketCapture.leftoverDebtBytes]). */
+class CaptureClaim(val boot: String?, val segmentBytes: Long, val maxSegments: Int, val writerMaxBytes: Long) {
+    fun text(): String = "boot=${boot ?: "UNKNOWN"}\nsegment_bytes=$segmentBytes\nmax_segments=$maxSegments\nwriter_max_bytes=$writerMaxBytes\n"
+
+    companion object {
+        /** null if missing, unreadable, too large or inconsistent (the caller then uses the protocol maximum). */
+        fun read(file: File): CaptureClaim? = runCatching {
+            if (!file.isFile || FileSafety.isSymlink(file) || file.length() > 1024) return null
+            val fields = file.readLines().mapNotNull { line -> line.indexOf('=').takeIf { it > 0 }?.let { line.substring(0, it) to line.substring(it + 1) } }.toMap()
+            val claim = CaptureClaim(fields["boot"]?.takeIf { it != "UNKNOWN" }, fields.getValue("segment_bytes").toLong(),
+                fields.getValue("max_segments").toInt(), fields.getValue("writer_max_bytes").toLong())
+            claim.takeIf { it.segmentBytes > 0 && it.maxSegments > 0 && it.writerMaxBytes >= it.segmentBytes * it.maxSegments }
+        }.getOrNull()
+    }
+}

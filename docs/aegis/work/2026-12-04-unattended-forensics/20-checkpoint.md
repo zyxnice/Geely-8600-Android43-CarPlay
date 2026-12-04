@@ -266,3 +266,14 @@
      红：父会话真实 851 ms 运行 written=20 而 kernel_packets=0。宿主 C 覆盖四态；Linux 测试断言短运行 kernel_stats=OK。
   7) [活性] writerAlive：仍存在的进程 cmdline 读不到 → UNKNOWN（null），进程在列举后消失才忽略。红：权限拒读时旧代码 FALSE。
   另：父会话源级核验 API18 bionic 含 openat/unlinkat（不改 syscall）。全量：shared 938（4 跳过同前）、common 340，0 失败；门禁自测 OK；NDK 4 ABI。
+- 父会话复审 54bffc2（PARENT-REVIEW-PENDING.md sha256 3ef35a77e33e…2e0）两项阻断 + 一项文档：
+  1) API18 链接：ForensicsFront.drainTo 用 AtomicLong.accumulateAndGet（java.util.function，API18 无，且无 core library desugaring）。
+     新增 `scripts/check-api18-bytecode.py`：对 D8（--min-api 18，lib=android-18）之后的 DEX 用 dexdump 列出全部方法/字段/类型/父类引用，
+     对从 android-18 android.jar 解出的类文件按路径解析（不经 classpath，避免宿主 JDK 冒充）。红：修复前恰报 accumulateAndGet 与
+     LongBinaryOperator（D8 亦告警）；改为单消费者写、volatile 读后通过（取证类 446 处引用、helper dex 126 处）。
+  2) 抓包遗留债务：根因 restoreLeftovers 用本进程新配置默认段数（256 MiB→12 段≈68 MiB）恢复旧 run。修复：每个 run 启动写者前在同一预留内
+     fsync 写 `capture-<nonce>.claim`（boot/段长/段数/写者最大字节）；恢复按 max(实际物理, claim 写者最大)，claim 缺失/损坏/不可读按协议上限
+     512 MiB（GeelyForensicsPolicy 的 MAX_CAPTURE_TOTAL_BYTES）；App 端钉住随进程死亡释放，不计入；写者未确认消失前不删除。
+     红（旧代码）：64×4 MiB 旧 run 与缺 claim 均只得 71,393,280 字节；真实 Runtime 次序下 BlackBox 获批。绿：≥ claim / ≥512 MiB，BlackBox SKIPPED，证据保留。
+  3) docs/FORENSICS-45-20261205.md 改为 5 段×4 MiB=20 MiB 钉住余量并写明 claim 与 API18 检查命令；配额未改。
+  native/Android.mk/assets 未改（门禁结论沿用 54bffc2 同路径结果）。全量：shared 938（4 跳过同前）、common 345，0 失败。

@@ -35,7 +35,8 @@ class ForensicsFront(
     private val sequence = AtomicLong()
     private val droppedCount = AtomicLong()
     private val drainedCount = AtomicLong()
-    private val maxDelayNs = AtomicLong()
+    /** Written only by the single consumer ([drainTo]); volatile for readers. No java.util.function (API 18). */
+    @Volatile private var maxDelayNs = 0L
     @Volatile var discarded = false; private set
     /** Wakes the consumer (LockSupport.unpark: never blocks). */
     @Volatile var wakeup: (() -> Unit)? = null
@@ -44,7 +45,7 @@ class ForensicsFront(
     val drained: Long get() = drainedCount.get()
     val pending: Int get() = size.get()
     /** Longest delay between a fact happening and the consumer handing it on. */
-    val maxReplayDelayMs: Long get() = maxDelayNs.get() / 1_000_000
+    val maxReplayDelayMs: Long get() = maxDelayNs / 1_000_000
 
     private fun offer(build: (Long, Long, Long) -> Fact) {
         if (discarded || size.incrementAndGet() > capacity) {
@@ -73,7 +74,8 @@ class ForensicsFront(
         while (count < max) {
             val fact = queue.poll() ?: break
             size.decrementAndGet()
-            maxDelayNs.accumulateAndGet(monotonic() - fact.atNs) { a, b -> maxOf(a, b) }
+            val delay = monotonic() - fact.atNs
+            if (delay > maxDelayNs) maxDelayNs = delay
             runCatching { consumer(fact) }
             drainedCount.incrementAndGet()
             count++

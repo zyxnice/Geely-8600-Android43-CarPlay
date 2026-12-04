@@ -1,0 +1,85 @@
+# 无人值守偶发断联取证（唯一续接记录）
+
+任务：在车机 DiPlay 内实现本地无人值守取证，下一次无线 CarPlay 偶发断联时不再因缺少证据无法排查。
+本文件是本任务**唯一**的计划与续接记录；task 目录 `/Users/zyx/work/geely-forensics-development-20261204/`
+只放任务外脚本、状态 JSON（`DEVELOPMENT-STATUS.json`）与审查材料，不另建计划。
+
+- 原执行环境：海外 Mac，账号 zyx；Git 唯一变更 owner。
+- 分支：`feat/unattended-forensics-20261204`，起点 `d5d3c4c9`（与 origin/main 相同，fetch 已确认无漂移）。
+- 授权：2026-12-04 用户“让Mac开始开发……提交代码并推送仓库”，以及 AUTHORIZATION.txt 的硬约束。
+  本轮**禁止**接触车辆、安装、采集；推送须经父会话独立审查门；不推 main/upstream，不 force，不建 PR/Issue。
+- 批准方案：`/Users/zyx/work/carplay-disconnect-20261204/UNATTENDED-CAPTURE-PLAN.md`（修订版）。
+  其中 3G/总预算/原日志保留/抓包报头/跨进程 FD 的描述，以 AUTHORIZATION.txt 的修正为准。
+
+## 1. 需求与验收（来自用户与 AUTHORIZATION.txt）
+
+**必须做**
+1. 控制通道各阶段的真实入口/出口与等待状态：read、解密/解析（含半帧等待）、handler、write/flush，记录于
+   `AirPlaySession` 控制线程本身。`feedback_timing` **不**作为 handler 入口。
+2. 独立看门狗：不与控制线程或 UI 共享阻塞锁；在 EOF 之前，基于控制进度超时与各阶段耗时触发。
+   需兼顾 RTT/0 窗口异常、半帧、EOF、首次重连失败、蓝牙恢复后的接收间隙。触发只做读取，不改变业务。
+3. 冻结故障前后窗口（含首次重连），形成原子故障包，并能从重启遗留中恢复；Mac/Windows/外网离线时照常工作。
+4. 受约束的固定 uid0 helper：只读的内核/系统证据（线程内核栈、dmesg、系统 logcat、dumpsys wifi、/proc/net）。
+5. 独立的抓包与 TCP_INFO 组件：限目标、限大小的环形抓包，**仅报头**并解析报头边界、记录原始 wire length；
+   TCP_INFO 必须取自同进程的正确控制 socket FD，并用端点校验。
+6. 总占用硬上限 3,000,000,000 字节，默认 256 MiB；实际 /data 分区剩余空间保护（建议 ≥512 MiB）。
+   环形段、故障包、pcap、helper 输出、lastboot、未完成 `.tmp`、导出副本统一计入；既有 diplay.log 等诊断文件的
+   实际占用一并计入（只计不删）。写入前先预留；全过程不越界；清理只删除本模块明确拥有的文件。
+7. 原始日志不删改不遮盖，不放宽 Redactor；需要副本时原样保存；默认只存私有目录，不上传、不建外部镜像。
+8. 既有受保护 `.so` 与 `geely-usb/helper.dex` 逐字节不变；新增组件独立构建、独立校验，不靠放宽旧门禁通过。
+9. 未采到的字段写 `DENIED/MISSING/...`，不写 0 冒充正常；能力未实机验收须标明。
+
+**明确不做**：不修断联、不改蓝牙路由/USB/热点/固件/认证、不改既有 native 与 helper.dex、不做 UI 改版、
+不发布 APK（正式构建与发版测试由本机 Codex 负责）、不操作车辆。
+
+**验收（本轮可执行部分）**：宿主自动化测试要能区分 read / 半帧 / handler / write 卡顿与故障前后冻结；
+覆盖配额边界、并发触发、导出双份、临时文件与重启遗留、配额缩小/磁盘满/越界配置、路径与符号链接安全、
+只清理本模块文件；报头解析覆盖 IPv4/IPv6/TCP options/扩展头/分片/VLAN；BPF 过滤用 cBPF 解释器验证；
+模块既有测试、编译、适用 lint；独立 agent 基于实际 diff 审查。实机能力、性能与真实业务验收不在本轮。
+
+## 2. 现有架构与改动位置
+
+| 现有入口 | 事实 | 本任务改动 |
+|---|---|---|
+| `shared/.../airplay/AirPlaySession.kt` `runControl`（:349-433） | 单线程：read→decrypt→parse→`airplay rx`→handle→`airplay tx`→write，flush 在批末 | 插入探针调用（只写数值，不加锁、不做 I/O） |
+| `AirPlaySession.sendCommandLocked`（:196-228） | 事件通道写 | 记录事件通道写入口/出口 |
+| `AirPlaySession.closeAfterFailure`（:137-148） | 会话终止 | 通知 hub 会话结束（证据原因） |
+| `network/CarPlayVpnService.acceptLoop`（:251-307） | 控制 TCP accept | 交由 hub 打开控制 socket 记录（端口与 socket 引用，用于 TCP_INFO） |
+| `airplay/StreamReceiveStats.flush`（:81-107） | 5 s 窗口统计 | 将 readMax/interArrivalMax 送 hub（媒体间隙触发） |
+| `airplay/NtpClock.kt` | 偏移在 clockLock 下计算 | 新增 volatile 只读快照 |
+| `orchestration/CarPlayController.kt` `connectionDiagnostic`、媒体租约 report（:1066-1068） | 连接阶段与 A2DP 动作 | 一行转发给 hub（只记录） |
+| `compat/GeelyUsbOemBridge.java` | 固定 helper 启动、0x16 事务 | 新增独立 `GeelyForensicsBridge`，只复用其事务执行方法；不改既有协议 |
+| `shared/build.gradle` helper DEX 任务 | 产出 `geely-usb/helper.dex` | 新增并列任务产出 `geely-forensics/helper.dex`，不改既有 helper.dex 内容 |
+| `shared/src/main/jni/Android.mk` | 4 个受保护模块 | 追加独立模块 `diplay_forensics`，既有模块定义不动 |
+| `common/.../CarPlayHostActivity.kt` | Host 生命周期 | 启停 `ForensicsRuntime`（最小接线） |
+
+新增包：`shared/.../forensics/`（探针、看门狗、证据读取、TCP_INFO、hub）、`common/.../forensics/`（配额存储、
+故障包、记录器、运行时）、`compat/GeelyForensics*.java`（helper 与 bridge）、`jni/diplay_forensics*.c`。
+新增构建校验：`scripts/verify-geely-forensics-apk.py`（既有受保护 `.so` 与 `geely-usb/helper.dex` 逐字节不变，
+仅允许新增声明的 forensics 资产并单独校验）。持久契约见 ADR-0016。
+
+## 3. 分步开发与自测计划
+
+| 切片 | 内容 | 自测 |
+|---|---|---|
+| S1 | shared：`ControlStageProbe`（无锁环形 + 实时状态）、`ForensicsHub`、AirPlaySession/VpnService/Stats/NtpClock 接线 | 用真实 `AirPlaySession` 跑 loopback：不发数据、只发半个请求、handler 阻塞、写回阻塞（peer 不读），断言阶段序列与状态区分 |
+| S2 | shared：`StallDetector`（纯逻辑）与 `ControlProgressWatchdog` 线程 | 可控时钟单测 T1–T8；与 S1 联测：看门狗在 EOF 前触发且分类正确；看门狗不持业务锁 |
+| S3 | shared：`/proc` 解析与采样、线程快照（超时）、TCP_INFO 解析与 FD 端点校验、能力状态 | 用临时目录模拟 /proc 文件、缺失与拒绝；栈快照超时；FD 校验拒绝错端口 |
+| S4 | common：`ForensicsQuota`/`ForensicsStore`：预留、原子提交、`.tmp` 恢复、保留优先级、只删自有文件、符号链接安全、StatFs 保护、硬上限钳制 | 真实小配额文件测试；并发预留；导出双份计入；配额缩小；磁盘满（注入可用空间）；越界配置钳制到 3e9 |
+| S5 | common：`IncidentRecorder`、黑匣子段、`ForensicsRuntime` | 触发→早冻结→后窗口→关闭冻结；去重/冷却；重启遗留；空间不足降级标记 |
+| S6 | compat：`GeelyForensicsHelper`/`GeelyForensicsBridge`、独立 helper DEX 任务 | 命令构建与参数校验单测；helper 参数解析/路径限制；DEX035 由构建产出 |
+| S7 | native：TCP_INFO/端点 JNI、报头解析、BPF、pcap 环形、抓包循环；新增校验脚本 | 宿主 C 测试（clang）；NDK 构建 4 ABI 成功；校验脚本对构造 APK 的正反例 |
+| S8 | 生命周期接线、文档（ADR、BUILD、本记录）、审查材料 | 既有 shared/common 全量单测、编译、lint；独立 agent 审查 |
+
+回退：功能整体由 `RuntimeDiagnostics.enabled()` 与车型匹配（API18/C3ALFUS/完整 H53）门控；独立分支可整体不合并。
+
+## 4. 进度
+
+- 2026-12-04 14:03Z：TaskStartSnapshot 已存（task 目录）；fetch 确认 origin/main=d5d3c4c；建分支。
+- 2026-12-04：完成本记录（需求/架构/计划）与 ADR-0016（Proposed）。
+- S1/S2 完成：`forensics/ControlStage|StageRing|ControlSessionProbe|ForensicsHub|StallDetector|ControlProgressWatchdog`；
+  `AirPlaySession` 在 read/解密/解析/handler/write/flush/关闭/事件通道写处记录阶段（原日志与写出语义不变）；
+  `StreamReceiveStats.flush` 转发窗口最大值；`NtpClock` 发布 volatile 手机时钟映射。
+  Mac 验证：`./gradlew :shared:testDebugUnitTest --tests 'com.shilapi.xcertplay.forensics.*' -PgeelyPerformanceStage=B`
+  → ControlStageForensicsTest 6/6、StageRingAndDetectorTest 5/5 通过（真实控制循环 loopback：无数据读等待、
+  截断请求半帧、阻塞 handler、对端不读写回阻塞、EOF、本地关闭在 read 中报错各自可区分）。

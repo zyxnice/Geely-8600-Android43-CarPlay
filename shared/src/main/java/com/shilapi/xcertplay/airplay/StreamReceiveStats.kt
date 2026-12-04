@@ -89,6 +89,10 @@ internal class StreamReceiveStats(
             "seqGapLast=[$lastSequenceGap] seqGapAtMs=$lastSequenceGapAtMs ended=$ended " +
             "decryptCount=$decryptCount decryptAvgUs=${if (decryptCount == 0L) 0 else decryptNs / decryptCount / 1000} " +
             "decryptMaxUs=${decryptMaxNs / 1000} cryptoCumulative=${cryptoDetails()}") }
+        // Record-only window maxima for the forensic runtime (non-blocking; no-op if not installed).
+        com.shilapi.xcertplay.forensics.ForensicsHub.mediaWindow(
+            label, maxReadNs / 1_000_000L, maxInterArrivalNs / 1_000_000L, ended,
+        )
         windowStart = now
         packets = 0
         bytes = 0

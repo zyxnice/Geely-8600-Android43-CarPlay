@@ -1,6 +1,10 @@
 package com.shilapi.xcertplay.airplay
 
 import android.util.Log
+import com.shilapi.xcertplay.forensics.CloseReason
+import com.shilapi.xcertplay.forensics.ControlSessionProbe
+import com.shilapi.xcertplay.forensics.ForensicsHub
+import com.shilapi.xcertplay.forensics.RequestKind
 import com.shilapi.xcertplay.mfi.MfiAuthenticator
 import com.shilapi.xcertplay.transport.BlockingDuplexByteStream
 import java.io.BufferedInputStream
@@ -95,6 +99,8 @@ class AirPlaySession(
     private val eventWriteLock = Any()
     private val eventSendStats = EventSendStats()
     private val eventThreads = CopyOnWriteArrayList<Thread>()
+    /** Forensic stage probe for this control connection; null when the forensics runtime is not installed. */
+    @Volatile private var forensicProbe: ControlSessionProbe? = null
 
     val host: String = socket.inetAddress?.hostAddress ?: ""
     val localAddress: InetAddress? = socket.localAddress
@@ -137,6 +143,8 @@ class AirPlaySession(
     internal fun closeAfterFailure(evidence: AirPlayDisconnectEvidence?) {
         if (!closed.compareAndSet(false, true)) return
         evidence?.let(::notifyDisconnect)
+        // Record-only: the sink enqueues and returns; it never delays socket/decoder cleanup.
+        ForensicsHub.sessionEnded(forensicProbe, evidence?.source?.name, evidence?.reason?.name)
         safeClose(socket)
         try {
             media.onSessionClosed(this)
@@ -213,10 +221,17 @@ class AirPlaySession(
             val writeAt = System.nanoTime()
             eventSendStats.record(EventSendStats.Stage.ENCRYPT, writeAt - encryptAt)
             val output = socket.getOutputStream()
+            val probe = forensicProbe
+            probe?.eventWriteEnter(bytes.size)
+            var writeError: Throwable? = null
             try {
                 output.write(bytes)
                 output.flush()
+            } catch (error: Throwable) {
+                writeError = error
+                throw error
             } finally {
+                probe?.eventWriteExit(writeError)
                 eventSendStats.record(EventSendStats.Stage.WRITE, System.nanoTime() - writeAt)
             }
             true
@@ -348,17 +363,26 @@ class AirPlaySession(
 
     private fun runControl() {
         com.shilapi.xcertplay.network.TcpLiveness.configure(socket) { debugLog(it) }
+        // Forensic stage boundaries below are numeric, lock-free and allocation-free (see
+        // ControlSessionProbe); they do not alter what is read, logged or written.
+        val probe = ForensicsHub.openControl(socket)
+        probe?.phoneClockSource = ntp::forensicSnapshot
+        forensicProbe = probe
         var accumulated = ByteArray(0)
         val buffer = ByteArray(READ_CHUNK_BYTES)
         var closeReason = "session closed"
+        var closeCode = CloseReason.LOCAL_CLOSE
         var evidence: AirPlayDisconnectEvidence? = null
         try {
             val input = BufferedInputStream(socket.getInputStream())
             val output = BufferedOutputStream(socket.getOutputStream())
             while (!closed.get()) {
+                probe?.readEnter()
                 val count = input.read(buffer)
+                probe?.readReturn(count)
                 if (count < 0) {
                     closeReason = "peer EOF"
+                    closeCode = CloseReason.PEER_EOF
                     evidence = AirPlayDisconnectEvidence.from(AirPlayDisconnectEvidence.Source.CONTROL, null)
                     break
                 }
@@ -370,6 +394,7 @@ class AirPlaySession(
                         activeCipher.decrypt(encBuf)
                     } catch (error: Exception) {
                         closeReason = "control decrypt failed: ${error.message ?: error.javaClass.simpleName}"
+                        closeCode = CloseReason.DECRYPT_FAILED
                         evidence = AirPlayDisconnectEvidence.from(
                             AirPlayDisconnectEvidence.Source.CONTROL, error, AirPlayDisconnectEvidence.Reason.DECRYPT_FAILED,
                         )
@@ -378,10 +403,12 @@ class AirPlaySession(
                     }
                     encBuf = decrypted.rest
                     plaintext = decrypted.data
+                    probe?.decrypted(plaintext.size, encBuf.size)
                 }
                 accumulated += plaintext
                 val parsed = RtspMessage.parseMessages(accumulated)
                 accumulated = parsed.rest
+                probe?.parsed(parsed.messages.size, accumulated.size, if (activeCipher != null) encBuf.size else 0)
                 for (request in parsed.messages) {
                     val cseq = request.headers["cseq"] ?: "-"
                     val path = request.path.lowercase()
@@ -396,6 +423,8 @@ class AirPlaySession(
                         "airplay control rx headers=${request.headers} " +
                             "bodyHex=${request.body.toHex()}",
                     )
+                    val requestCseq = cseq.toLongOrNull() ?: -1L
+                    probe?.handlerEnter(requestCseq, RequestKind.classify(request.method, request.path), request.body.size)
                     val response = try {
                         handle(request)
                     } catch (error: Exception) {
@@ -406,28 +435,37 @@ class AirPlaySession(
                         )
                         RtspMessage.Response(status = 500)
                     }
+                    probe?.handlerExit(requestCseq, response.status ?: 200, response.body.size)
                     debugLog(
                         "airplay tx status=${response.status ?: 200} cseq=$cseq body=${response.body.size}",
                         showInDebugOverlay,
                     )
                     val wire = RtspMessage.buildResponse(request, response)
                     trace("airplay control tx wireHex=${wire.toHex()}")
-                    output.write(cipher?.encrypt(wire) ?: wire)
+                    val outgoing = cipher?.encrypt(wire) ?: wire
+                    probe?.writeEnter(outgoing.size)
+                    output.write(outgoing)
+                    probe?.writeExit(outgoing.size)
                     if (cipher == null && pairVerify.controlKeys != null) {
                         val keys = pairVerify.controlKeys!!
                         cipher = ControlCipher(keys.readKey, keys.writeKey)
                         debugLog("airplay control encryption enabled")
                     }
                 }
+                probe?.flushEnter()
                 output.flush()
+                probe?.flushExit()
                 notifySetupResponseSent()
             }
         } catch (error: Exception) {
             closeReason = "control I/O failed: ${error.message ?: error.javaClass.simpleName}"
+            closeCode = CloseReason.IO_ERROR
+            probe?.loopError(error)
             evidence = AirPlayDisconnectEvidence.from(AirPlayDisconnectEvidence.Source.CONTROL, error)
             if (!closed.get()) Log.e(TAG, "airplay $closeReason", error)
         } finally {
             debugLog("airplay control closing reason=$closeReason activeStreams=$activeStreams")
+            ForensicsHub.closeControl(probe, closeCode)
             closeAfterFailure(evidence)
         }
     }
@@ -436,6 +474,7 @@ class AirPlaySession(
         when (request.method) {
             "SETUP" -> return handleSetup(request)
             "RECORD" -> {
+                forensicProbe?.activated()
                 listener.onSessionActive(this)
                 return RtspMessage.Response(status = 200)
             }

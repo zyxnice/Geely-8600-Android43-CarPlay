@@ -35,6 +35,16 @@ class NtpClock : Closeable {
     private var pendingT1: BigInteger? = null
     private var synced = false
 
+    // Read-only copies for forensic clock alignment, written under clockLock whenever the offset
+    // changes; readers use these volatiles and never take clockLock (no contention with /feedback).
+    @Volatile private var publishedOffsetNs = clockOffsetNs
+    @Volatile private var publishedSynced = false
+    @Volatile private var publishedRttNs = -1L
+
+    /** Phone clock mapping: phone NTP time (ns since 1900) = System.nanoTime() + offsetNs. */
+    fun forensicSnapshot(): com.shilapi.xcertplay.forensics.PhoneClockSnapshot =
+        com.shilapi.xcertplay.forensics.PhoneClockSnapshot(publishedSynced, publishedOffsetNs, publishedRttNs)
+
     fun listen(): Int {
         check(!running.getAndSet(true)) { "NtpClock is already running" }
         val bound = DatagramSocket(null)
@@ -162,7 +172,10 @@ class NtpClock : Closeable {
             val useSample = delays.all { selectedRtt <= it }
             delays[delayIndex] = selectedRtt
             delayIndex = (delayIndex + 1) % DELAY_WINDOW
-            if (useSample) applyOffset(selectedOffset)
+            if (useSample) {
+                applyOffset(selectedOffset)
+                publishedRttNs = Math.round(selectedRtt * 1e9)
+            }
         }
     }
 
@@ -176,6 +189,8 @@ class NtpClock : Closeable {
             pendingT1 = null
             synced = true
         }
+        publishedOffsetNs = clockOffsetNs
+        publishedSynced = synced
     }
 
     private fun currentSocket(): DatagramSocket? = synchronized(socketLock) { socket }

@@ -41,7 +41,15 @@ final class GeelyForensicsPolicy {
         return sdk == 18 && "C3ALFUS".equals(board) && "06.03.08600.H53.00060".equals(display);
     }
 
-    static File lease(String nonce) { return new File(PRIVATE_DIRECTORY, "snapshot-" + nonce + ".lease"); }
+    /**
+     * Wire form of an Android path: always '/'-separated. On Android File.separator is '/', so this is the identity;
+     * it only matters when the protocol code runs on a host JVM with another separator (unit tests on Windows).
+     */
+    static String wire(File file) { return file.getPath().replace(File.separatorChar, '/'); }
+
+    static String leasePath(String nonce) { return PRIVATE_DIRECTORY + "/snapshot-" + nonce + ".lease"; }
+
+    static File lease(String nonce) { return new File(leasePath(nonce)); }
 
     /** Parsed and validated snapshot request (argument order is the wire protocol). */
     static final class Snapshot {
@@ -75,8 +83,8 @@ final class GeelyForensicsPolicy {
         String[] arguments() {
             StringBuilder tidText = new StringBuilder();
             for (int tid : tids) { if (tidText.length() > 0) tidText.append(','); tidText.append(tid); }
-            return new String[] {MODE, Long.toString(deadline), lease.getPath(), nonce, boot, Integer.toString(appUid),
-                    Integer.toString(pid), tids.length == 0 ? "-" : tidText.toString(), output.getPath(),
+            return new String[] {MODE, Long.toString(deadline), leasePath(nonce), nonce, boot, Integer.toString(appUid),
+                    Integer.toString(pid), tids.length == 0 ? "-" : tidText.toString(), wire(output),
                     Long.toString(maxBytes), Integer.toString(maxFiles)};
         }
 
@@ -88,7 +96,7 @@ final class GeelyForensicsPolicy {
             if (deadline <= nowElapsed || deadline - nowElapsed > MAX_WINDOW_MS) throw new IOException("forensics_expired");
             String nonce = arguments[3];
             if (!NONCE.matcher(nonce).matches()) throw new IOException("forensics_nonce");
-            if (!lease(nonce).getPath().equals(arguments[2])) throw new IOException("forensics_lease_path");
+            if (!leasePath(nonce).equals(arguments[2])) throw new IOException("forensics_lease_path");
             if (!BOOT_ID.matcher(arguments[4]).matches()) throw new IOException("forensics_boot_id");
             long appUid = number(arguments[5], 6, "forensics_app_uid");
             if (appUid < 10000 || appUid > 19999) throw new IOException("forensics_app_uid");
@@ -105,9 +113,13 @@ final class GeelyForensicsPolicy {
         }
     }
 
-    static File captureLease(String nonce) { return new File(PRIVATE_DIRECTORY, "capture-" + nonce + ".lease"); }
+    static String captureLeasePath(String nonce) { return PRIVATE_DIRECTORY + "/capture-" + nonce + ".lease"; }
 
-    static File captureDirectory(String nonce) { return new File(APP_FILES + "/forensics/capture", "capture-" + nonce); }
+    static File captureLease(String nonce) { return new File(captureLeasePath(nonce)); }
+
+    static String captureDirectoryPath(String nonce) { return APP_FILES + "/forensics/capture/capture-" + nonce; }
+
+    static File captureDirectory(String nonce) { return new File(captureDirectoryPath(nonce)); }
 
     static final long MIN_SEGMENT_BYTES = 64L * 1024;
     static final long MAX_SEGMENT_BYTES = 128L * 1024 * 1024;
@@ -161,8 +173,8 @@ final class GeelyForensicsPolicy {
         }
 
         String[] arguments() {
-            return new String[] {mode, lease.getPath(), nonce, boot, Integer.toString(appUid), interfaceName,
-                    directory.getPath(), Long.toString(segmentBytes), library.getPath(), Long.toString(maxLifetimeMs),
+            return new String[] {mode, captureLeasePath(nonce), nonce, boot, Integer.toString(appUid), interfaceName,
+                    captureDirectoryPath(nonce), Long.toString(segmentBytes), wire(library), Long.toString(maxLifetimeMs),
                     Integer.toString(controlPort), Integer.toString(maxSegments)};
         }
 
@@ -171,12 +183,12 @@ final class GeelyForensicsPolicy {
                     || !(CHECK.equals(arguments[0]) || RUN.equals(arguments[0]))) throw new IOException("forensics_arguments");
             String nonce = arguments[2];
             if (!NONCE.matcher(nonce).matches()) throw new IOException("forensics_nonce");
-            if (!captureLease(nonce).getPath().equals(arguments[1])) throw new IOException("forensics_lease_path");
+            if (!captureLeasePath(nonce).equals(arguments[1])) throw new IOException("forensics_lease_path");
             if (!BOOT_ID.matcher(arguments[3]).matches()) throw new IOException("forensics_boot_id");
             long appUid = number(arguments[4], 6, "forensics_app_uid");
             if (appUid < 10000 || appUid > 19999) throw new IOException("forensics_app_uid");
             if (!CAPTURE_INTERFACE.matcher(arguments[5]).matches()) throw new IOException("forensics_interface");
-            if (!captureDirectory(nonce).getPath().equals(arguments[6])) throw new IOException("forensics_output_path");
+            if (!captureDirectoryPath(nonce).equals(arguments[6])) throw new IOException("forensics_output_path");
             long segment = number(arguments[7], 10, "forensics_segment");
             if (segment < MIN_SEGMENT_BYTES || segment > MAX_SEGMENT_BYTES) throw new IOException("forensics_segment");
             if (!CAPTURE_LIBRARY.matcher(arguments[8]).matches()) throw new IOException("forensics_library_path");

@@ -41,8 +41,8 @@ public class GeelyForensicsHelperTest {
         GeelyForensicsPolicy.Snapshot parsed = GeelyForensicsPolicy.Snapshot.parse(valid(1_000), 1_000);
         assertEquals(10036, parsed.appUid);
         assertArrayEquals(new int[] {4321, 4400}, parsed.tids);
-        assertEquals(GeelyForensicsPolicy.PRIVATE_DIRECTORY + "/snapshot-" + NONCE + ".lease", parsed.lease.getPath());
-        assertEquals(OUTPUT, parsed.output.getPath());
+        assertEquals(GeelyForensicsPolicy.PRIVATE_DIRECTORY + "/snapshot-" + NONCE + ".lease", GeelyForensicsPolicy.wire(parsed.lease));
+        assertEquals(OUTPUT, GeelyForensicsPolicy.wire(parsed.output));
     }
 
     @Test public void everyArgumentOutsideTheFixedFormIsRejectedWithItsReason() {
@@ -171,15 +171,16 @@ public class GeelyForensicsHelperTest {
     // ---- real subprocess runner (host /bin tools stand in for /system/bin) -------------------
 
     @Test public void realRunnerTruncatesAtTheLimitAndStopsAtTheDeadline() {
+        // A real child process on every host (a JVM running ForensicsChildProcess), not POSIX-only tools.
         GeelyForensicsHelper.RealEnv env = new GeelyForensicsHelper.RealEnv();
-        GeelyForensicsSnapshot.Result flood = env.run(new String[] {"/usr/bin/yes"}, System.nanoTime() + 5_000_000_000L, 4096);
+        GeelyForensicsSnapshot.Result flood = env.run(ForensicsChildProcess.command("flood"), System.nanoTime() + 20_000_000_000L, 4096);
         assertEquals("TRUNCATED_LIMIT", flood.status);
         assertEquals(4096, flood.output.length);
         long start = System.nanoTime();
-        GeelyForensicsSnapshot.Result slow = env.run(new String[] {"/bin/sleep", "20"}, System.nanoTime() + 300_000_000L, 4096);
+        GeelyForensicsSnapshot.Result slow = env.run(ForensicsChildProcess.command("sleep", "20000"), System.nanoTime() + 300_000_000L, 4096);
         assertEquals("TIMEOUT", slow.status);
         assertTrue(System.nanoTime() - start < 2_000_000_000L);
-        assertEquals("EXIT_3", env.run(new String[] {"/bin/sh", "-c", "exit 3"}, System.nanoTime() + 5_000_000_000L, 10).status);
+        assertEquals("EXIT_3", env.run(ForensicsChildProcess.command("exit", "3"), System.nanoTime() + 20_000_000_000L, 10).status);
         assertEquals("MISSING", env.run(new String[] {"/system/bin/absent-tool"}, System.nanoTime() + 1_000_000_000L, 10).status);
     }
 

@@ -279,3 +279,16 @@
   native/Android.mk/assets 未改（门禁结论沿用 54bffc2 同路径结果）。全量：shared 938（4 跳过同前）、common 345，0 失败。
 - 父会话补充（PARENT-REVIEW-PENDING.md sha256 b44adc515656…，R2 存储预审）：leftoverDebtBytes 的 actual 只计目录，而债务同时把目录与
   同级 .claim 排除出扫描。改为 actual = sizeOf(目录) + sizeOf(.claim)（同一块计费）。红：actual>claim 时少计恰 4096 字节（claim 块）；绿。
+- Windows 跨主机可移植性（父会话在 Windows 对 6fc6b79 跑 shared：16 失败/3 跳过，WINDOWS-45-TEST-FAILURES.json；PARENT-REVIEW-PENDING.md
+  sha256 4ccb52bb…）。根因两类：
+  a) 生产协议用 File.getPath()/getCanonicalFile() 序列化 Android 路径，Windows 主机得到反斜杠/C:\，精确正则拒绝（13 项）。修复：
+     GeelyForensicsPolicy 以字符串常量拼接 '/' 生成 lease/capture 目录路径，`wire(File)` 仅把 File.separatorChar 换成 '/'
+     （Android 上恒等，设备字节不变）；Bridge 不再发送宿主规范路径，改为显式检查 canonical==absolute（无链接，等价于原防护；
+     open() 已保证 filesDir 规范等于 APP_FILES）后发送给定 '/' 路径，协议精确正则不变。新增 wirePathsAreSlashSeparatedOnEveryHost。
+  b) 测试夹具依赖 POSIX：/usr/bin/yes、/bin/sleep、/bin/sh → 改为真实 Java 子进程 ForensicsChildProcess（flood/sleep/exit）；
+     cmdline 拒读 → 新增确定性 CmdlineReader 接缝测试（全平台），真实权限位版本单列并 Assume POSIX；租约“持有句柄时 unlink”
+     （Android/POSIX 语义）单列 Assume POSIX，截断可见性仍全平台断言；EvidenceReaders 拒读部分 Assume POSIX 权限位。无断言删除/放宽。
+  预期 Windows 新增跳过（POSIX 专属语义，Mac 上已实际执行通过）：cancelUnlinksTheLeaseEvenWhileTheHelperHoldsItOpen、
+  aPermissionDeniedCommandLineIsUnknownOnAPosixHost、readerDistinguishesMissingAndDenied（其 MISSING/OK 部分在跳过前已执行）。
+  Mac：shared 941（4 跳过同前）、common 345，0 失败；API18 DEX 检查通过（取证 447 处、helper dex 126 处）；门禁自测 OK；
+  native、geely-usb helper 源与受保护条目未改。设备影响：wire() 在 Android 为恒等；Bridge 路径检查语义等价。

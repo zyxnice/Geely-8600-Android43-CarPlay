@@ -118,8 +118,11 @@ public final class GeelyForensicsBridge {
             long deadline = clock.elapsedRealtime() + window;
             String nonce = nonce();
             int[] bounded = tids.length > GeelyForensicsPolicy.MAX_TIDS ? java.util.Arrays.copyOf(tids, GeelyForensicsPolicy.MAX_TIDS) : tids;
+            // No link anywhere on the path (canonical == absolute); the wire form is the given '/'-path, which the
+            // protocol's exact pattern must match (identical to the canonical path on the device).
+            if (!output.getCanonicalFile().equals(output.getAbsoluteFile())) throw new IOException("forensics_output_path");
             GeelyForensicsPolicy.Snapshot request = new GeelyForensicsPolicy.Snapshot(deadline, nonce, bootId,
-                    appUid, pid, bounded, output.getCanonicalFile(),
+                    appUid, pid, bounded, output,
                     Math.min(maxBytes, GeelyForensicsPolicy.MAX_BYTES), GeelyForensicsPolicy.MAX_FILES);
             // Reject locally whatever the helper would reject (path form, limits, window).
             GeelyForensicsPolicy.Snapshot.parse(request.arguments(), clock.elapsedRealtime());
@@ -260,7 +263,16 @@ public final class GeelyForensicsBridge {
      */
     public static Boolean writerAlive(String nonce) { return writerAlive(new File("/proc"), nonce); }
 
-    static Boolean writerAlive(File proc, String nonce) {
+    /** Reads one /proc/<pid>/cmdline; a seam so a denied read can be tested deterministically on any host. */
+    interface CmdlineReader { byte[] read(File cmdline); }
+
+    static final CmdlineReader FILE_READER = new CmdlineReader() {
+        @Override public byte[] read(File cmdline) { return GeelyForensicsSnapshot.readFile(cmdline, 4096).data; }
+    };
+
+    static Boolean writerAlive(File proc, String nonce) { return writerAlive(proc, nonce, FILE_READER); }
+
+    static Boolean writerAlive(File proc, String nonce, CmdlineReader reader) {
         if (nonce == null || !GeelyForensicsPolicy.NONCE.matcher(nonce).matches()) return Boolean.FALSE;
         String[] entries = proc.list();
         if (entries == null) return null;
@@ -269,9 +281,9 @@ public final class GeelyForensicsBridge {
         for (String entry : entries) {
             if (!entry.matches("[0-9]{1,9}")) continue;
             File process = new File(proc, entry);
-            GeelyForensicsSnapshot.Read read = GeelyForensicsSnapshot.readFile(new File(process, "cmdline"), 4096);
-            if (read.data != null) {
-                if (contains(read.data, needle)) return Boolean.TRUE;
+            byte[] data = reader.read(new File(process, "cmdline"));
+            if (data != null) {
+                if (contains(data, needle)) return Boolean.TRUE;
             } else if (process.exists()) {
                 // A live process we cannot inspect could be the writer: never conclude "gone" from it.
                 unknown = true;

@@ -30,8 +30,8 @@ public class GeelyForensicsCaptureTest {
 
     @Test public void captureProtocolAcceptsOnlyTheFixedForm() throws Exception {
         GeelyForensicsPolicy.Capture parsed = GeelyForensicsPolicy.Capture.parse(valid());
-        assertEquals(GeelyForensicsPolicy.APP_FILES + "/forensics/capture/capture-" + NONCE, parsed.directory.getPath());
-        assertEquals(GeelyForensicsPolicy.PRIVATE_DIRECTORY + "/capture-" + NONCE + ".lease", parsed.lease.getPath());
+        assertEquals(GeelyForensicsPolicy.APP_FILES + "/forensics/capture/capture-" + NONCE, GeelyForensicsPolicy.wire(parsed.directory));
+        assertEquals(GeelyForensicsPolicy.PRIVATE_DIRECTORY + "/capture-" + NONCE + ".lease", GeelyForensicsPolicy.wire(parsed.lease));
         assertRejected("forensics_arguments", replace(valid(), 0, "snapshot"));
         assertRejected("forensics_lease_path", replace(valid(), 1, GeelyForensicsPolicy.PRIVATE_DIRECTORY + "/snapshot-" + NONCE + ".lease"));
         assertRejected("forensics_interface", replace(valid(), 5, "rmnet0"));
@@ -75,8 +75,24 @@ public class GeelyForensicsCaptureTest {
             lease.cancel();
             assertEquals("truncation is visible through an already open descriptor", -1, helperView.read());
         }
-        assertFalse(file.exists());
         try { lease.renew(); fail(); } catch (IOException expected) { assertEquals("forensics_cancelled", expected.getMessage()); }
+    }
+
+    /**
+     * POSIX semantics (Android): cancel also UNLINKS the lease while the helper still holds it open. A Windows host
+     * cannot delete a file with an open handle, so this part runs only on a POSIX host (reported as skipped elsewhere).
+     */
+    @Test public void cancelUnlinksTheLeaseEvenWhileTheHelperHoldsItOpen() throws Exception {
+        org.junit.Assume.assumeTrue("needs POSIX unlink-while-open semantics (as on Android)", ForensicsChildProcess.posixHost());
+        File directory = folder.newFolder("geely-forensics-unlink");
+        GeelyForensicsBridge.CaptureLease lease = new GeelyForensicsBridge.CaptureLease(directory, NONCE);
+        lease.renew();
+        File file = lease.file();
+        try (java.io.FileInputStream helperView = new java.io.FileInputStream(file)) {
+            lease.cancel();
+            assertFalse("unlinked while still open", file.exists());
+            assertEquals(-1, helperView.read());
+        }
     }
 
     @Test public void startRunsTheCheckThenTheDetachedLaunch() throws Exception {
@@ -156,20 +172,42 @@ public class GeelyForensicsCaptureTest {
         File other = new File(proc, "77");
         other.mkdirs();
         Files.write(new File(other, "cmdline").toPath(), "/system/bin/sh\0".getBytes("UTF-8"));
+        final File denied = new File(proc, "4242");
+        denied.mkdirs();
+        final File cmdline = new File(denied, "cmdline");
+        Files.write(cmdline.toPath(), ("app_process\0" + NONCE).getBytes("UTF-8"));
+        // Deterministic on every host: the reader is denied for pid 4242 (as an EACCES would be on the device).
+        GeelyForensicsBridge.CmdlineReader denying = file -> file.equals(cmdline) ? null : GeelyForensicsBridge.FILE_READER.read(file);
+        assertEquals("denied cmdline of a live pid", null, GeelyForensicsBridge.writerAlive(proc, NONCE, denying));
+        // a pid that vanished between listing and reading is not a reason for UNKNOWN
+        assertTrue(cmdline.delete() && denied.delete());
+        assertEquals(Boolean.FALSE, GeelyForensicsBridge.writerAlive(proc, NONCE, denying));
+    }
+
+    /** The same through real permission bits (POSIX host only; Windows ACLs are not set by File.setReadable). */
+    @Test public void aPermissionDeniedCommandLineIsUnknownOnAPosixHost() throws Exception {
+        org.junit.Assume.assumeTrue("needs POSIX permission bits", ForensicsChildProcess.posixHost());
+        org.junit.Assume.assumeFalse("root ignores permission bits", "root".equals(System.getProperty("user.name")));
+        File proc = folder.newFolder("proc-chmod");
         File denied = new File(proc, "4242");
         denied.mkdirs();
         File cmdline = new File(denied, "cmdline");
         Files.write(cmdline.toPath(), ("app_process\0" + NONCE).getBytes("UTF-8"));
         assertTrue(cmdline.setReadable(false, false));
         try {
-            assertEquals("permission-denied cmdline of a live pid", null, GeelyForensicsBridge.writerAlive(proc, NONCE));
-            // a pid that vanished between listing and reading is not a reason for UNKNOWN
-            assertTrue(cmdline.setReadable(true, false));
-            assertTrue(cmdline.delete() && denied.delete());
-            assertEquals(Boolean.FALSE, GeelyForensicsBridge.writerAlive(proc, NONCE));
+            assertEquals(null, GeelyForensicsBridge.writerAlive(proc, NONCE));
         } finally {
             cmdline.setReadable(true, false);
         }
+    }
+
+    /** Wire paths are '/'-separated on every host (identity on Android, where File.separator is '/'). */
+    @Test public void wirePathsAreSlashSeparatedOnEveryHost() throws Exception {
+        assertEquals(LIBRARY, GeelyForensicsPolicy.wire(new File(LIBRARY)));
+        for (String argument : valid()) assertFalse(argument, argument.contains("\\"));
+        assertEquals(GeelyForensicsPolicy.PRIVATE_DIRECTORY + "/capture-" + NONCE + ".lease", valid()[1]);
+        assertEquals(GeelyForensicsPolicy.APP_FILES + "/forensics/capture/capture-" + NONCE, valid()[6]);
+        assertEquals(LIBRARY, valid()[8]);
     }
 
     private static GeelyForensicsBridge bridge(File directory, GeelyForensicsBridge.Transport transport) {

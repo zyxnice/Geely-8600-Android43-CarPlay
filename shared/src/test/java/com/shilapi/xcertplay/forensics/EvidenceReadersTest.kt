@@ -70,6 +70,8 @@ class EvidenceReadersTest {
         val tcp = File(root, "net/tcp").apply { writeText(tcpTable) }
         assertEquals(EvidenceStatus.OK, reader.tcpRows().status)
         assumeTrue("running as root defeats permission checks", System.getProperty("user.name") != "root")
+        // POSIX permission bits only: on a Windows host File.setReadable cannot deny the owner (reported as skipped).
+        assumeTrue("needs POSIX permission bits", java.nio.file.FileSystems.getDefault().supportedFileAttributeViews().contains("posix"))
         tcp.setReadable(false, false)
         try {
             assertEquals(EvidenceStatus.DENIED, reader.tcpRows().status)

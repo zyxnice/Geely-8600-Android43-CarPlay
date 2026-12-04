@@ -31,6 +31,7 @@ include $(BUILD_SHARED_LIBRARY)
 # scripts/verify-geely-forensics-apk.py.
 include $(CLEAR_VARS)
 LOCAL_MODULE := diplay_forensics
-LOCAL_SRC_FILES := forensics_socket.c forensics_jni.c
-LOCAL_CFLAGS := -std=c99 -Wall -Wextra -Werror
+LOCAL_SRC_FILES := forensics_socket.c forensics_capture.c forensics_jni.c
+# Only the JNIEXPORT entry points are exported (checked by the gate).
+LOCAL_CFLAGS := -std=c99 -Wall -Wextra -Werror -fvisibility=hidden
 include $(BUILD_SHARED_LIBRARY)

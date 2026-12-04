@@ -151,6 +151,117 @@ public final class GeelyForensicsBridge {
         }
     }
 
+    /**
+     * Starts header-only capture into {@code directory} (= files/forensics/capture/capture-<nonce>, already
+     * created by the app). Writes the lease, runs the synchronous "capture-check" (bounded like a
+     * snapshot), then launches the detached loop. Returns {@code LAUNCHED}, or a failure text; on
+     * failure the lease is cancelled. The caller keeps the lease alive with {@link CaptureLease#renew}.
+     */
+    public String startCapture(CaptureLease lease, String interfaceName, long segmentBytes, String library,
+            long lifetimeMillis) {
+        if (!"OK".equals(status)) return status;
+        try {
+            GeelyForensicsPolicy.Capture check = new GeelyForensicsPolicy.Capture(GeelyForensicsPolicy.Capture.CHECK,
+                    lease.nonce, bootId, appUid, interfaceName, segmentBytes, new File(library), lifetimeMillis);
+            GeelyForensicsPolicy.Capture.parse(check.arguments()); // local pre-check, same rules as the helper
+            GeelyForensicsPolicy.Capture run = new GeelyForensicsPolicy.Capture(GeelyForensicsPolicy.Capture.RUN,
+                    lease.nonce, bootId, appUid, interfaceName, segmentBytes, new File(library), lifetimeMillis);
+            final String checkCommand = command(GeelyForensicsCapture.ENTRY_POINT, check.arguments(), "");
+            final String launchCommand = captureLaunchCommand(run.arguments());
+            lease.renew();
+            String checked = call(checkCommand, GeelyForensicsPolicy.MAX_WINDOW_MS);
+            if (!checked.contains(GeelyForensicsPolicy.CAPTURE_READY_TOKEN)) {
+                lease.cancel();
+                return checked.startsWith("TIMEOUT") || checked.startsWith("SKIPPED") || checked.startsWith("ERROR")
+                        ? checked : parse(checked).replace("OK:", "FAILED:unexpected_");
+            }
+            String launched = call(launchCommand, MIN_WINDOW_MS);
+            if (!launched.contains(GeelyForensicsPolicy.CAPTURE_LAUNCHED_TOKEN)) {
+                lease.cancel();
+                return launched.startsWith("TIMEOUT") || launched.startsWith("SKIPPED") || launched.startsWith("ERROR")
+                        ? launched : "FAILED:capture_launch_response";
+            }
+            return "LAUNCHED";
+        } catch (Exception failure) {
+            lease.cancel();
+            return "ERROR:" + GeelyForensicsPolicy.reason(failure, failure.getClass().getSimpleName());
+        }
+    }
+
+    /** Bounded single-flight raw call; returns the raw output, or TIMEOUT:/SKIPPED:/ERROR: text. */
+    private String call(final String command, long waitMillis) {
+        if (!inFlight.compareAndSet(false, true)) return "SKIPPED:bridge_busy";
+        final AtomicReference<Object> result = new AtomicReference<Object>();
+        final CountDownLatch done = new CountDownLatch(1);
+        Thread worker = new Thread(new Runnable() {
+            @Override public void run() {
+                try { result.set(transport.execute(command)); }
+                catch (Throwable failure) { result.set(failure); }
+                finally { inFlight.set(false); done.countDown(); }
+            }
+        }, "geely-forensics-bridge");
+        worker.setDaemon(true);
+        try {
+            worker.start();
+        } catch (Throwable failure) {
+            inFlight.set(false);
+            return "ERROR:thread_start";
+        }
+        boolean finished;
+        try { finished = done.await(waitMillis + WAIT_MARGIN_MS, TimeUnit.MILLISECONDS); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); finished = false; }
+        if (!finished) return "TIMEOUT:bridge_wait";
+        Object value = result.get();
+        if (value instanceof Throwable) return "ERROR:" + GeelyForensicsPolicy.reason((Throwable) value, value.getClass().getSimpleName());
+        return value == null ? "" : (String) value;
+    }
+
+    /**
+     * App side of the capture lease: fixed-width "<nonce> <19-digit counter>\n" rewritten IN PLACE (the
+     * helper keeps the file open; a rename would hide renewals from it). Cancel truncates first, so
+     * an open descriptor sees the cancellation at once, then unlinks.
+     */
+    public static final class CaptureLease {
+        final String nonce;
+        private final File file;
+        private long counter;
+        private boolean cancelled;
+
+        public CaptureLease(File privateDirectory, String nonce) throws IOException {
+            if (!GeelyForensicsPolicy.NONCE.matcher(nonce).matches()) throw new IOException("forensics_nonce");
+            this.nonce = nonce;
+            this.file = new File(privateDirectory, "capture-" + nonce + ".lease");
+        }
+
+        public static String newNonce() { return nonce(); }
+
+        public File file() { return file; }
+
+        public synchronized void renew() throws IOException {
+            if (cancelled) throw new IOException("forensics_cancelled");
+            counter++;
+            String text = nonce + " " + String.format(java.util.Locale.US, "%019d", counter) + "\n";
+            java.io.RandomAccessFile output = new java.io.RandomAccessFile(file, "rw");
+            try {
+                output.seek(0);
+                output.write(text.getBytes("US-ASCII"));
+            } finally { output.close(); }
+        }
+
+        public synchronized void cancel() {
+            cancelled = true;
+            try {
+                java.io.RandomAccessFile output = new java.io.RandomAccessFile(file, "rw");
+                try { output.setLength(0); } finally { output.close(); }
+            } catch (IOException ignored) {
+                // Absent or unwritable: deletion below still ends it, the helper then times out (10 s).
+            }
+            file.delete();
+        }
+
+        public synchronized long counter() { return counter; }
+    }
+
     boolean inFlightForTest() { return inFlight.get(); }
 
     static String parse(String output) {
@@ -164,12 +275,24 @@ public final class GeelyForensicsBridge {
 
     /** Fixed command form; every argument is single-quoted, and the whole line must fit the OEM limit. */
     static String command(String[] arguments) throws IOException {
+        return command(GeelyForensicsHelper.ENTRY_POINT, arguments, "");
+    }
+
+    /** Detached capture launch: every standard FD is detached so the Binder call returns at once. */
+    static String captureLaunchCommand(String[] arguments) throws IOException {
+        return command(GeelyForensicsCapture.ENTRY_POINT, arguments,
+                " </dev/null >/dev/null & echo " + GeelyForensicsPolicy.CAPTURE_LAUNCHED_TOKEN);
+    }
+
+    static String command(String entryPoint, String[] arguments, String suffix) throws IOException {
+        if (!GeelyForensicsHelper.ENTRY_POINT.equals(entryPoint) && !GeelyForensicsCapture.ENTRY_POINT.equals(entryPoint))
+            throw new IOException("helper_entry_point");
         StringBuilder command = new StringBuilder("ANDROID_DATA=");
         command.append(GeelyUsbOemBridge.shellQuote(GeelyForensicsPolicy.PRIVATE_DIRECTORY + "/runtime"));
         command.append(" CLASSPATH=").append(GeelyUsbOemBridge.shellQuote(GeelyForensicsPolicy.PRIVATE_DIRECTORY + "/helper.dex"));
-        command.append(" /system/bin/app_process /system/bin ").append(GeelyForensicsHelper.ENTRY_POINT);
+        command.append(" /system/bin/app_process /system/bin ").append(entryPoint);
         for (String argument : arguments) command.append(' ').append(GeelyUsbOemBridge.shellQuote(argument));
-        command.append(" 2>/dev/null");
+        command.append(" 2>/dev/null").append(suffix);
         if (command.toString().getBytes(GeelyForensicsSnapshot.UTF8).length + 1 > 900) throw new IOException("oem_command_limit");
         return command.toString();
     }
@@ -186,7 +309,7 @@ public final class GeelyForensicsBridge {
         // A lease left by a killed process authorizes nothing (its deadline passed) but is removed.
         File[] stale = directory.listFiles();
         if (stale != null) for (File file : stale)
-            if (file.getName().matches("snapshot-[a-f0-9]{32}\\.lease") && file.isFile()) file.delete();
+            if (file.getName().matches("(snapshot|capture)-[a-f0-9]{32}\\.lease") && file.isFile()) file.delete();
         File dex = new File(directory, "helper.dex");
         File temporary = new File(directory, "helper.dex.tmp");
         try {

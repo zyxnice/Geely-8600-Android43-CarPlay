@@ -155,6 +155,7 @@ def forensicsHelperAssets = layout.buildDirectory.dir('generated/geelyForensicsH
 def compileGeelyForensicsHelper = tasks.register('compileGeelyForensicsHelper', JavaCompile) {
     source files(
         'src/main/java/com/shilapi/xcertplay/compat/GeelyForensicsHelper.java',
+        'src/main/java/com/shilapi/xcertplay/compat/GeelyForensicsCapture.java',
         'src/main/java/com/shilapi/xcertplay/compat/GeelyForensicsPolicy.java',
         'src/main/java/com/shilapi/xcertplay/compat/GeelyForensicsSnapshot.java')
     classpath = files()

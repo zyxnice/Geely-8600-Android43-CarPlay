@@ -99,6 +99,84 @@ final class GeelyForensicsPolicy {
         }
     }
 
+    static File captureLease(String nonce) { return new File(PRIVATE_DIRECTORY, "capture-" + nonce + ".lease"); }
+
+    static File captureDirectory(String nonce) { return new File(APP_FILES + "/forensics/capture", "capture-" + nonce); }
+
+    static final long MIN_SEGMENT_BYTES = 64L * 1024;
+    static final long MAX_SEGMENT_BYTES = 128L * 1024 * 1024;
+    static final long MAX_LIFETIME_MS = 24L * 60 * 60 * 1000;
+    static final long CAPTURE_LEASE_TIMEOUT_MS = 10_000L;
+    static final Pattern CAPTURE_INTERFACE = Pattern.compile("(wlan|ap|softap|swlan)[0-9]{1,2}");
+    static final Pattern CAPTURE_LIBRARY = Pattern.compile(
+            "/data/app-lib/" + Pattern.quote(PACKAGE) + "-[0-9]{1,3}/libdiplay_forensics\\.so");
+    static final String CAPTURE_READY_TOKEN = "GEELY_FORENSICS_CAPTURE_READY";
+    static final String CAPTURE_LAUNCHED_TOKEN = "GEELY_FORENSICS_CAPTURE_LAUNCHED";
+
+    /**
+     * Header-only capture request. "capture-check" validates everything (and loads the library) then
+     * exits with a token; "capture" runs the loop detached. Both take exactly the same arguments.
+     */
+    static final class Capture {
+        static final String CHECK = "capture-check";
+        static final String RUN = "capture";
+        static final int ARGUMENTS = 10;
+        final String mode;
+        final File lease;
+        final String nonce;
+        final String boot;
+        final int appUid;
+        final String interfaceName;
+        final File directory;
+        final long segmentBytes;
+        final File library;
+        final long maxLifetimeMs;
+
+        Capture(String mode, String nonce, String boot, int appUid, String interfaceName, long segmentBytes,
+                File library, long maxLifetimeMs) {
+            this.mode = mode;
+            this.lease = captureLease(nonce);
+            this.nonce = nonce;
+            this.boot = boot;
+            this.appUid = appUid;
+            this.interfaceName = interfaceName;
+            this.directory = captureDirectory(nonce);
+            this.segmentBytes = segmentBytes;
+            this.library = library;
+            this.maxLifetimeMs = maxLifetimeMs;
+        }
+
+        String[] arguments() {
+            return new String[] {mode, lease.getPath(), nonce, boot, Integer.toString(appUid), interfaceName,
+                    directory.getPath(), Long.toString(segmentBytes), library.getPath(), Long.toString(maxLifetimeMs)};
+        }
+
+        static Capture parse(String[] arguments) throws IOException {
+            if (arguments == null || arguments.length != ARGUMENTS
+                    || !(CHECK.equals(arguments[0]) || RUN.equals(arguments[0]))) throw new IOException("forensics_arguments");
+            String nonce = arguments[2];
+            if (!NONCE.matcher(nonce).matches()) throw new IOException("forensics_nonce");
+            if (!captureLease(nonce).getPath().equals(arguments[1])) throw new IOException("forensics_lease_path");
+            if (!BOOT_ID.matcher(arguments[3]).matches()) throw new IOException("forensics_boot_id");
+            long appUid = number(arguments[4], 6, "forensics_app_uid");
+            if (appUid < 10000 || appUid > 19999) throw new IOException("forensics_app_uid");
+            if (!CAPTURE_INTERFACE.matcher(arguments[5]).matches()) throw new IOException("forensics_interface");
+            if (!captureDirectory(nonce).getPath().equals(arguments[6])) throw new IOException("forensics_output_path");
+            long segment = number(arguments[7], 10, "forensics_segment");
+            if (segment < MIN_SEGMENT_BYTES || segment > MAX_SEGMENT_BYTES) throw new IOException("forensics_segment");
+            if (!CAPTURE_LIBRARY.matcher(arguments[8]).matches()) throw new IOException("forensics_library_path");
+            long lifetime = number(arguments[9], 9, "forensics_lifetime");
+            if (lifetime < 1_000 || lifetime > MAX_LIFETIME_MS) throw new IOException("forensics_lifetime");
+            return new Capture(arguments[0], nonce, arguments[3], (int) appUid, arguments[5], segment,
+                    new File(arguments[8]), lifetime);
+        }
+    }
+
+    /** Lease text "<nonce> <counter>\n" (the C loop stops when the counter stops changing). */
+    static boolean validCaptureLease(String text, String nonce) {
+        return text != null && text.matches(Pattern.quote(nonce) + " [0-9]{1,19}\n?");
+    }
+
     static int[] tids(String text) throws IOException {
         if ("-".equals(text)) return new int[0];
         if (text == null || !text.matches("[0-9]{1,9}(,[0-9]{1,9}){0," + (MAX_TIDS - 1) + "}")) throw new IOException("forensics_tids");

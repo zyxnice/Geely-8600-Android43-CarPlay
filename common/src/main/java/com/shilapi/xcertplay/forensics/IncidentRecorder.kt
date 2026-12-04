@@ -26,6 +26,11 @@ interface PacketCapture {
     fun status(): String
     /** Files of the current ring (oldest first) to copy into an incident. */
     fun freeze(): List<File>
+    /**
+     * Optional time-window export: records at or after [fromWallMs], at most [maxBytes] (oldest dropped
+     * first). null = not supported, the recorder then copies [freeze] files whole.
+     */
+    fun freezeWindow(fromWallMs: Long, maxBytes: Long): List<CaptureExtract>? = null
 }
 
 /** Runs a fixed command with a deadline, returning its raw stdout (S5 uses `logcat -d`). */
@@ -115,6 +120,8 @@ class IncidentRecorder(
         var priority = IncidentPriority.RECOVERED_EARLY
         var maxSessionSerialAtOpen = 0
         val annotations = LinkedHashSet<String>()
+        /** Wall time up to which capture records were already exported by the early freeze. */
+        var captureCoveredUntilWallMs = Long.MIN_VALUE
     }
 
     val droppedSignals: Long get() = dropped.get()
@@ -362,8 +369,28 @@ class IncidentRecorder(
             }
         }
         val packets = capture
+        val window = packets?.let { source ->
+            // early: the pre-window before the trigger; final: only what the early freeze did not cover.
+            val covered = incident.captureCoveredUntilWallMs
+            val from = if (phase == "early" || covered == Long.MIN_VALUE) wall() - (now - sinceNs) / 1_000_000 else covered
+            val limit = minOf(bundle.remainingBytes / 2, CAPTURE_PHASE_MAX_BYTES)
+            val startedWall = wall()
+            runCatching { source.freezeWindow(from, limit) }.getOrElse {
+                bundle.note("$phase/capture", "ERROR", "freezeWindow:${it.javaClass.simpleName}:${it.message ?: ""}")
+                emptyList()
+            }?.also { incident.captureCoveredUntilWallMs = startedWall }
+        }
         if (packets == null) bundle.note("$phase/capture", "UNAVAILABLE", "no_capture_backend")
-        else {
+        else if (window != null) {
+            if (window.isEmpty()) bundle.note("$phase/capture", "EMPTY", packets.status())
+            window.forEach { extract ->
+                val relative = "$phase/capture/${extract.name}"
+                runCatching { extract.open().use { bundle.copyStream(relative, it, extract.status) } }
+                    .onFailure { bundle.note(relative, "READ_ERROR", "${it.javaClass.simpleName}:${it.message ?: ""}") }
+                runCatching { extract.postCheck() }.getOrElse { "POST_CHECK_ERROR:${it.javaClass.simpleName}" }
+                    ?.let { bundle.note(relative, "CHANGED_DURING_COPY", it) }
+            }
+        } else {
             val frozen = runCatching { packets.freeze() }
             frozen.exceptionOrNull()?.let { bundle.note("$phase/capture", "ERROR", "freeze:${it.javaClass.simpleName}:${it.message ?: ""}") }
             val files = frozen.getOrNull().orEmpty()
@@ -435,6 +462,8 @@ private val STAGE = Regex("stage=(?:CarPlayStatus\\$)?([A-Za-z]+)")
 
 /** Caps given to the root helper; it must not write more bytes/files than these. */
 const val HELPER_MAX_BYTES = 4L * 1024 * 1024
+/** Upper bound of header-only pcap exported per freeze phase (also at most half the bundle's remainder). */
+const val CAPTURE_PHASE_MAX_BYTES = 12L * 1024 * 1024
 const val HELPER_MAX_FILES = 32
 
 /**

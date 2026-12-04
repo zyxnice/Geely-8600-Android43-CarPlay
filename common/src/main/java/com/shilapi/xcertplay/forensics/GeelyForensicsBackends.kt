@@ -10,7 +10,8 @@ import java.io.File
  * [privileged] wraps the fixed forensics root helper ([GeelyForensicsBridge]); on any other platform,
  * without the OEM bridge or without the helper asset, the bridge reports `UNAVAILABLE:<reason>` and
  * every snapshot request returns that same text (recorded as DEGRADED, never as success).
- * [capture] (header-only packets) is provided by S7.
+ * [capture] runs the header-only capture helper through the same bridge ([GeelyPacketCapture]); where
+ * the bridge is unusable it is a status-only object reporting the same reason.
  */
 class GeelyForensicsBackends(
     private val openBridge: (Context) -> Bridge = { BridgeAdapter(GeelyForensicsBridge.open(it)) },
@@ -19,16 +20,45 @@ class GeelyForensicsBackends(
     interface Bridge {
         fun status(): String
         fun snapshot(output: File, pid: Int, tids: IntArray, maxBytes: Long, timeoutMillis: Long): String
+        /** Capture launcher over the same bridge; [library] is the installed libdiplay_forensics.so. */
+        fun captureLauncher(privateDirectory: File, library: String): GeelyPacketCapture.Launcher
     }
 
     private class BridgeAdapter(private val bridge: GeelyForensicsBridge) : Bridge {
         override fun status(): String = bridge.status()
         override fun snapshot(output: File, pid: Int, tids: IntArray, maxBytes: Long, timeoutMillis: Long): String =
             bridge.snapshot(output, pid, tids, maxBytes, timeoutMillis)
+
+        override fun captureLauncher(privateDirectory: File, library: String) = object : GeelyPacketCapture.Launcher {
+            override fun newNonce(): String = GeelyForensicsBridge.CaptureLease.newNonce()
+            override fun lease(nonce: String): GeelyPacketCapture.Lease = LeaseAdapter(GeelyForensicsBridge.CaptureLease(privateDirectory, nonce))
+            override fun start(lease: GeelyPacketCapture.Lease, interfaceName: String, segmentBytes: Long, lifetimeMillis: Long): String =
+                bridge.startCapture((lease as LeaseAdapter).lease, interfaceName, segmentBytes, library, lifetimeMillis)
+        }
     }
 
+    private class LeaseAdapter(val lease: GeelyForensicsBridge.CaptureLease) : GeelyPacketCapture.Lease {
+        override fun renew() = lease.renew()
+        override fun cancel() = lease.cancel()
+    }
+
+    /** Status-only capture for platforms/builds where the helper cannot run; never retries. */
+    private class UnavailableCapture(private val reason: String) : ManagedCapture {
+        override fun status() = reason
+        override fun freeze(): List<File> = emptyList()
+        override fun start() {}
+        override fun heartbeat() {}
+        override fun stop() {}
+    }
+
+    private val lock = Any()
+    private var opened: Bridge? = null
+
+    /** One bridge per backends instance (helper asset extracted once, single-flight shared). */
+    private fun bridge(context: Context): Bridge = synchronized(lock) { opened ?: openBridge(context).also { opened = it } }
+
     override fun privileged(context: Context, store: ForensicsStore): PrivilegedEvidence {
-        val bridge = openBridge(context)
+        val bridge = bridge(context)
         return object : PrivilegedEvidence {
             override fun status(): String = bridge.status()
             override fun snapshot(outputDirectory: File, pid: Int, tids: List<Int>, maxBytes: Long, deadlineMillis: Long): String =
@@ -36,7 +66,13 @@ class GeelyForensicsBackends(
         }
     }
 
-    override fun capture(context: Context, store: ForensicsStore): ManagedCapture? = null
+    override fun capture(context: Context, store: ForensicsStore): ManagedCapture {
+        val bridge = bridge(context)
+        val status = bridge.status()
+        if (status != "OK") return UnavailableCapture(status)
+        val library = File(context.applicationInfo.nativeLibraryDir ?: "", "libdiplay_forensics.so").path
+        return GeelyPacketCapture(store, bridge.captureLauncher(privateDirectory(context.filesDir), library))
+    }
 
     companion object {
         /** Module-owned program files (helper dex, its dalvik-cache, leases): counted, never deleted by the store. */

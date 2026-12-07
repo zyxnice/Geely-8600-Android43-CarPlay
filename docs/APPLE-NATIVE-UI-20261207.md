@@ -102,9 +102,11 @@ on the unfixed source.
     `DeferredReentry`.
   - `show()` no longer closes the pane; only the user closes it (返回 button, Back key).
   - Closing calls `onDiagnosticsClosed`, wired to the existing re-evaluation of each owner
-    (`updateDebugOverlays` / `refreshStatus`). This uses the existing gates: the projection is revealed
-    or entered once, and only if the same session's MAIN is still the current one. A replaced setup is
-    not entered.
+    (`updateDebugOverlays` / `refreshStatus`). This uses the existing gates, which reveal or enter once.
+    - Host: a MAIN replaced while the pane was open is not revealed.
+    - DiPlayActivity: the existing `DeferredReentry` drops the request only if no refresh ran between
+      the replacement and the close. Otherwise the existing helper re-arms for the new session; see
+      "Existing deferred-entry boundary" below.
   - On the Host, Back closes the pane first; it is not counted as a manual home.
   - No new session or settings owner was added.
 - **Full text at large font.** At font scale 1.3 the clamped description was cut by `TextView`'s own
@@ -119,26 +121,83 @@ on the unfixed source.
   - If the description fits (every approved default-font sample), nothing changes: it is not
     focusable and the pane has no extra block.
 
+## Review fix FINAL-4: the late MANUAL hotspot state closed 诊断说明
+
+New UI fix in the follow-up commit after `5fb4c6e`.
+
+- **Reproduction:** MANUAL hotspot mode. `DiPlayActivity.onResume` submits the real asynchronous
+  `READ_STATE`. The test holds it at the platform `WifiManager.getWifiApState` call, the one
+  `CarHotspotTools.readState` makes on the hotspot worker, until:
+  1. the user has opened 诊断说明;
+  2. the session's MAIN is ready (the deferred entry is armed).
+
+  It then releases AP state 13 (ENABLED) or 11 (DISABLED), and the worker's real main-thread
+  completion runs. Both states closed the pane and started `CarPlayHostActivity` under it. The opened
+  full text of a cut description was lost as well.
+- **Cause:** the State branch of `completeCarHotspotAction` refreshed the home with `render()`. That
+  built a new `connectionView`, which dropped the open pane, its full text and focus. The
+  `refreshStatus()` inside `render()` then saw no overlay and entered.
+- **Fix:**
+  - The late state updates an existing home **in place** with `refreshStatus()`, which already carries
+    `hotspotOff`. The pane, an open picker, the full text and focus all stay.
+  - Settings pages keep `render()` as before.
+- **Same cause, other triggers:** these were checked and fixed the same way, without a new owner and
+  without changing how the page is built.
+  - `onConfigurationChanged` (DiPlayActivity handles `uiMode`, so a car day/night switch rebuilds
+    the home).
+  - Returning to DiPlayActivity (`onResume` rebuilds the home).
+
+  `render()` now re-opens an open 诊断说明 on the rebuilt home, with the same full text, *before*
+  `refreshStatus()` evaluates the deferred entry. An explicit navigation (`onNewIntent`) still shows a
+  fresh home, which already drops the armed entry. After such a rebuild, closing returns focus to the
+  诊断说明 button rather than to the description, because the new description is not measured yet.
+
+## Existing deferred-entry boundary (since c054b0be, not changed here)
+
+`DeferredReentry.decide` returns ARM while an overlay is open before it checks for a replaced session.
+`updateDeferredCarPlayReentry` binds every ARM to the current session token. This affects settings and
+the picker as well as 诊断说明:
+
+1. Session A is replaced by B while an overlay is open.
+2. A refresh runs while the overlay is still open (the 1 s tick).
+3. The arm is now B's, so the close enters B if B is ready.
+
+Recorded with real Activities in `out/review4/boundary-record.txt`: armed for token 1, re-armed for
+token 2, the close entered `CarPlayHostActivity`. Only a replacement with no refresh before the close
+is dropped (`diPlayHomeDoesNotEnterAReplacedSessionAfterTheDiagnosticsClose`). This UI work does not
+change the session owner or this order.
+
 ## Verification on this Mac
 
 - `:shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb
   -PgeelyPerformanceStage=B -PgeelyWifiQuiet=false --init-script scripts/geely-appleui-dev.init.gradle`:
-  shared 941 / 0 failures / 4 skipped (= base); common 422 / 0 failures / 26 skipped (base 346; the skips
+  shared 941 / 0 failures / 4 skipped (= base); common 430 / 0 failures / 26 skipped (base 346; the skips
   are the 24 render captures, which only run with `DIPLAY_RENDER_OUT`, and the 2 wall-clock cancellation
   probes, which only run with `DIPLAY_GLASS_PROBE`); lint 0 errors / 6 warnings (the same pre-existing six).
 - Review-fix tests:
   - `HostKnownEmptyBackendTest` (2): the real USB-bypass sequence without recreate selects phone B
     after the backend change; a lookup still running when the backend changes is dropped and marks
     nothing empty.
-  - `DiagnosticsProjectionHoldTest` (5):
+  - `DiagnosticsProjectionHoldTest` (9):
     - Host: the pane holds the home on MAIN ready, and closing it reveals once.
-    - A MAIN replaced while the pane is open is not revealed.
-    - Back closes the pane, not as a manual home.
+    - Host: a MAIN replaced while the pane is open is not revealed.
+    - Host: Back closes the pane, not as a manual home.
     - DiPlayActivity: the pane stays open through CONNECTED, and closing it enters the Host exactly once.
-    - A replaced session is not entered.
+    - DiPlayActivity: a replacement with no refresh before the close is not entered.
+    - FINAL-4: the pane survives a day/night change and a return to the Activity, with no entry under it
+      and one entry on close.
+    - FINAL-4: at large font, the rebuilt pane keeps the same full text.
+    - FINAL-4: an explicit new-intent home is fresh and does not enter.
 
-    The DiPlayActivity cases set the hotspot mode to Wi-Fi P2P, as `DiPlayStartupTest` does. Otherwise
-    the asynchronous hotspot state read from `onResume` re-renders the view mid-test and makes it flaky.
+    These step-by-step cases use Wi-Fi P2P hotspot mode, as `DiPlayStartupTest` does, so that no
+    background read completes at an arbitrary step. The MANUAL read is covered on its real path by:
+  - `ManualHotspotDiagnosticsHoldTest` (4), FINAL-4: the real `READ_STATE`, held at the platform
+    `getWifiApState` by a Robolectric shadow and released late.
+    - ENABLED and DISABLED: the pane stays open on the same view, the ready session is not entered,
+      and the user's close enters once.
+    - Large font, D-pad: the opened full text and the pane's focus stay; Back returns focus to the
+      description.
+    - The off-hotspot reminder still appears in place on the READY Wi-Fi home.
   - `DiPlayFailedFullTextTest` (4): uses the real Host failed model.
     - 590/720 × font 1.0/1.3: a cut description ends in 更多, stays inside the text column, and
       tap/Center shows the whole text in the visible pane.
@@ -152,6 +211,9 @@ on the unfixed source.
 
     Each class's remaining test is a guard that passed on the unfixed source and still passes: a dropped
     stale lookup, a replaced session not entered, and an unchanged default composition.
+  - FINAL-4, on `5fb4c6e`: `ManualHotspotDiagnosticsHoldTest` failed 4 of 4, in 2 of 2 runs. With only
+    the `render()` re-open removed, the day/night, return and large-font rebuild cases failed. The
+    explicit new-intent guard passes either way.
 - New tests: `DiPlayConnectionViewTest` (rewritten: 590/720 frame geometry, tile/panel flush, CSS line
   boxes, transport lock in busy states, long names, failed actions in the text column, modal picker
   inertness/Esc, sheet width, diagnostics pane, large font, compact), `DiPlaySettingsBTest` (five
@@ -186,6 +248,8 @@ on the unfixed source.
   Where the car's CJK font cuts the description (and so shows 更多) differs from the host font.
 - Real OEM paired-list behaviour on the car when switching 车机蓝牙/系统蓝牙. Real MAIN timing while
   诊断说明 is open, and the reveal/entry after it closes.
+- The car's real `getWifiApState` timing and values in MANUAL mode. The car's real day/night
+  configuration change while 诊断说明 is open.
 - Real connection flows end-to-end (USB, Wi-Fi, unlock prompt, failure, reconnect, picker with OEM paired
   phones, pairing hand-off to the OEM launcher), boot/auto-connect, and the 590↔720 switch with a live
   session.
@@ -198,3 +262,13 @@ on the unfixed source.
   assets), `onCreate` returns before loading `wirelessEnabled` and `onResume`'s `syncTransport` recreates the
   finishing Activity repeatedly. Reproduced identically on base `a95bf38` under Robolectric (stack overflow
   in recreate); outside this UI task.
+- Unit-test harness only, HUD code (`shared/.../hud/BydHudBridge.kt`, since `9e4e2a1`, not changed
+  here):
+  - `BydHudBridge.initialize` keeps the first application context of the test JVM.
+  - Its daemon ticker keeps re-binding the SOME/IP service through that stale context.
+  - Robolectric then posts `onServiceConnected(null, …)` to the shared main looper.
+  - Occasionally this surfaces as a Kotlin null-parameter NPE in whichever later Robolectric test is
+    idling.
+
+  It was seen once in each of the last two rounds, in different tests, and not in the gates or the
+  stability runs. On a device the component name is never null.

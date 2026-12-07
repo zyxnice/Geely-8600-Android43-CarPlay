@@ -170,7 +170,7 @@ class DiagnosticsProjectionHoldTest {
 
     // ------------------------------------------------------------------------------- DiPlayActivity
 
-    private fun installSession(ready: Boolean): AndroidMediaSink {
+    private fun installSession(ready: Boolean, wireless: Boolean = false): AndroidMediaSink {
         val home = activities.last().get() as android.content.Context
         val current = CarPlayController(home,
             CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL, identification = Iap2IdentificationConfig(
@@ -185,14 +185,15 @@ class DiagnosticsProjectionHoldTest {
         if (ready) renderMain(sink)
         CarPlayBackgroundSession.store(current, sink, 1920, 720, Any(),
             CarPlaySessionDisplay(1920, 720, Surface.ROTATION_0, true, true, 1920, 720),
-            CarPlayBackgroundSession.Target(false, null, null)) {}
+            CarPlayBackgroundSession.Target(wireless, null, null)) {}
         return sink
     }
 
     private fun diPlayHome(): DiPlayActivity {
         setBootstrapReady(false)
-        // As DiPlayStartupTest: keep the car-hotspot state probe (a real background read whose result
-        // re-renders the page at an arbitrary time) out of this UI test.
+        // As DiPlayStartupTest: keep the MANUAL car-hotspot state read (a real background read that completes
+        // at an arbitrary time) out of these step-by-step cases. That read's late result over an open pane is
+        // covered on its real path, gated at the platform call, by ManualHotspotDiagnosticsHoldTest.
         AirPlayPersistence.saveWirelessHotspotMode(app, WirelessHotspotMode.WIFI_P2P)
         val controller = Robolectric.buildActivity(DiPlayActivity::class.java)
         activities += controller
@@ -233,6 +234,104 @@ class DiagnosticsProjectionHoldTest {
         assertEquals("closing enters the same ready session", CarPlayHostActivity::class.java.name, started(activity))
         refresh(activity)
         assertNull("exactly once", started(activity))
+    }
+
+    /** A live session whose MAIN is ready while the user reads 诊断说明 (the deferred entry is armed). */
+    private fun readySessionUnderOpenDiagnostics(activity: DiPlayActivity) {
+        val sink = installSession(ready = false)
+        refresh(activity)
+        openDiagnostics(get(activity, "connectionView") as DiPlayConnectionView)
+        refresh(activity)
+        CarPlayBackgroundSession.active = true
+        renderMain(sink)
+        refresh(activity)
+        assertNull("positive control: no entry under the open pane", started(activity))
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun lifecycle(activity: DiPlayActivity) =
+        activities.single { it.get() === activity } as ActivityController<DiPlayActivity>
+
+    /** After a rebuild of the same home: the pane is open on the new view, nothing entered, close enters once. */
+    private fun assertPaneKeptThenOneEntryOnClose(activity: DiPlayActivity, before: DiPlayConnectionView, why: String) {
+        val now = get(activity, "connectionView") as DiPlayConnectionView
+        assertTrue("$why: the home was really rebuilt (positive control)", now !== before)
+        assertNull("$why: the ready session does not take the screen under the pane", started(activity))
+        assertTrue("$why: the pane the user is reading is open again", now.diagnosticsVisible)
+        refresh(activity)
+        assertNull(started(activity))
+        closeDiagnostics(now)
+        assertEquals("$why: the user's close enters the current ready session",
+            CarPlayHostActivity::class.java.name, started(activity))
+        refresh(activity)
+        assertNull("$why: exactly once", started(activity))
+    }
+
+    @Test fun diPlayHomeKeepsTheDiagnosticsThroughADayNightChange() {
+        val activity = diPlayHome()
+        readySessionUnderOpenDiagnostics(activity)
+        val before = get(activity, "connectionView") as DiPlayConnectionView
+        val night = android.content.res.Configuration(activity.resources.configuration).apply {
+            uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+        }
+        lifecycle(activity).configurationChange(night)   // handled in place (configChanges uiMode): render()
+        idle()
+        assertPaneKeptThenOneEntryOnClose(activity, before, "day/night")
+    }
+
+    @Test fun diPlayHomeKeepsTheDiagnosticsWhenTheUserReturnsToIt() {
+        val activity = diPlayHome()
+        readySessionUnderOpenDiagnostics(activity)
+        val before = get(activity, "connectionView") as DiPlayConnectionView
+        lifecycle(activity).pause().stop()                 // e.g. the car's home key, then back to DiPlay
+        idle()
+        lifecycle(activity).restart().start().resume()
+        idle()
+        assertPaneKeptThenOneEntryOnClose(activity, before, "return")
+    }
+
+    @Test fun anExplicitNewIntentHomeStillShowsAFreshHomeAndDoesNotEnter() {
+        val activity = diPlayHome()
+        readySessionUnderOpenDiagnostics(activity)
+        val before = get(activity, "connectionView") as DiPlayConnectionView
+        lifecycle(activity).newIntent(Intent(app, DiPlayActivity::class.java))
+        idle()
+        val now = get(activity, "connectionView") as DiPlayConnectionView
+        assertTrue(now !== before)
+        assertFalse("an explicit navigation shows a fresh home", now.diagnosticsVisible)
+        refresh(activity)
+        assertNull("and, as before, drops the armed entry", started(activity))
+    }
+
+    /** Large font: the rebuilt pane shows the same full text of the cut description (real English guidance). */
+    @Test @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "en-w1920dp-h590dp-mdpi")
+    fun aRebuiltHomeKeepsTheFullTextOfTheOpenPane() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        try {
+            val activity = diPlayHome()
+            installSession(ready = false, wireless = true)
+            refresh(activity)
+            val view = get(activity, "connectionView") as DiPlayConnectionView
+            val full = view.model!!.body!!
+            assertTrue("positive control: cut at 590 / font 1.3: ${view.statusPane.lede.text}",
+                view.statusPane.ledeTruncated)
+            assertTrue(view.statusPane.lede.performClick())
+            assertEquals(full, view.diagnosticsFullText)
+            val night = android.content.res.Configuration(activity.resources.configuration).apply {
+                uiMode = (uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK.inv()) or
+                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+            }
+            lifecycle(activity).configurationChange(night)
+            idle()
+            val now = get(activity, "connectionView") as DiPlayConnectionView
+            assertTrue(now !== view)
+            assertTrue(now.diagnosticsVisible)
+            assertEquals("the same full text after the rebuild", full, now.diagnosticsFullText)
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
     }
 
     @Test fun diPlayHomeDoesNotEnterAReplacedSessionAfterTheDiagnosticsClose() {

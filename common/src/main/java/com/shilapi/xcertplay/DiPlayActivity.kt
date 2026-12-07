@@ -251,7 +251,7 @@ class DiPlayActivity : ComponentActivity() {
         // entry that was armed while settings/the picker were open, so an old settings request can never
         // force projection after the user has explicitly routed the home window elsewhere.
         deferredCarPlayReentryArmed = false
-        page = intent.getStringExtra("page") ?: "home"; render()
+        page = intent.getStringExtra("page") ?: "home"; render(keepDiagnostics = false)
         handleWirelessRecovery()
     }
     override fun onSaveInstanceState(outState: Bundle) {
@@ -363,10 +363,17 @@ class DiPlayActivity : ComponentActivity() {
         addView(content, FrameLayout.LayoutParams(-1, -2))
     }
 
-    private fun render() {
+    /**
+     * @param keepDiagnostics a rebuild of the same home (configuration change such as day/night, return to
+     *   this Activity) keeps an open 诊断说明 and its full text, so the deferred entry keeps waiting for the
+     *   user's close. An explicit navigation (onNewIntent) passes false and shows a fresh home.
+     */
+    private fun render(keepDiagnostics: Boolean = true) {
         val newScrollKey = if (page == "settings") "settings:$settingsCategory" else page
         val scrollPosition = if (newScrollKey == scrollKey) pageScroll?.scrollY ?: 0 else 0
         scrollKey = newScrollKey
+        val openDiagnostics = connectionView?.takeIf { keepDiagnostics && page == "home" && it.diagnosticsVisible }
+        val openDiagnosticsText = openDiagnostics?.diagnosticsFullText
         connectionView = null
         renderedConnection = null
         geelyHudSwitch = null
@@ -392,6 +399,7 @@ class DiPlayActivity : ComponentActivity() {
             root.setContent(settings())
         }
         setContentView(root)
+        if (openDiagnostics != null) connectionView?.restoreDiagnostics(openDiagnosticsText)   // before re-evaluating entry
         if (scrollPosition > 0) pageScroll?.let { scroll -> scroll.post { scroll.scrollTo(0, scrollPosition) } }
         refreshStatus()
     }
@@ -947,9 +955,13 @@ class DiPlayActivity : ComponentActivity() {
             is CarHotspotActionResult.State -> {
                 val wasEnabled = carHotspotEnabledSnapshot
                 carHotspotEnabledSnapshot = outcome.state?.let { it == CarHotspotState.ENABLED }
-                if (wasEnabled != carHotspotEnabledSnapshot &&
-                    (page == "home" || page == "settings" || page == "connection")) {
-                    render()
+                if (wasEnabled != carHotspotEnabledSnapshot) {
+                    val home = connectionView.takeIf { page == "home" }
+                    // This result arrives at an arbitrary time (onResume's READ_STATE). On the home, update the
+                    // shown view in place (refreshStatus carries hotspotOff), so an open 诊断说明 / picker, its
+                    // full text and focus stay and the deferred entry keeps waiting for the user's close.
+                    if (home != null) refreshStatus()
+                    else if (page == "home" || page == "settings" || page == "connection") render()
                 }
             }
         }

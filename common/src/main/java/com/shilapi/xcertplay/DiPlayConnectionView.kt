@@ -695,6 +695,23 @@ internal class DiPlayConnectionView(
     /** The full description in the 诊断说明 pane (visible only when the status pane cut it). */
     val diagnosticsBody: TextView get() = diagPane.body
 
+    /** The full description the open pane shows, or null (pane closed, or the description fit). */
+    val diagnosticsFullText: String?
+        get() = diagPane.body.takeIf { diagnosticsVisible && it.visibility == View.VISIBLE }?.text?.toString()
+
+    /**
+     * The owner rebuilt its home (configuration change, return to the Activity) while the user had 诊断说明
+     * open: show the same pane again, with the same full text, before the owner re-evaluates entry. After
+     * this rebuild, closing returns focus to the 诊断说明 button (the new description is not measured yet).
+     */
+    fun restoreDiagnostics(fullText: String?) {
+        diagOpener = null
+        diagPane.bindBody(fullText)
+        statusPane.visibility = View.GONE
+        diagPane.visibility = View.VISIBLE
+        if (!isInTouchMode) diagPane.back.requestFocus()
+    }
+
     fun closeDiagnostics() {
         if (!diagnosticsVisible) return
         diagPane.visibility = View.GONE

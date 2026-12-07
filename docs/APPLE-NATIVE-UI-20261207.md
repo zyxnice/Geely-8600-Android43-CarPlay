@@ -171,7 +171,7 @@ change the session owner or this order.
 
 - `:shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb
   -PgeelyPerformanceStage=B -PgeelyWifiQuiet=false --init-script scripts/geely-appleui-dev.init.gradle`:
-  shared 941 / 0 failures / 4 skipped (= base); common 430 / 0 failures / 26 skipped (base 346; the skips
+  shared 941 / 0 failures / 4 skipped (= base); common 434 / 0 failures / 26 skipped (base 346; the skips
   are the 24 render captures, which only run with `DIPLAY_RENDER_OUT`, and the 2 wall-clock cancellation
   probes, which only run with `DIPLAY_GLASS_PROBE`); lint 0 errors / 6 warnings (the same pre-existing six).
 - Review-fix tests:
@@ -262,13 +262,33 @@ change the session owner or this order.
   assets), `onCreate` returns before loading `wirelessEnabled` and `onResume`'s `syncTransport` recreates the
   finishing Activity repeatedly. Reproduced identically on base `a95bf38` under Robolectric (stack overflow
   in recreate); outside this UI task.
-- Unit-test harness only, HUD code (`shared/.../hud/BydHudBridge.kt`, since `9e4e2a1`, not changed
-  here):
-  - `BydHudBridge.initialize` keeps the first application context of the test JVM.
-  - Its daemon ticker keeps re-binding the SOME/IP service through that stale context.
-  - Robolectric then posts `onServiceConnected(null, …)` to the shared main looper.
-  - Occasionally this surfaces as a Kotlin null-parameter NPE in whichever later Robolectric test is
-    idling.
+- Unit-test fixture for the HUD bridge (HUD code `shared/.../hud/BydHudBridge.kt`, since `9e4e2a1`,
+  not changed). Windows failed on exact `5c27c04` with 1 of 430 common tests:
+  `ManualHotspotDiagnosticsHoldTest`, inside `controller.setup()`, before any hotspot assertion. The
+  cause, verified in Robolectric 4.17 bytecode:
+  - `BydHudBridge` is process-wide. It keeps the first application context it sees, and while unbound
+    its daemon re-binds the SOME/IP gateway every 300 ms.
+  - Every bind reaches the *current* test's `ShadowInstrumentation`. `ShadowContextImpl` resolves it
+    from the current `ActivityThread`, whichever context makes the call.
+  - Each test gets a fresh instrumentation. Its unbindable list stays empty until that test's
+    `@Before` calls `declareComponentUnbindable`.
+  - A tick between the environment reset and `@Before` is accepted. It queues
+    `onServiceConnected(null, null)` on the main looper (no `ComponentName` configured). Declaring the
+    component later does not remove it, so the next idle throws on the bridge's non-null `name`.
+  - Because a successful bind leaves the bridge bound, this hits at most one test per sandbox, which
+    depends on timing and test order. Shielding only some classes would move it to another class.
 
-  It was seen once in each of the last two rounds, in different tests, and not in the gates or the
-  stability runs. On a device the component name is never null.
+  `SomeIpGatewayIsolationTest` reproduces this deterministically. One test leaves its application in the
+  bridge; the next test runs the bridge's own `tick()` before declaring the gateway, then declares it
+  and idles. That gives the same stack, failing in 3 of 3 runs without the fixture.
+
+  The fix is test-only. `common/src/test/resources/robolectric.properties` registers
+  `NoSomeIpGatewayShadow` for every common test. This `ShadowContextImpl` subclass refuses only the BYD
+  SOME/IP gateway: it returns false with no callback, which is what Android does for a missing service.
+  It is part of the sandbox configuration, which is applied before each test's reset, so the window does
+  not exist. Every other bind keeps Robolectric's behaviour (test step 3). The fixture also applies with a
+  class-level shadow under NATIVE graphics (test step 4). The real MANUAL `getWifiApState` path and all
+  its assertions are unchanged.
+
+  This says nothing about the car. The car has no BYD gateway and `bindService` is expected to return
+  false there, but that has not been verified on the car.

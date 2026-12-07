@@ -171,7 +171,7 @@ change the session owner or this order.
 
 - `:shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb
   -PgeelyPerformanceStage=B -PgeelyWifiQuiet=false --init-script scripts/geely-appleui-dev.init.gradle`:
-  shared 941 / 0 failures / 4 skipped (= base); common 434 / 0 failures / 26 skipped (base 346; the skips
+  shared 941 / 0 failures / 4 skipped (= base); common 435 / 0 failures / 26 skipped (base 346; the skips
   are the 24 render captures, which only run with `DIPLAY_RENDER_OUT`, and the 2 wall-clock cancellation
   probes, which only run with `DIPLAY_GLASS_PROBE`); lint 0 errors / 6 warnings (the same pre-existing six).
 - Review-fix tests:
@@ -289,6 +289,12 @@ change the session owner or this order.
   not exist. Every other bind keeps Robolectric's behaviour (test step 3). The fixture also applies with a
   class-level shadow under NATIVE graphics (test step 4). The real MANUAL `getWifiApState` path and all
   its assertions are unchanged.
+
+  The exact refusal counts in steps 2 and 4 are read and asserted while holding the bridge's own
+  `lock`, the monitor its 300 ms daemon `tick()` takes. A daemon tick therefore cannot land between the
+  read and the count: in the fa4e531 version, an ordered concurrent tick made it +2. Step 5 starts a
+  production `tick()` on another thread inside the locked interval, checks that it waits `BLOCKED`, and
+  confirms it runs only afterwards. The test's own tick re-enters the monitor.
 
   This says nothing about the car. The car has no BYD gateway and `bindService` is expected to return
   false there, but that has not been verified on the car.

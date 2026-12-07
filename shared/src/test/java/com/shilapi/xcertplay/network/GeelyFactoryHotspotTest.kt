@@ -6,6 +6,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GeelyFactoryHotspotTest {
+    private fun info(channel: Int = 6, frequency: Int? = 2437) = WirelessHotspotInfo(
+        ssid = "Geely", passphrase = "test-only", security = com.shilapi.xcertplay.transport.Iap2WirelessSecurity.WPA_WPA2,
+        channel = channel, frequencyMHz = frequency, bssid = "a4:04:50:6e:48:07",
+        interfaceName = "wlan0", hostAddress = null, bandLabel = "2.4 GHz", backend = WirelessHotspotBackend.MANUAL_HOTSPOT,
+    )
+
+    @Test fun rootOracleWinsOverStaleOrMissingWextForPhoneAdvertisement() {
+        for (observed in listOf(info(), info(0, null))) {
+            val prepared = GeelyFactoryHotspot.radioFromPreparation(observed, "READY:149")
+            assertEquals(149, prepared.channel)
+            assertEquals(5745, prepared.frequencyMHz)
+            assertEquals("5 GHz", prepared.bandLabel)
+            assertEquals(observed.ssid, prepared.ssid)
+            assertEquals(observed.passphrase, prepared.passphrase)
+            assertEquals(observed.interfaceName, prepared.interfaceName)
+        }
+    }
+
+    @Test fun failedFiveGhzPreservesTheRootConfirmedOriginalChannel() {
+        val prepared = GeelyFactoryHotspot.radioFromPreparation(info(149, 5745), "FALLBACK:6:switch_failed")
+        assertEquals(6, prepared.channel)
+        assertEquals(2437, prepared.frequencyMHz)
+        assertEquals("2.4 GHz", prepared.bandLabel)
+        val original = info()
+        assertTrue(original === GeelyFactoryHotspot.radioFromPreparation(original, "UNAVAILABLE"))
+    }
+
     @Test fun onlyOptedInExactFirmwareCanUseTheFactoryPath() {
         val display = "06.03.08600.H53.00060"
         assertTrue(GeelyFactoryHotspot.matches(18, "C3ALFUS", display, true))

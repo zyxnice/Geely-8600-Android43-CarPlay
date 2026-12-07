@@ -93,7 +93,7 @@ class ManualHotspotManager(
             check(!closed) { "ManualHotspotManager is closed" }
             val localInterface = findLocalHotspotInterface()
             if (localInterface != null) {
-                val factoryFrequency = if (geelyFactoryAp) LegacyHotspotRadio.read(localInterface.name, null) else null
+                val factoryFrequency = if (geelyFactoryAp) LegacyHotspotRadio.read(localInterface.name, null, h53Factory = true) else null
                 val connectionFrequency = if (geelyFactoryAp) null else frequencyFromConnectionInfo()
                 val scanFrequency = if (geelyFactoryAp) null else frequencyFromScanResult(localInterface)
                 val observedChannel = observedManualHotspotChannel(

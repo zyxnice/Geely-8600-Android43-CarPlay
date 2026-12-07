@@ -1,0 +1,14 @@
+// Unique pre-session 5GHz candidate; package/signing and runtime identity remain unchanged.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            project.extensions.findByName('androidComponents').onVariants(
+                    project.extensions.findByName('androidComponents').selector().withBuildType('geelyUsb')) { variant ->
+                variant.outputs.each { out ->
+                    out.versionCode.set(46)
+                    out.versionName.set('1.2.14-5GHZ')
+                }
+            }
+        }
+    }
+}

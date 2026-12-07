@@ -4,15 +4,23 @@ package com.shilapi.xcertplay.network
 internal object LegacyHotspotRadio {
     data class Reading(val frequencyMHz: Int?, val error: String?)
 
-    fun read(interfaceName: String, band: String?): Reading {
+    fun read(interfaceName: String, band: String?, h53Factory: Boolean = false): Reading {
         if (!interfaceName.matches(Regex("(?:ap|wlan|swlan|softap)[0-9]+")))
             return Reading(null, "invalid AP interface")
         val raw = try { LegacyHotspotNative.query(interfaceName) }
         catch (_: LinkageError) { return Reading(null, "driver reader unavailable") }
         if (raw.size != 3) return Reading(null, "invalid driver response")
         if (raw[0] != 0) return Reading(null, "driver frequency query errno=${raw[0]}")
-        val frequency = decodeFrequency(raw[1], raw[2], band)
+        val frequency = if (h53Factory) decodeH53Frequency(raw[1], raw[2]) else decodeFrequency(raw[1], raw[2], band)
         return Reading(frequency, if (frequency == null) "unrecognized driver frequency" else null)
+    }
+
+    // Only the exact H53 factory path uses this: its channel-only ioctl values have a known band.
+    // Preserve the generic decoder's refusal of ambiguous channel-only readings on other devices.
+    internal fun decodeH53Frequency(mantissa: Int, exponent: Int): Int? = when {
+        exponent == 0 && mantissa in 1..13 -> 2407 + mantissa * 5
+        exponent == 0 && mantissa in listOf(149, 153, 157, 161, 165) -> 5000 + mantissa * 5
+        else -> decodeFrequency(mantissa, exponent, null)
     }
 
     // iw_freq uses mantissa * 10^exponent Hz; some drivers return a channel number instead.

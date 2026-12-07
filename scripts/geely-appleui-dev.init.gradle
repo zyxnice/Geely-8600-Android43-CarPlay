@@ -1,0 +1,20 @@
+// Version identity for the Apple-native UI (approved "B 精修稿") development candidate on branch
+// feat/apple-native-ui-20261207. Same mechanism as geely-forensics-45.init.gradle (onVariants callback
+// registered after the project's own): versionCode stays 45 (no new release slot is claimed), versionName
+// becomes 1.2.13-APPLEUI-DEV so the build is never mistaken for 45/1.2.13-FORENSICS. Does not alter runtime
+// behaviour, package name, signing or performance stage. Not a release identity.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(45)
+                        out.versionName.set('1.2.13-APPLEUI-DEV')
+                    }
+                }
+            }
+        }
+    }
+}

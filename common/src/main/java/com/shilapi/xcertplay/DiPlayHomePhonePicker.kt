@@ -11,11 +11,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.util.Log
-import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import com.shilapi.xcertplay.compat.ContextCompat
@@ -41,6 +39,9 @@ internal class DiPlayHomePhonePicker(
     private var connectAfterSelection = false
     private var shownContent: View? = null
     var visible = false
+        private set
+    /** The last real lookup for the current backend returned no paired phone (home shows 先添加一台 iPhone). */
+    var knownEmpty = false
         private set
     private val bluetoothPermission = activity.registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -121,17 +122,38 @@ internal class DiPlayHomePhonePicker(
 
     private fun showMessage(message: String, retry: Boolean = false) {
         val content = activity.diPlayColumn()
-        content.addView(activity.diPlayLabel(message, 21f, DiPlayMuted))
-        if (retry) content.addView(activity.diPlayButton(activity.getString(R.string.legacy_report_retry)) {
-            open(connectAfterSelection)
+        // .pick-sub used as the sheet's message line (app.js renderPicker empty state)
+        content.addView(activity.bText(message, 21f, 400, DiPlayB.Label2, 1.45f).apply {
+            val inset = activity.diPlayDp(14)
+            setPadding(inset, activity.diPlayDp(8), inset, activity.diPlayDp(8))
+        })
+        if (retry) content.addView(DiPlayPillButton(activity, DiPlayPillKind.SMALL, DiPlayGlyph.RETRY).apply {
+            text = activity.getString(R.string.diplay_b_picker_reload)
+            setOnClickListener { open(connectAfterSelection) }
+        }, LinearLayout.LayoutParams(-2, -2).apply {
+            marginStart = activity.diPlayDp(14)
+            topMargin = activity.diPlayDp(8)
         })
         show(content)
+    }
+
+    /** 前往原车蓝牙 / 配对其他设备: pairing stays an explicit user action in the OEM launcher or system settings. */
+    fun openPairing() {
+        val geely = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(activity)
+        knownEmpty = false
+        if (visible) cancel()
+        val intent = if (geely) Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            else Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
+        runCatching { activity.startActivity(intent) }.onFailure {
+            Log.w("DiPlayHomePhones", "Cannot open Bluetooth pairing settings", it)
+        }
     }
 
     private fun showPhones(phones: List<Phone>, geely: Boolean) {
         val entries = phones.filter { it.address.isNotBlank() }
             .map { it.copy(name = it.name.trim().ifBlank { activity.getString(R.string.paired_device) }) }
             .sortedBy { it.name.lowercase(Locale.ROOT) }
+        knownEmpty = entries.isEmpty()
         if (entries.isEmpty()) {
             showMessage(activity.getString(if (geely) R.string.geely_bt_picker_empty_message
                 else R.string.on_your_iphone_open_settings_bluetooth_and_pair_with_the_c))
@@ -142,46 +164,34 @@ internal class DiPlayHomePhonePicker(
             .takeIf { DiPlayPreferences.phoneSelectedForTransport(activity, geely) }
         val target = CarPlayBackgroundSession.connectionTarget()?.takeIf { it.wireless }
         val content = activity.diPlayColumn()
-        for (phone in entries) {
+        for ((index, phone) in entries.withIndex()) {
             val name = if ((counts[phone.name] ?: 0) > 1) "${phone.name} · ${phone.address.takeLast(5)}" else phone.name
             val current = target?.phoneAddress.equals(phone.address, true) && CarPlayBackgroundSession.active
-            val title = when {
-                current -> "$name · ${activity.getString(R.string.diplay_phone_current)}"
-                saved.equals(phone.address, true) -> "$name · ${activity.getString(R.string.diplay_phone_selected)}"
+            val chosen = current || saved.equals(phone.address, true)
+            // .pick: the name is the row's label; the real relation to this head unit is its sub line
+            val sub = when {
+                current -> activity.getString(R.string.diplay_phone_current)
+                saved.equals(phone.address, true) -> activity.getString(R.string.diplay_phone_selected)
                 connectAfterSelection && target != null -> activity.getString(R.string.diplay_switch_to_phone, name)
-                else -> name
+                else -> activity.getString(R.string.diplay_b_pick_sub_paired)
             }
-            content.addView(activity.diPlayButton(title,
-                if (current || saved.equals(phone.address, true)) DiPlayButtonStyle.SELECTED else DiPlayButtonStyle.NORMAL,
-            ) {
+            content.addView(DiPlayPickRow(activity, name, sub, chosen) {
                 if (CarPlayBackgroundSession.isStopping() ||
-                    AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(activity) != geely) return@diPlayButton
+                    AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(activity) != geely) return@DiPlayPickRow
                 val connect = connectAfterSelection
                 DiPlayPreferences.savePhone(activity, phone.address, phone.name, geely)
                 // Do not briefly reveal the previously selected phone while the new target is being applied.
                 dismiss()
                 selected(connect)
                 refresh()
-            }.apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                minimumHeight = activity.diPlayDp(68)
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = activity.diPlayDp(8) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { if (index > 0) topMargin = activity.diPlayDp(4) })
         }
-        show(ScrollView(activity).apply { addView(content) })
+        show(content)
     }
 
     private fun show(content: View) {
         shownContent = content
         (content.parent as? ViewGroup)?.removeView(content)
-        card()?.showPhonePicker(content, onCancel = ::cancel, onPair = {
-            val geely = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(activity)
-            cancel()
-            // Pairing is an explicit user action in the OEM launcher or Android system settings.
-            val intent = if (geely) Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-                else Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
-            runCatching { activity.startActivity(intent) }.onFailure {
-                Log.w("DiPlayHomePhones", "Cannot open Bluetooth pairing settings", it)
-            }
-        })
+        card()?.showPhonePicker(content, onCancel = ::cancel, onPair = ::openPairing)
     }
 }

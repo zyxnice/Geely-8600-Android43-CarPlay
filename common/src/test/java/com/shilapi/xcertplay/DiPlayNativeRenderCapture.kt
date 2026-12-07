@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+package com.shilapi.xcertplay
+
+import android.app.Activity
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import com.shilapi.xcertplay.host.R
+import com.shilapi.xcertplay.orchestration.CarPlayStatus
+import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
+import org.junit.After
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.android.util.concurrent.PausedExecutorService
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.LooperMode
+import java.awt.image.BufferedImage
+import java.io.File
+import java.io.FileOutputStream
+import java.time.Duration
+import java.util.concurrent.Executor
+import java.util.concurrent.ExecutorService
+import javax.imageio.ImageIO
+import kotlin.math.abs
+
+/**
+ * Models mirror CarPlayHostActivity.homeModel() (same resource ids and actions); the failed body is the
+ * approved sample reason text. Render capture, not a gate: runs only with DIPLAY_RENDER_OUT=<dir>. Draws the real B views with
+ * Robolectric's NATIVE (host Skia) graphics into PNGs and, when <dir>/approved/<name>.png exists (the
+ * approved index.html captured by Chrome, 1920×720 stage), writes a side-by-side and a difference map.
+ *
+ * These are HOST renders: fonts are the Robolectric system fonts, not the head unit's, and nothing here
+ * says anything about API18 hardware rendering on the car.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@LooperMode(LooperMode.Mode.PAUSED)
+@Config(sdk = [29], qualifiers = "zh-rCN-w1920dp-h590dp-mdpi")
+class DiPlayNativeRenderCapture {
+    private val out = System.getenv("DIPLAY_RENDER_OUT")?.let(::File)
+    private val context: Context get() = RuntimeEnvironment.getApplication()
+    private var previousExecutor: Executor? = null
+
+    @Before fun setUp() {
+        assumeTrue("set DIPLAY_RENDER_OUT to capture renders", out != null)
+        previousExecutor = DiPlayGlassStore.executor
+        DiPlayGlassStore.executor = Executor { it.run() }
+        File(out, "native").mkdirs()
+        File(out, "compare").mkdirs()
+        CarPlayBackgroundSession.clear()
+        for (name in listOf("diplay", "xcertplay_airplay")) {
+            context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
+    @After fun tearDown() {
+        previousExecutor?.let { DiPlayGlassStore.executor = it }
+        CarPlayBackgroundSession.clear()
+    }
+
+    // ------------------------------------------------------------------ home (component renders)
+
+    private fun action(title: Int, style: DiPlayButtonStyle = DiPlayButtonStyle.NORMAL, glyph: DiPlayGlyph? = null) =
+        DiPlayConnectionView.Action(title, style, glyph) {}
+
+    private fun s(id: Int, vararg args: Any) = context.getString(id, *args)
+
+    private fun model(state: String, wireless: Boolean = true, ctx: Context = context): DiPlayHomeModel {
+        fun phone(name: String? = "我的 iPhone") = if (wireless) DiPlayHomeModel.Phone(name) {} else null
+        return when (state) {
+            "connecting" -> DiPlayHomeModel(DiPlayHomeState.CONNECTING, wireless,
+                ctx.getString(R.string.diplay_opening_carplay), ctx.getString(R.string.diplay_b_title_connecting),
+                ctx.getString(R.string.keep_your_iphone_nearby_with_bluetooth_and_wi_fi_on_allow), phone(),
+                listOf(action(R.string.diplay_cancel_wait, DiPlayButtonStyle.DISCONNECT)), DiPlayHomeProgress.connecting(CarPlayStatus.OpeningDataPaths),
+                transportEnabled = false)
+            "unlock" -> DiPlayHomeModel(DiPlayHomeState.UNLOCK, wireless, ctx.getString(R.string.diplay_b_status_unlock),
+                ctx.getString(R.string.diplay_b_title_unlock), ctx.getString(R.string.diplay_b_body_unlock), phone(),
+                listOf(action(R.string.diplay_cancel_wait, DiPlayButtonStyle.DISCONNECT)), DiPlayHomeProgress.unlock(), transportEnabled = false)
+            "failed" -> DiPlayHomeModel(DiPlayHomeState.FAILED, wireless, ctx.getString(R.string.diplay_b_status_failed),
+                ctx.getString(R.string.diplay_b_title_failed),
+                if (wireless) "iPhone 在等待时间内没有回应。请确认 iPhone 已解锁、Wi-Fi 和蓝牙已打开，然后重试。"
+                else "没有检测到数据连接。请换一根支持数据传输的线缆或换一个接口，然后重试。",
+                phone(), listOfNotNull(action(R.string.diplay_retry_connection, DiPlayButtonStyle.PRIMARY, DiPlayGlyph.RETRY),
+                    action(R.string.diplay_cancel_wait, DiPlayButtonStyle.DISCONNECT),
+                    if (wireless) action(R.string.diplay_switch_phone) else null),
+                DiPlayHomeProgress.failed(CarPlayStatus.OpeningDataPaths))
+            "connected" -> DiPlayHomeModel(DiPlayHomeState.CONNECTED, wireless, ctx.getString(R.string.carplay_connected),
+                ctx.getString(R.string.diplay_b_title_connected), ctx.getString(if (wireless) R.string.diplay_via_wifi else R.string.diplay_via_usb), phone(),
+                listOf(action(R.string.diplay_continue_carplay, DiPlayButtonStyle.PRIMARY), action(R.string.disconnect, DiPlayButtonStyle.DISCONNECT)),
+                listOf(DiPlayStep.DONE, DiPlayStep.DONE, DiPlayStep.DONE), transportEnabled = false, showDiagnostics = false)
+            "empty" -> DiPlayHomeModel(DiPlayHomeState.EMPTY, true, ctx.getString(R.string.diplay_b_status_empty),
+                ctx.getString(R.string.diplay_b_title_empty), ctx.getString(R.string.diplay_b_body_empty), null,
+                listOf(action(R.string.diplay_b_add_phone, DiPlayButtonStyle.PRIMARY, DiPlayGlyph.PLUS)),
+                DiPlayHomeProgress.pairing(), listOf(ctx.getString(R.string.diplay_b_step_pair),
+                    ctx.getString(R.string.diplay_b_step_choose), ctx.getString(R.string.diplay_b_step_carplay)))
+            else -> DiPlayHomeModel(DiPlayHomeState.IDLE, wireless, ctx.getString(R.string.diplay_disconnected),
+                ctx.getString(R.string.diplay_b_title_idle),
+                ctx.getString(if (wireless) R.string.diplay_b_body_idle_wifi else R.string.diplay_b_body_idle_usb), phone(),
+                listOf(action(R.string.diplay_connect_action, DiPlayButtonStyle.PRIMARY)),
+                listOf(DiPlayStep.TODO, DiPlayStep.TODO, DiPlayStep.TODO))
+        }
+    }
+
+    private class Home(val activity: Activity, val shell: DiPlayScreenShell, val view: DiPlayConnectionView)
+
+    private fun home(ctx: Context = context): Home {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val c = if (ctx === context) activity else ctx
+        val shell = DiPlayScreenShell(c, c.diPlayPageHeader(true, false, {}, {}, {}))
+        val view = DiPlayConnectionView(c) {}
+        shell.setContent(view)
+        activity.setContentView(shell, ViewGroup.LayoutParams(-1, -1))
+        return Home(activity, shell, view)
+    }
+
+    private fun homeShot(name: String, state: String, wireless: Boolean = true, height: Int = 590) {
+        val h = home()
+        h.view.show(model(state, wireless))
+        capture(name, h.shell, height)
+    }
+
+    @Test fun homeIdle590() = homeShot("home-idle-590", "idle")
+    @Test fun homeIdleUsb590() = homeShot("home-idle-usb-590", "idle", wireless = false)
+    @Test fun homeConnecting590() = homeShot("home-connecting-590", "connecting")
+    @Test fun homeUnlock590() = homeShot("home-unlock-590", "unlock")
+    @Test fun homeFailedUsb590() = homeShot("home-failed-590", "failed", wireless = false)
+    @Test fun homeFailedWifi590() = homeShot("home-failed-wifi-590", "failed")
+    @Test fun homeConnected590() = homeShot("home-connected-590", "connected")
+    @Test fun homeEmpty590() = homeShot("home-empty-590", "empty")
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun homeIdle720() = homeShot("home-idle-720", "idle", height = 720)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun homeConnected720() = homeShot("home-connected-720", "connected", height = 720)
+
+    @Test fun homeFailedLargeFont590() {
+        val app = RuntimeEnvironment.getApplication()
+        val large = app.createConfigurationContext(Configuration(app.resources.configuration).apply { fontScale = 1.3f })
+        val h = home(large)
+        h.view.show(model("failed", true, large))
+        capture("home-failed-largefont-590", h.shell, 590, reference = "home-failed-wifi-590")
+    }
+
+    private fun pickerShot(name: String, long: Boolean) {
+        val h = home()
+        h.view.show(model("idle"))
+        val phones = if (long) listOf("张晓明的 iPhone 15 Pro Max（家庭共享 · 车载专用）" to "当前连接",
+            "Alexandra Konstantinopoulou’s iPhone 16 Pro" to "已配对", "我的 iPhone" to "已配对")
+            else listOf("我的 iPhone" to "当前连接", "家人的 iPhone" to "已配对", "工作 iPhone" to "已配对")
+        val list = h.activity.diPlayColumn()
+        phones.forEachIndexed { i, (n, sub) -> list.addView(DiPlayPickRow(h.activity, n, sub, i == 0) {}) }
+        h.view.showPhonePicker(list, {}, {})
+        capture(name, h.shell, 590)
+    }
+
+    @Test fun picker590() = pickerShot("picker-590", false)
+    @Test fun pickerLong590() = pickerShot("picker-long-590", true)
+
+    @Test fun diagnostics590() {
+        val h = home()
+        h.view.show(model("idle"))
+        h.view.openDiagnostics()
+        capture("diag-590", h.shell, 590)
+    }
+
+    // ------------------------------------------------------------------ settings (real DiPlayActivity)
+
+    private fun settingsShot(name: String, category: Int, height: Int) {
+        AirPlayPersistence.saveWirelessHotspotMode(context, WirelessHotspotMode.WIFI_P2P)
+        AirPlayPersistence.saveGeelyBluetoothConnectionEnabled(context, false)
+        val controller = Robolectric.buildActivity(DiPlayActivity::class.java)
+        val activity = controller.get()
+        (activity.javaClass.getDeclaredField("setupExecutor").apply { isAccessible = true }.get(activity) as ExecutorService).shutdownNow()
+        activity.javaClass.getDeclaredField("setupExecutor").apply { isAccessible = true }.set(activity, PausedExecutorService())
+        controller.create().start().postCreate(null).resume().postResume().visible()
+        idle()
+        views(activity.window.decorView).filterIsInstance<DiPlayTabs>().single().settingsTab.performClick()
+        idle()
+        views(activity.window.decorView).filterIsInstance<DiPlayCategoryRow>()
+            .single { it.text.toString() == activity.getString(category) }.performClick()
+        idle()
+        val root = activity.findViewById<ViewGroup>(android.R.id.content).getChildAt(0)
+        capture(name, root, height)
+        controller.pause().stop().destroy()
+    }
+
+    @Test fun settingsConnection590() = settingsShot("settings-conn-590", R.string.diplay_connection_startup, 590)
+    @Test fun settingsDisplay590() = settingsShot("settings-display-590", R.string.diplay_display, 590)
+    @Test fun settingsSound590() = settingsShot("settings-sound-590", R.string.diplay_sound, 590)
+    @Test fun settingsHud590() = settingsShot("settings-hud-590", R.string.diplay_hud_navigation, 590)
+    @Test fun settingsAdvanced590() = settingsShot("settings-adv-590", R.string.diplay_advanced_diagnostics, 590)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun settingsConnection720() = settingsShot("settings-conn-720", R.string.diplay_connection_startup, 720)
+
+    // ------------------------------------------------------------------ capture + compare
+
+    private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun capture(name: String, view: View, height: Int, reference: String = name) {
+        val width = 1920
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        // glass / shadows / environment resolve over several passes (store posts back to the main thread)
+        repeat(8) {
+            view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+            view.layout(0, 0, width, height)
+            bitmap.eraseColor(0)
+            view.draw(Canvas(bitmap))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(700))
+        }
+        val nativeFile = File(out, "native/$name.png")
+        FileOutputStream(nativeFile).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        compare(name, nativeFile, File(out, "approved/$reference.png"), height)
+    }
+
+    private fun compare(name: String, nativeFile: File, refFile: File, height: Int) {
+        if (!refFile.isFile) return
+        val native = ImageIO.read(nativeFile)
+        val stage = ImageIO.read(refFile)
+        // the approved stage is 1920×720; with the OEM bars the app occupies y 50..640
+        val top = if (height == 590) 50 else 0
+        val ref = stage.getSubimage(0, top, 1920, height)
+        val w = 1920
+        val diff = BufferedImage(w, height, BufferedImage.TYPE_INT_RGB)
+        var sum = 0L
+        var over16 = 0
+        for (y in 0 until height) for (x in 0 until w) {
+            val a = ref.getRGB(x, y)
+            val b = native.getRGB(x, y)
+            var d = 0
+            for (sh in intArrayOf(16, 8, 0)) d = maxOf(d, abs(((a shr sh) and 255) - ((b shr sh) and 255)))
+            sum += d
+            if (d > 16) over16++
+            val v = minOf(255, d * 3)
+            diff.setRGB(x, y, (v shl 16) or ((v / 3) shl 8) or (v / 3))
+        }
+        ImageIO.write(diff, "png", File(out, "compare/$name-diff.png"))
+        val side = BufferedImage(w, height * 2 + 8, BufferedImage.TYPE_INT_RGB)
+        val g = side.createGraphics()
+        g.drawImage(ref, 0, 0, null)
+        g.drawImage(native, 0, height + 8, null)
+        g.dispose()
+        ImageIO.write(side, "png", File(out, "compare/$name-side.png"))
+        val total = w.toLong() * height
+        File(out, "compare/metrics.tsv").appendText(
+            "%s\t%.2f\t%.2f%%\n".format(name, sum.toDouble() / total, over16 * 100.0 / total))
+    }
+
+    private fun views(root: View): Sequence<View> = sequence {
+        yield(root)
+        if (root is ViewGroup) for (index in 0 until root.childCount) yieldAll(views(root.getChildAt(index)))
+    }
+}

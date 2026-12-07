@@ -67,9 +67,11 @@ recover() { log 'MODELED_RECOVERY healthy'; RECOVERED=1; RECOVER_RC=0; return 0;
     trace = open(rf).read()
 finally:
     for proc in (p, updater):
-        if proc and proc.poll() is None:
-            try: proc.kill()
-            except Exception: pass
+        if proc:
+            if proc.poll() is None:
+                proc.kill()
+            # Reap only our exact child handles before removing the fixture they can still access.
+            proc.wait(timeout=5)
     shutil.rmtree(d, ignore_errors=True)
 
 checks = {

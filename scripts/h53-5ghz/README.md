@@ -15,8 +15,10 @@ Channel changes use the Broadcom **private `wl` CSA** path (independent of nl802
 - `test-csa-ctl.sh` — end-to-end offline harness. Drives the **unmodified** `csa-ctl.sh` with env-overridden
   tool paths pointing at stub binaries that model radio/process/framework state. Covers the happy paths, each
   prior P1's failure scenario, the real detached `start` launcher (S), simultaneous duplicate `start` with a
-  single writer (T), and the head/tr-absent toolbox portability case (N). It invokes the two sub-suites below
-  as mandatory steps. Raw traces go to `./_traces/` (git-ignored, delivered separately).
+  single writer (T), and the head/tr-absent toolbox portability case (N). T uses a bounded test-side barrier
+  so both controllers reach the actual atomic `mkdir`; fixture timeouts fail the test. S/T wait for the
+  exact controller PIDs to exit before resetting shared state. The 43-check harness invokes all three
+  sub-suites below as mandatory steps. Raw traces go to `./_traces/` (git-ignored, delivered separately).
 - `test-process-gates.sh` — witnesses for the process-enumeration / stale-clear gate, run against the ACTUAL
   source functions under a real POSIX shell with only the process table stubbed (ps-timeout, first-zombie +
   second-live, unreadable stat, legit netd-zombie, no-hostapd). Asserts the fixed REFUSE/WARRANT decisions.

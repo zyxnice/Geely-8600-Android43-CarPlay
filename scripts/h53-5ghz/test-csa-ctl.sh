@@ -3,8 +3,8 @@
 #
 # SCOPE / HONESTY: exercises the REAL csa-ctl.sh source (unmodified) by pointing its env-overridable tool
 # paths at stub binaries that MODEL radio/process/framework STATE. The per-command timeout path uses a
-# busybox-shim whose `timeout` applet is a REAL bounded Python subprocess (faithful to on-car
-# `busybox timeout -t N -s 9`). It validates: control flow, foreground-timeout signal safety (via Windows'
+# busybox-shim whose `timeout` applet is a REAL bounded Python subprocess (a host analogue of
+# `busybox timeout -t N -s 9`, not proof of the target implementation). It validates: control flow, foreground-timeout signal safety (via Windows'
 # own real-process repro), cross-instance lock, deadline/clock handling, exit codes, baseline-refuse,
 # strict hostapd_live, and the netd-owned-zombie recovery gate.
 # It does NOT model Broadcom firmware, bcmdhd, nl80211, iPhone, CarPlay, or API18 behavior. A PASS means
@@ -54,7 +54,16 @@ cat > "$T/bin/busybox" <<EOF
 #!/usr/bin/env bash
 c="\$1"; shift
 case "\$c" in
-  awk) exec awk "\$@";; grep) exec grep "\$@";; mkdir) exec mkdir "\$@";;
+  awk) exec awk "\$@";; grep) exec grep "\$@";;
+  mkdir)
+    # Test-only barrier: both controllers reach the lock attempt before REAL mkdir chooses a winner.
+    if [ -n "\${H53_LOCK_BARRIER:-}" ] && [ "\$#" = 1 ] && [ "\$1" = "$T/run/geely-csa.lock" ]; then
+      : > "\$H53_LOCK_BARRIER/attempt-\$\$"
+      for i in \$(seq 1 500); do [ -f "\$H53_LOCK_BARRIER/go" ] && break; /bin/sleep 0.01; done
+      [ -f "\$H53_LOCK_BARRIER/go" ] || { : > "\$H53_LOCK_BARRIER/FAILED-\$\$"; exit 124; }
+      : > "\$H53_LOCK_BARRIER/passed-\$\$"
+    fi
+    exec mkdir "\$@";;
   cut) exec cut "\$@";; sha256sum) exec shasum -a 256 "\$@";; sleep) exec "$T/bin/sleep" "\$@";;
   ps)
     p=\$(grep '^happid=' "$STATE" 2>/dev/null|cut -d= -f2)
@@ -149,7 +158,29 @@ runrun(){ # runrun MODE BUDGET LABEL [SVC_OVERRIDE]
   env "${ENVV[@]}" H53_SVC="$svc" bash "$SRC" _run "$1" "$T/run/$3" "$2" >/dev/null 2>&1
   RC=$?; cp "$T/run/$3/result.txt" "$TRACES/$3.txt" 2>/dev/null; return 0
 }
-reset(){ echo "1000.00" > "$T/proc/uptime"; : > "$FAIL"; rm -rf "$T/run/geely-csa.lock"; }
+# Never remove a live controller's lock or rewrite its shared fixture after merely seeing a log line.
+reset(){
+  [ ! -d "$T/run/geely-csa.lock" ] || { echo "FATAL: previous controller lock remains; fixture retained at $T"; exit 1; }
+  echo "1000.00" > "$T/proc/uptime"; : > "$FAIL"
+}
+finish_controller(){
+  local rd="$1" pid="" state="" i
+  for i in $(seq 1 600); do
+    if [ -z "$pid" ]; then pid=$(sed -n 's/.*RUN start .* pid=\([0-9][0-9]*\)$/\1/p' "$rd/result.txt" 2>/dev/null | head -1); fi
+    if [ -n "$pid" ]; then
+      state=$(ps -p "$pid" -o stat= 2>/dev/null | tr -d ' ')
+      case "$state" in
+        ''|Z*)
+          grep -qE 'RUN RESULT|ABORT' "$rd/result.txt" || { echo "FATAL: controller $pid exited without verdict; fixture retained at $T"; exit 1; }
+          echo "controller_pid=$pid exited (state=${state:-absent})" >> "$TRACES/controller-lifecycle.txt"
+          return 0;;
+      esac
+    fi
+    /bin/sleep 0.05
+  done
+  echo "FATAL: controller pid=${pid:-unknown} did not exit; do not reset fixture $T"
+  exit 1
+}
 
 echo "############ A: happy same -> healthy 6, exit 0 ############"
 reset; set_state 6 2437 13 14152 R; runrun same 120 A; echo "exit=$RC"; sed 's/^/ | /' "$TRACES/A.txt"
@@ -270,7 +301,8 @@ echo "############ S (launcher): real detached start via H53_SH=/bin/sh complete
 reset; set_state 6 2437 13 14152 R
 sout=$(env "${ENVV[@]}" bash "$SRC" start cross 120 3 2>&1); rd=$(echo "$sout" | sed -n 's/^RESULT_DIR=//p')
 echo "   $sout"
-for i in $(seq 1 100); do grep -q 'RUN RESULT' "$rd/result.txt" 2>/dev/null && break; command sleep 0.1; done
+finish_controller "$rd"
+[ ! -d "$T/run/geely-csa.lock" ] || { echo "FATAL: exited S controller left its lock; retaining $T"; exit 1; }
 cp "$rd/result.txt" "$TRACES/S.txt" 2>/dev/null
 grep -E 'LOCK acquired|SWITCH->149|CROSS_OK|RUN RESULT' "$TRACES/S.txt"|sed 's/^/ | /'
 chk "S detached controller started via launcher and wrote a verdict" "grep -q 'RUN RESULT' '$TRACES/S.txt'"
@@ -278,26 +310,38 @@ chk "S launcher path reached 149 then healthy 6" "grep -q 'CROSS_OK=1' '$TRACES/
 echo
 
 echo "############ T (dup start): two simultaneous starts -> exactly ONE writer (authoritative lock) ########"
-# Make each run hold the lock briefly (wl csa real-sleeps 1s) so the two detached _run instances truly
-# overlap; the loser must refuse at the global mkdir lock. Exactly one controller may issue wireless writes.
+# Dispatch both launchers concurrently and hold their two lock attempts at a test-only barrier.
+# Both must pass start-level prechecks; the real mkdir primitive must select one winner.
 reset; set_state 6 2437 13 14152 R; echo slow_real > "$FAIL"
-s1=$(env "${ENVV[@]}" bash "$SRC" start same 120 2>&1); rd1=$(echo "$s1"|sed -n 's/^RESULT_DIR=//p')
-s2=$(env "${ENVV[@]}" bash "$SRC" start same 120 2>&1); rd2=$(echo "$s2"|sed -n 's/^RESULT_DIR=//p')
+barrier="$T/lock-barrier"; mkdir -p "$barrier"
+env "${ENVV[@]}" H53_LOCK_BARRIER="$barrier" bash "$SRC" start same 120 > "$T/start1.txt" 2>&1 & lp1=$!
+env "${ENVV[@]}" H53_LOCK_BARRIER="$barrier" bash "$SRC" start same 120 > "$T/start2.txt" 2>&1 & lp2=$!
+wait "$lp1"; lrc1=$?; wait "$lp2"; lrc2=$?
+s1=$(cat "$T/start1.txt"); rd1=$(echo "$s1"|sed -n 's/^RESULT_DIR=//p')
+s2=$(cat "$T/start2.txt"); rd2=$(echo "$s2"|sed -n 's/^RESULT_DIR=//p')
 echo "   start1: $s1"; echo "   start2: $s2"
-# wait for both to reach a terminal state (RUN RESULT, ABORT, or start-level refusal already printed)
-for i in $(seq 1 120); do
-  done1=1; done2=1
-  [ -n "$rd1" ] && { grep -qE 'RUN RESULT|ABORT' "$rd1/result.txt" 2>/dev/null || done1=0; }
-  [ -n "$rd2" ] && { grep -qE 'RUN RESULT|ABORT' "$rd2/result.txt" 2>/dev/null || done2=0; }
-  [ "$done1" = 1 ] && [ "$done2" = 1 ] && break; command sleep 0.1
+[ "$lrc1" = 0 ] && [ "$lrc2" = 0 ] && [ -n "$rd1" ] && [ -n "$rd2" ] || { echo "FATAL: both launchers must reach controllers; retaining $T"; exit 1; }
+attempts=0
+for i in $(seq 1 300); do
+  attempts=$(find "$barrier" -name 'attempt-*' -type f | wc -l | tr -d ' ')
+  [ "$attempts" = 2 ] && break
+  /bin/sleep 0.01
 done
+[ "$attempts" = 2 ] || { echo "FATAL: two lock attempts not observed; retaining $T"; exit 1; }
+: > "$barrier/go"
+finish_controller "$rd1"; finish_controller "$rd2"
+[ ! -d "$T/run/geely-csa.lock" ] || { echo "FATAL: T controller EXIT did not release lock; retaining $T"; exit 1; }
 cat "$rd1/result.txt" 2>/dev/null > "$TRACES/T1.txt"; cat "$rd2/result.txt" 2>/dev/null > "$TRACES/T2.txt"
 # count writers = result files that acquired the lock AND issued a SWITCH
-writers=$(grep -l 'LOCK acquired' "$TRACES/T1.txt" "$TRACES/T2.txt" 2>/dev/null | wc -l | tr -d ' ')
-refused=$( { grep -lE 'another controller holds the lock' "$TRACES/T1.txt" "$TRACES/T2.txt" 2>/dev/null; echo "$s1" | grep -q 'appears to be running' && echo startlvl1; echo "$s2" | grep -q 'appears to be running' && echo startlvl2; } | wc -l | tr -d ' ')
-echo "   writers(lock-acquired)=$writers  refused=$refused"; grep -E 'LOCK acquired|another controller|SWITCH->1 ' "$TRACES/T1.txt" "$TRACES/T2.txt" 2>/dev/null | sed 's/^/ | /'
-chk "T exactly one controller acquired the lock (one writer)" "[ \"$writers\" = 1 ]"
-chk "T the other was refused (start-level or _run lock)" "[ \"$refused\" -ge 1 ]"
+writers=$(grep -l 'SWITCH->1 backend_rc=' "$TRACES/T1.txt" "$TRACES/T2.txt" 2>/dev/null | wc -l | tr -d ' ')
+refused=$(grep -l 'another controller holds the lock' "$TRACES/T1.txt" "$TRACES/T2.txt" 2>/dev/null | wc -l | tr -d ' ')
+passed=$(find "$barrier" -name 'passed-*' -type f | wc -l | tr -d ' ')
+barrier_failed=$(find "$barrier" -name 'FAILED-*' -type f | wc -l | tr -d ' ')
+echo "   attempts=$attempts passed=$passed barrier_failed=$barrier_failed writers(switch-issued)=$writers refused=$refused"; grep -E 'LOCK acquired|another controller|SWITCH->1 ' "$TRACES/T1.txt" "$TRACES/T2.txt" 2>/dev/null | sed 's/^/ | /'
+chk "T both controllers reached real mkdir without barrier failure" "[ \"$attempts\" = 2 ] && [ \"$passed\" = 2 ] && [ \"$barrier_failed\" = 0 ]"
+chk "T exactly one controller issued a switch" "[ \"$writers\" = 1 ]"
+chk "T the other was refused at the controller lock" "[ \"$refused\" = 1 ]"
+chk "T winner completed same-band and restored healthy channel6" "grep -q 'SAME_OK=1.*final_real_chan=\[6\] healthy=y' '$TRACES/T1.txt' '$TRACES/T2.txt'"
 echo
 
 echo "############ N (portability): head/tr absent (toolbox has neither) -> controller must still work ############"

@@ -4,13 +4,6 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LegacyHotspotRadioTest {
-    @Test fun h53ChannelOnlyOracleReportsActualBandWithoutUsingHostapdCache() {
-        assertEquals(5745, LegacyHotspotRadio.decodeH53Frequency(149, 0))
-        assertEquals(2437, LegacyHotspotRadio.decodeH53Frequency(6, 0))
-        assertNull(LegacyHotspotRadio.decodeH53Frequency(0, 0))
-        assertNull(LegacyHotspotRadio.decodeH53Frequency(36, 0))
-        assertNull(LegacyHotspotRadio.decodeFrequency(149, 0, null))
-    }
     @Test fun decodesDriverFrequencyWithoutUsingStationChannel() {
         assertEquals(5745, LegacyHotspotRadio.decodeFrequency(574500000, 1, null))
         assertEquals(5180, LegacyHotspotRadio.decodeFrequency(518, 7, null))

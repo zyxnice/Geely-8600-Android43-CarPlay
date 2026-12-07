@@ -2029,14 +2029,6 @@ class CarPlayController(
             }
         } else null
         if (isStaleWirelessRun(generation)) throw IOException("Wireless hotspot start cancelled")
-        var fiveGhzResult: String? = null
-        if (factoryAp != null) {
-            fiveGhzResult = com.shilapi.xcertplay.compat.GeelyFiveGhzPreparation.prepare(appContext) {
-                isStaleWirelessRun(generation)
-            }
-            connectionDiagnostic("factory AP 5GHz preparation=$fiveGhzResult")
-        }
-        if (isStaleWirelessRun(generation)) throw IOException("Wireless hotspot start cancelled")
         if (factoryAp == null && hotspotMode == WirelessHotspotMode.MANUAL &&
             com.shilapi.xcertplay.network.CarHotspotStatus.isEnabled(appContext) == false
         ) {
@@ -2064,29 +2056,7 @@ class CarPlayController(
             HOTSPOT_START_TIMEOUT_MILLIS
         }
         return try {
-            var info = manager.start(timeoutMillis)
-            if (fiveGhzResult != null) {
-                // An unavailable helper dispatched NO command. Still require a live AP and radio
-                // before preserving the original hotspot; never label an unknown state as fallback.
-                if (isStaleWirelessRun(generation)) throw IOException("Wireless hotspot start cancelled")
-                if (CarHotspotTools.readState(appContext) != com.shilapi.xcertplay.network.CarHotspotState.ENABLED)
-                    throw IOException("Cannot confirm the current Geely hotspot state")
-                // Private CSA and WEXT may report different channels. Use the completed root wl
-                // observation for iAP2 too; WEXT remains diagnostic, never a second success gate.
-                info = com.shilapi.xcertplay.network.GeelyFactoryHotspot.radioFromPreparation(info, fiveGhzResult)
-                val frequencyMHz = info.frequencyMHz
-                if (frequencyMHz == null || info.channel <= 0)
-                    throw IOException("Cannot confirm the current Geely hotspot radio state")
-                if (frequencyMHz < 5_000) {
-                    mainHandler.post {
-                        if (!isStaleWirelessRun(generation)) android.widget.Toast.makeText(
-                            appContext, com.shilapi.xcertplay.shared.R.string.geely_fiveghz_fallback,
-                            android.widget.Toast.LENGTH_LONG,
-                        ).show()
-                    }
-                }
-            }
-            info
+            manager.start(timeoutMillis)
         } catch (failure: Exception) {
             if (hotspot === manager) hotspot = null
             closeBestEffort(hotspotMode.name) { manager.close() }

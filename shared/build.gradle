@@ -46,25 +46,6 @@ abstract class PackageGeelyForensicsHelper extends DefaultTask {
             java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 }
-abstract class PackageGeelyFiveGhzHelper extends DefaultTask {
-    @InputDirectory
-    @PathSensitive(PathSensitivity.RELATIVE)
-    abstract DirectoryProperty getDexDirectory()
-
-    @OutputDirectory
-    abstract DirectoryProperty getOutputDirectory()
-
-    @TaskAction
-    void packageHelper() {
-        def source = new File(dexDirectory.get().asFile, 'classes.dex')
-        def bytes = source.bytes
-        if (bytes.length < 8 || !Arrays.equals(Arrays.copyOf(bytes, 8), 'dex\n035\u0000'.getBytes('US-ASCII')))
-            throw new GradleException('5GHz helper must be DEX035')
-        def destination = new File(outputDirectory.get().asFile, 'geely-fiveghz/helper.dex')
-        destination.parentFile.mkdirs()
-        java.nio.file.Files.copy(source.toPath(), destination.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
-    }
-}
 android {
     namespace = 'com.shilapi.xcertplay.shared'
     compileSdk = 37
@@ -211,47 +192,6 @@ def packageGeelyForensicsHelper = tasks.register('packageGeelyForensicsHelper', 
 androidComponents.onVariants(androidComponents.selector().withBuildType('geelyUsb')) { variant ->
     variant.sources.assets.addGeneratedSourceDirectory(packageGeelyForensicsHelper) { it.outputDirectory }
 }
-// Separate API18 helper for pre-session 5GHz. Existing USB/forensics assets stay byte-identical.
-def fiveGhzClasses = layout.buildDirectory.dir('intermediates/geelyFiveGhzHelper/classes')
-def fiveGhzDex = layout.buildDirectory.dir('intermediates/geelyFiveGhzHelper/dex')
-def fiveGhzAssets = layout.buildDirectory.dir('generated/geelyFiveGhzHelper/assets')
-def compileGeelyFiveGhzHelper = tasks.register('compileGeelyFiveGhzHelper', JavaCompile) {
-    source files('src/main/java/com/shilapi/xcertplay/compat/GeelyFiveGhzHelper.java',
-            'src/main/java/com/shilapi/xcertplay/compat/GeelyFiveGhzPolicy.java')
-    classpath = files()
-    options.bootstrapClasspath = files(geelyAndroidJar)
-    options.encoding = 'UTF-8'
-    sourceCompatibility = '1.8'
-    targetCompatibility = '1.8'
-    destinationDirectory = fiveGhzClasses
-}
-def dexGeelyFiveGhzHelper = tasks.register('dexGeelyFiveGhzHelper', JavaExec) {
-    dependsOn compileGeelyFiveGhzHelper
-    classpath = files(new File(geelySdkDirectory, "build-tools/${android.buildToolsVersion}/lib/d8.jar"))
-    mainClass = 'com.android.tools.r8.D8'
-    inputs.dir(fiveGhzClasses)
-    inputs.file(geelyAndroidJar)
-    outputs.dir(fiveGhzDex)
-    doFirst {
-        fiveGhzDex.get().asFile.mkdirs()
-        args = ['--min-api', '18', '--lib', geelyAndroidJar.absolutePath,
-                '--output', fiveGhzDex.get().asFile.absolutePath]
-        def classFiles = []
-        fiveGhzClasses.get().asFile.eachFileRecurse(groovy.io.FileType.FILES) {
-            if (it.name.endsWith('.class')) classFiles.add(it.absolutePath)
-        }
-        args += classFiles.sort()
-    }
-}
-def packageGeelyFiveGhzHelper = tasks.register('packageGeelyFiveGhzHelper', PackageGeelyFiveGhzHelper) {
-    dependsOn dexGeelyFiveGhzHelper
-    dexDirectory = fiveGhzDex
-    outputDirectory = fiveGhzAssets
-}
-androidComponents.onVariants(androidComponents.selector().withBuildType('geelyUsb')) { variant ->
-    variant.sources.assets.addGeneratedSourceDirectory(packageGeelyFiveGhzHelper) { it.outputDirectory }
-}
-
 dependencies {
     compileOnly libs.androidx.annotation
     implementation libs.bouncycastle

@@ -1,4 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="geely_fiveghz_fallback">5GHz 暂未就绪，继续使用当前 2.4GHz 热点连接 CarPlay。</string>
-</resources>

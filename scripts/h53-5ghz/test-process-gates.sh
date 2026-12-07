@@ -123,6 +123,56 @@ EOF
 runcase; sed 's/^/   | /' "$T/out"
 chk "G8 stale clear REFUSED (ambiguous netd)" "grep -q REFUSED '$T/out'"
 
+echo "--- G9: actual H53 timeout/hostapd_cli command pattern is not a daemon candidate ---"
+reset_proc; mkproc 11 '11 (hostapd) Z 22 0 0'; mkproc 22 '22 (netd) S 1 0 0'; mkproc 8477 '8477 (busybox) S 1 0 0'
+setps 'PID USER COMMAND' '11 root /system/bin/hostapd -e /data/misc/wifi/entropy.bin /data/misc/wifi/hostapd.conf' '22 root /system/bin/netd' '8477 root /system/bin/busybox timeout -t 6 -s 9 /system/bin/hostapd_cli -p /data/misc/wifi/hostapd -i wlan0 status' '8478 root /system/bin/busybox grep hostapd' '8479 root /system/bin/busybox timeout -t 6 -s 9 /system/bin/hostapd' '8480 root /system/bin/busybox grep netd'
+hdr
+cat >> "$T/case.sh" <<EOF
+run_to() { shift; case "\$*" in *ps*) cat "$T/pstable";; esac; return 0; }
+scan_ps; echo "daemon_pids=\$(hostapd_pids)"
+case "\$(hostapd_pids)" in 11) echo EXACT_DAEMON ;; *) echo EXTRA_CANDIDATE ;; esac
+if stale_clear_warranted >/dev/null 2>&1; then echo APPROVED; else echo REFUSED; fi
+EOF
+runcase; sed 's/^/   | /' "$T/out"
+chk "G9 only the actual hostapd is a candidate" "grep -q '^EXACT_DAEMON$' '$T/out'"
+chk "G9 known zombie recovery is not blocked by hostapd_cli timeout monitor" "grep -q APPROVED '$T/out'"
+
+echo "--- G10: daemon spellings, CLI names and similarly named tools remain distinct ---"
+for daemon in hostapd '[hostapd]' /system/bin/hostapd; do
+  reset_proc; mkproc 11 '11 (hostapd) Z 22 0 0'; mkproc 22 '22 (netd) S 1 0 0'
+  setps 'PID USER COMMAND' "11 root $daemon" '22 root /system/bin/netd' '33 root /system/bin/hostapd_cli status' '34 root netd-helper' '35 root /system/bin/hostapd-debug'
+  hdr
+  cat >> "$T/case.sh" <<EOF
+run_to() { shift; case "\$*" in *ps*) cat "$T/pstable";; esac; return 0; }
+scan_ps; echo "daemon_pids=\$(hostapd_pids) netd=\$(verified_netd_pid)"
+if stale_clear_warranted >/dev/null 2>&1; then echo APPROVED; else echo REFUSED; fi
+EOF
+  runcase; sed 's/^/   | /' "$T/out"
+  chk "G10 exact daemon spelling $daemon and verified parent" "grep -q '^daemon_pids=11 netd=22$' '$T/out' && grep -q APPROVED '$T/out'"
+done
+
+echo "--- G11: host fixture USER/PID/PPID/NAME column order remains supported ---"
+reset_proc; mkproc 11 '11 (hostapd) Z 22 0 0'; mkproc 22 '22 (netd) S 1 0 0'
+setps 'USER PID PPID NAME' 'wifi 11 22 hostapd' 'root 22 1 netd' 'root 33 1 /system/bin/busybox grep hostapd'
+hdr
+cat >> "$T/case.sh" <<EOF
+run_to() { shift; case "\$*" in *ps*) cat "$T/pstable";; esac; return 0; }
+if stale_clear_warranted >/dev/null 2>&1; then echo APPROVED; else echo REFUSED; fi
+EOF
+runcase
+chk "G11 valid fixture daemon identities still warrant recovery" "grep -q APPROVED '$T/out'"
+
+echo "--- G12: unknown command header refuses health and stale cleanup ---"
+setps 'PID USER UNKNOWN' '11 root hostapd' '22 root netd'
+hdr
+cat >> "$T/case.sh" <<EOF
+run_to() { shift; case "\$*" in *ps*) cat "$T/pstable";; esac; return 0; }
+if stale_clear_warranted >/dev/null 2>&1; then echo APPROVED; else echo REFUSED; fi
+echo "live=\$(hostapd_live && echo y || echo n)"
+EOF
+runcase
+chk "G12 unknown column format refuses" "grep -q REFUSED '$T/out' && grep -q 'live=n' '$T/out'"
+
 echo "=================================================="
 echo "process-gate RESULT: PASS=$PASS FAIL=$FAILN"
 [ "$FAILN" -eq 0 ]

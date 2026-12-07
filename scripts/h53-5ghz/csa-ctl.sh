@@ -95,17 +95,25 @@ scan_ps() {
   [ -n "$PS_RAW" ] || PS_RC=1
   return 0
 }
-# ALL pids whose ps line matches the regex (first all-digit field per line; busybox/toolbox column-order safe)
-_pids_matching() { echo "$PS_RAW" | "$H53_BB" awk -v re="$1" '$0 ~ re {for(i=1;i<=NF;i++) if($i ~ /^[0-9]+$/){print $i; break}}'; }
-hostapd_pids() { _pids_matching "[h]ostapd"; }
-netd_pid()     { _pids_matching "[n]etd" | "$H53_BB" awk 'NR==1{print}'; }
+# Match only the declared command column, never arguments: H53's BusyBox timeout monitors retain
+# hostapd_cli in argv, and grep/awk can also mention daemon names. Unknown headers yield no candidates
+# so health/verified ownership fail closed. The live H53 header is PID USER COMMAND; host test fixtures
+# also exercise a different declared column order without assuming old toolbox layouts are identical.
+_pids_matching() {
+  echo "$PS_RAW" | "$H53_BB" awk -v re="$1" '
+    NR==1 {for(i=1;i<=NF;i++){h=toupper($i); if(h=="PID")p=i; if(h=="COMMAND"||h=="CMD"||h=="NAME")c=i} next}
+    p && c && $p ~ /^[0-9]+$/ && $c ~ re {print $p}'
+}
+hostapd_pids() { _pids_matching '^(/system/bin/)?[h]ostapd$|^[[][h]ostapd[]]$'; }
+netd_pids()    { _pids_matching '^(/system/bin/)?[n]etd$|^[[][n]etd[]]$'; }
+netd_pid()     { netd_pids | "$H53_BB" awk 'NR==1{print}'; }
 # Resolve netd's pid AND prove its identity: exactly one ps match, readable /proc stat whose comm is
 # (netd), not a zombie. Prints the verified pid (rc0) or nothing (rc1) on unknown/ambiguous/mismatch.
 # (A hostapd zombie's PPID must match a PROVEN netd before we trust netd ownership — a name-only ps match,
 # a missing stat, a mismatched comm, or two "netd" matches must NOT count as proof.)
 verified_netd_pid() {
   _cnt=0; _vp=""
-  for _c in $(_pids_matching "[n]etd"); do _cnt=$(( _cnt + 1 )); _vp="$_c"; done
+  for _c in $(netd_pids); do _cnt=$(( _cnt + 1 )); _vp="$_c"; done
   [ "$_cnt" = 1 ] || { return 1; }
   _vl=$("$H53_BB" awk 'NR==1{print; exit}' "$H53_PROC/$_vp/stat" 2>/dev/null)
   [ -n "$_vl" ] || return 1

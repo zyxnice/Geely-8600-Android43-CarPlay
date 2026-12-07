@@ -546,7 +546,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 override fun handleOnBackPressed() {
                     if (homePhonePicker.visible) {
                         homePhonePicker.cancel()
-                    } else if (connectingView?.diagnosticsVisible == true && !shouldRevealProjection()) {
+                    } else if (connectingView?.diagnosticsVisible == true) {
                         connectingView?.closeDiagnostics()   // B diagnostics pane: Back returns to the status
                     } else if (menuOpen) {
                         if (safeAreaEditorActive) closeSafeAreaEditor() else cancelSettingsEdits()
@@ -4344,13 +4344,15 @@ class CarPlayHostActivity : ComponentActivity() {
      *  - AND the settings menu is not open (editing settings must not hide/reveal the home or flip bars),
      *  - AND the user is not holding the home (manual return-home keeps the home even while ready),
      *  - AND this is not the idle home.
-     *  - AND this Activity is resumed, with neither an inline phone picker nor its settings sub-page open.
+     *  - AND this Activity is resumed, with neither an inline phone picker, the 诊断说明 pane nor its
+     *    settings sub-page open (closing the pane re-evaluates once, like closing settings).
      * A first MAIN frame is NECESSARY but not SUFFICIENT: it never overrides settings/manual-home. Closing
      * settings (menuOpen -> false) re-evaluates and reveals exactly once if the same session is still ready.
      */
     private fun shouldRevealProjection(): Boolean =
         activityResumed && !homeIdle && !menuOpen && settingsPageSession == null &&
-            !homePhonePicker.visible && !userHoldingHome && sink?.mainVideoReady() == true
+            !homePhonePicker.visible && connectingView?.overlayOpen != true && !userHoldingHome &&
+            sink?.mainVideoReady() == true
 
     /** Selection changes reconnect only after the user requested a connection/switch, never on browsing. */
     private fun onHomePhoneSelected(connectAfterSelection: Boolean) {
@@ -4900,6 +4902,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 // The visible home rail must share the in-host switch/old-owner drain gate with diagnostics.
                 switchHostTransport(wireless)
             }
+            view.onDiagnosticsClosed = ::updateDebugOverlays
             shell.setContent(view)
             connectingView = view
             homeShell = shell

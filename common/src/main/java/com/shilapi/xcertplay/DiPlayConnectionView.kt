@@ -17,6 +17,7 @@ import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.SystemClock
 import android.text.SpannableString
+import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.TextPaint
 import android.text.TextUtils
@@ -609,7 +610,10 @@ internal class DiPlayConnectionView(
         rail.show(model.wireless, model.transportEnabled)
         statusPane.bind(model)
         diagPane.bindExtra(model.diagnosticsExtra)
-        if (!model.showDiagnostics && diagnosticsVisible) closeDiagnostics()
+        if (diagnosticsVisible && diagPane.body.visibility == View.VISIBLE) diagPane.bindBody(model.body)
+        // An open 诊断说明 pane belongs to the user: a new state (e.g. connected, which has no 诊断说明 entry)
+        // is bound beneath it but never closes it. The owners hold projection while it is open ([overlayOpen])
+        // and re-evaluate when the user closes it ([onDiagnosticsClosed]).
     }
 
     /** Legacy text-only entry (kept for callers that have no state mapping). */
@@ -679,16 +683,31 @@ internal class DiPlayConnectionView(
     }
 
     fun openDiagnostics() {
+        if (!diagnosticsVisible) diagOpener = findFocus()
+        diagPane.bindBody(model?.body?.takeIf { statusPane.ledeTruncated })
         statusPane.visibility = View.GONE
         diagPane.visibility = View.VISIBLE
         if (!isInTouchMode) diagPane.back.requestFocus()
     }
 
+    private var diagOpener: View? = null
+
+    /** The full description in the 诊断说明 pane (visible only when the status pane cut it). */
+    val diagnosticsBody: TextView get() = diagPane.body
+
     fun closeDiagnostics() {
+        if (!diagnosticsVisible) return
         diagPane.visibility = View.GONE
         statusPane.visibility = View.VISIBLE
-        if (!isInTouchMode) statusPane.diagnosticsButton()?.requestFocus()
+        val back = diagOpener?.takeIf { it.isShown && it.isFocusable }
+            ?: statusPane.diagnosticsButton() ?: statusPane.firstAction()
+        diagOpener = null
+        if (!isInTouchMode) back?.requestFocus()
+        onDiagnosticsClosed?.invoke()
     }
+
+    /** The user closed the 诊断说明 pane (its back control, Esc or Back): the owner re-evaluates entry once. */
+    var onDiagnosticsClosed: (() -> Unit)? = null
 
     /** True while the user is looking at the 诊断说明 pane or the picker (owners keep the home for them). */
     val overlayOpen: Boolean get() = phonePickerVisible || diagnosticsVisible
@@ -948,7 +967,20 @@ internal class DiPlayStatusPane(context: Context, private val openDiagnostics: (
     val lede = context.bText("", 24f, 400, DiPlayB.Label2, 1.5f).apply {
         ellipsize = TextUtils.TruncateAt.END
         maxWidth = dp(720)
+        // Only when the description does not fit its room (large font, long real error) does it end in
+        // "… 更多" and become a control: touch or D-pad opens the full text in the 诊断说明 pane.
+        setOnClickListener { openDiagnostics() }
+        isClickable = false
+        isFocusable = false
+        setOnFocusChangeListener { _, _ -> this@DiPlayStatusPane.invalidate() }
     }
+    private var fullBody = ""
+    private var fitKey: String? = null
+    private val ring = RectF()
+
+    /** The description is cut to its room: [lede] ends in "… 更多" and the full text is in 诊断说明. */
+    var ledeTruncated = false
+        private set
     val phoneRow = DiPlayPhoneRow(context)
     val actions = DiPlayActionRow(context)
     val diagram = DiPlayDiagramView(context)
@@ -978,7 +1010,11 @@ internal class DiPlayStatusPane(context: Context, private val openDiagnostics: (
     fun bind(model: DiPlayHomeModel) {
         if (title.text.toString() != model.title) title.text = model.title
         val body = model.body.orEmpty()
-        if (lede.text.toString() != body) lede.text = body
+        if (fullBody != body) {
+            fullBody = body
+            fitKey = null
+            showLede(body, truncated = false)
+        }
         lede.visibility = if (body.isEmpty()) View.GONE else View.VISIBLE
         val phone = model.phone
         phoneRow.visibility = if (phone == null) View.GONE else View.VISIBLE
@@ -1022,6 +1058,8 @@ internal class DiPlayStatusPane(context: Context, private val openDiagnostics: (
         val h: Int
         if (unbounded) {
             lede.maxLines = Int.MAX_VALUE
+            if (ledeTruncated) showLede(fullBody, truncated = false)
+            fitKey = null
             lede.measure(atMost(textW), free)
             val ledeH = if (lede.visibility == View.VISIBLE) dp(14) + lede.measuredHeight else 0
             h = dp(40) + fixed + ledeH + dp(36) + (if (stacked) dp(32) + visual.measuredHeight else 0)
@@ -1031,7 +1069,7 @@ internal class DiPlayStatusPane(context: Context, private val openDiagnostics: (
             val room = innerH - fixed - dp(14)
             val line = (lede.textSize * 1.5f)
             lede.maxLines = max(1, (room / line).toInt())
-            lede.measure(atMost(textW), atMost(max(room, line.roundToInt())))
+            fitLede(atMost(textW), atMost(max(room, line.roundToInt())))
             // .col-visual centres its column and may overflow into the panel padding (failed at 590:
             // 394 in 386). Only when it would not fit the whole panel does the drawing go, before the
             // status and the steps (they carry real state).
@@ -1044,6 +1082,62 @@ internal class DiPlayStatusPane(context: Context, private val openDiagnostics: (
             }
         }
         setMeasuredDimension(w, h)
+    }
+
+    private fun showLede(text: CharSequence, truncated: Boolean) {
+        lede.text = text
+        ledeTruncated = truncated
+        lede.isClickable = truncated
+        lede.isFocusable = truncated
+        lede.contentDescription = if (truncated) fullBody else null
+    }
+
+    /**
+     * Measures [lede] in its room. When the whole description does not fit, it shows the longest prefix
+     * that still fits followed by "… 更多" (measured with the real TextView, so the cut matches its line
+     * breaking on every API level). The result is cached for the same text, room and font size.
+     */
+    private fun fitLede(widthSpec: Int, heightSpec: Int) {
+        val key = "${lede.maxLines}|$widthSpec|$heightSpec|${lede.textSize}|$fullBody"
+        if (key == fitKey) { lede.measure(widthSpec, heightSpec); return }
+        fitKey = key
+        showLede(fullBody, truncated = false)
+        lede.measure(widthSpec, heightSpec)
+        if (!ledeOverflows()) return
+        val more = context.getString(R.string.diplay_b_more)
+        fun withMore(end: Int): CharSequence {
+            var cut = end
+            if (cut in 1 until fullBody.length && Character.isLowSurrogate(fullBody[cut])) cut--
+            return SpannableStringBuilder(fullBody.substring(0, cut).trimEnd()).append("… ").also {
+                val start = it.length
+                it.append(more)
+                it.setSpan(ForegroundColorSpan(DiPlayB.BlueText), start, it.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+        var lo = 0
+        var hi = fullBody.length - 1
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            showLede(withMore(mid), truncated = true)
+            lede.measure(widthSpec, heightSpec)
+            if (ledeOverflows()) hi = mid - 1 else lo = mid
+        }
+        showLede(withMore(lo), truncated = true)
+        lede.measure(widthSpec, heightSpec)
+    }
+
+    private fun ledeOverflows(): Boolean {
+        val layout = lede.layout ?: return false
+        return layout.lineCount > lede.maxLines || layout.getEllipsisCount(layout.lineCount - 1) > 0
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        super.dispatchDraw(canvas)
+        if (lede.isFocused && !isInTouchMode && lede.visibility == View.VISIBLE) {
+            ring.set((lede.left - dp(12)).toFloat(), (lede.top - dp(6)).toFloat(),
+                (lede.right + dp(12)).toFloat(), (lede.bottom + dp(6)).toFloat())
+            DiPlayB.drawFocusRing(canvas, ring, dp(14).toFloat(), density)
+        }
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -1569,6 +1663,8 @@ internal class DiPlayDiagPane(context: Context, onBack: () -> Unit) : LinearLayo
         gravity = Gravity.CENTER_VERTICAL
     }
     private var extra: DiPlayPillButton? = null
+    /** Full text of the current description (status pane `.lede`), shown when the pane had to cut it. */
+    val body: TextView = context.bText("", 24f, 400, DiPlayB.Label, 1.5f)
 
     init {
         orientation = VERTICAL
@@ -1584,6 +1680,9 @@ internal class DiPlayDiagPane(context: Context, onBack: () -> Unit) : LinearLayo
             Triple(DiPlayGlyph.RETRY, R.string.diplay_b_diag_retry_title, R.string.diplay_b_diag_retry_body),
         )
         val grid = LinearLayout(context).apply { orientation = VERTICAL }
+        // The current description in full, only when the status pane had to cut it (see bindBody).
+        grid.addView(body, LayoutParams(-1, -2).apply { bottomMargin = dp(22) })
+        body.visibility = View.GONE
         items.chunked(2).forEachIndexed { rowIndex, pair ->
             val row = LinearLayout(context).apply { orientation = HORIZONTAL }
             pair.forEachIndexed { i, (glyph, h, p) ->
@@ -1611,6 +1710,11 @@ internal class DiPlayDiagPane(context: Context, onBack: () -> Unit) : LinearLayo
             addView(context.bText(context.getString(body), 22f, 400, DiPlayB.Label2, 1.45f),
                 LayoutParams(-1, -2).apply { topMargin = dp(4) })
         }, LayoutParams(0, -2, 1f).apply { marginStart = dp(16) })
+    }
+
+    fun bindBody(text: String?) {
+        if (body.text.toString() != text.orEmpty()) body.text = text.orEmpty()
+        body.visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
     }
 
     /** Diagnostics builds: the existing advanced connection panel is reached from here. */

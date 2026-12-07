@@ -384,7 +384,10 @@ class DiPlayActivity : ComponentActivity() {
         )).apply { setBackgroundColor(BG) }
         if (page == "home") {
             pageScroll = null
-            connectionView = DiPlayConnectionView(this, ::selectTransport).also { root.setContent(it) }
+            connectionView = DiPlayConnectionView(this, ::selectTransport).also {
+                it.onDiagnosticsClosed = ::refreshStatus
+                root.setContent(it)
+            }
         } else {
             root.setContent(settings())
         }
@@ -1976,13 +1979,13 @@ class DiPlayActivity : ComponentActivity() {
     )
 
     /**
-     * Deferred-entry coordinator. While settings or the phone picker overlay an active session, arm
+     * Deferred-entry coordinator. While settings, the phone picker or 诊断说明 overlay an active session, arm
      * and wait. Once they close (back on the plain home) and the CURRENT session is genuinely video
      * ready, enter CarPlay exactly once. A stopped/stopping session disarms. Called from refreshStatus.
      */
     private fun updateDeferredCarPlayReentry() {
         val liveSession = CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isStopping()
-        val overlayOpen = page == "settings" || connectionView?.phonePickerVisible == true
+        val overlayOpen = page == "settings" || connectionView?.overlayOpen == true   // picker or 诊断说明
         val currentSession = CarPlayBackgroundSession.sessionToken()
         when (DeferredReentry.decide(
             liveSession = liveSession,

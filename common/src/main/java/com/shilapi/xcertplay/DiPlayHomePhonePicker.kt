@@ -40,9 +40,20 @@ internal class DiPlayHomePhonePicker(
     private var shownContent: View? = null
     var visible = false
         private set
-    /** The last real lookup for the current backend returned no paired phone (home shows 先添加一台 iPhone). */
-    var knownEmpty = false
-        private set
+    /** Backend (true = car Bluetooth) whose last real lookup returned no paired phone, or null. */
+    private var emptyBackend: Boolean? = null
+
+    /**
+     * The last real lookup for the CURRENT backend returned no paired phone (home shows 先添加一台 iPhone).
+     * The result belongs to the backend it was looked up on: once the saved backend differs (e.g. changed in
+     * settings while the Host stayed on USB and was not recreated) it is void, and the home offers the phone
+     * row again so the next tap runs a real lookup on the new backend.
+     */
+    val knownEmpty: Boolean get() {
+        val current = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(activity)
+        if (emptyBackend != null && emptyBackend != current) emptyBackend = null
+        return emptyBackend == current
+    }
     private val bluetoothPermission = activity.registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
@@ -140,7 +151,7 @@ internal class DiPlayHomePhonePicker(
     /** 前往原车蓝牙 / 配对其他设备: pairing stays an explicit user action in the OEM launcher or system settings. */
     fun openPairing() {
         val geely = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(activity)
-        knownEmpty = false
+        emptyBackend = null
         if (visible) cancel()
         val intent = if (geely) Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
             else Intent(Settings.ACTION_BLUETOOTH_SETTINGS)
@@ -153,7 +164,7 @@ internal class DiPlayHomePhonePicker(
         val entries = phones.filter { it.address.isNotBlank() }
             .map { it.copy(name = it.name.trim().ifBlank { activity.getString(R.string.paired_device) }) }
             .sortedBy { it.name.lowercase(Locale.ROOT) }
-        knownEmpty = entries.isEmpty()
+        emptyBackend = if (entries.isEmpty()) geely else null
         if (entries.isEmpty()) {
             showMessage(activity.getString(if (geely) R.string.geely_bt_picker_empty_message
                 else R.string.on_your_iphone_open_settings_bluetooth_and_pair_with_the_c))

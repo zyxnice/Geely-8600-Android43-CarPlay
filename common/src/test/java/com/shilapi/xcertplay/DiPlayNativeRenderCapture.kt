@@ -153,6 +153,44 @@ class DiPlayNativeRenderCapture {
         capture("home-failed-largefont-590", h.shell, 590, reference = "home-failed-wifi-590")
     }
 
+    /** CarPlayHostActivity's real failed body for an unconfirmed car-Bluetooth data path ("$reason。$advice"). */
+    private val realLongFailure get() = "原厂蓝牙数据通路未建立。" + ConnectionRecoveryAdvice.forFailure(
+        "H52 ANW connection not confirmed before timeout or cancellation", true).chinese
+
+    private fun largeFailedHome(height: Int, body: String? = null): Home {
+        val app = RuntimeEnvironment.getApplication()
+        val large = app.createConfigurationContext(Configuration(app.resources.configuration).apply { fontScale = 1.3f })
+        val h = home(large)
+        val m = model("failed", true, large)
+        h.view.show(if (body == null) m else DiPlayHomeModel(m.state, m.wireless, m.status, m.title, body, m.phone,
+            m.actions, m.steps))
+        h.shell.measure(View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        h.shell.layout(0, 0, 1920, height)
+        return h
+    }
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun homeFailedLargeFont720() =
+        capture("home-failed-largefont-720", largeFailedHome(720).shell, 720, reference = "none")
+
+    /** The cut description's 更多 (the user's touch path) opens the full text in 诊断说明. */
+    private fun fullTextShot(name: String, height: Int, body: String? = null) {
+        val h = largeFailedHome(height, body)
+        check(h.view.statusPane.ledeTruncated) { "the large-font description should be cut at $height" }
+        check(h.view.statusPane.lede.performClick())
+        capture(name, h.shell, height, reference = if (height == 590) "diag-590" else "none")
+    }
+
+    @Test fun diagnosticsFullTextLargeFont590() = fullTextShot("diag-fulltext-largefont-590", 590)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun diagnosticsFullTextLargeFont720() = fullTextShot("diag-fulltext-largefont-720", 720, realLongFailure)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun homeFailedLongRealLargeFont720() =
+        capture("home-failed-longreal-largefont-720", largeFailedHome(720, realLongFailure).shell, 720, reference = "none")
+
     private fun pickerShot(name: String, long: Boolean) {
         val h = home()
         h.view.show(model("idle"))

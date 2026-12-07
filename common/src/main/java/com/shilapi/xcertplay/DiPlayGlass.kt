@@ -25,6 +25,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import com.shilapi.xcertplay.host.R
 import java.lang.ref.WeakReference
+import java.util.concurrent.CancellationException
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlin.math.abs
@@ -32,6 +33,31 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+
+/**
+ * Cancellation of background glass work. The long loops (environment pixels, blurs, downsample, glass rows,
+ * shadow) poll it between rows/passes and stop there by throwing [CancellationException], so released or
+ * resized work ends within one row instead of finishing a whole stale build on the single worker. A single
+ * BitmapFactory decode / Skia draw cannot be interrupted: the check right after it is the boundary.
+ */
+internal class DiPlayGlassToken {
+    @Volatile var cancelled = false
+        private set
+
+    fun cancel() { if (this !== NONE) cancelled = true }
+
+    fun check(stage: String) {
+        probe?.invoke(this, stage)
+        if (cancelled) throw CancellationException("glass work cancelled at $stage")
+    }
+
+    companion object {
+        /** Never cancelled: direct calls (golden tests). */
+        val NONE = DiPlayGlassToken()
+        /** Test seam only: observes every checkpoint (it may block or throw to model a slow or failing step). */
+        @Volatile var probe: ((DiPlayGlassToken, String) -> Unit)? = null
+    }
+}
 
 /**
  * Pixel port of the approved mac-b-refined glass.js `renderGlass` (scripts/appleui-material/glass.js,
@@ -77,14 +103,14 @@ internal object DiPlayGlassKit {
     private const val LY = -0.94f
 
     /** Builds the four source levels from opaque RGB bytes, mirroring glass.js buildEnvironment. */
-    fun buildEnvironment(rgb: ByteArray, w: Int, h: Int): Environment {
+    fun buildEnvironment(rgb: ByteArray, w: Int, h: Int, token: DiPlayGlassToken = DiPlayGlassToken.NONE): Environment {
         require(rgb.size == w * h * 3)
         val sharp = Source(rgb, w, h, 1)
-        val light = Source(blur(rgb, w, h, 2, 2), w, h, 1)
-        val half = downsample(rgb, w, h, 2)
+        val light = Source(blur(rgb, w, h, 2, 2, token), w, h, 1)
+        val half = downsample(rgb, w, h, 2, token)
         val (w2, h2) = (w + 1) / 2 to (h + 1) / 2
-        val medium = Source(blurFixed(half.copyOf(), w2, h2, 3, 3), w2, h2, 2)   // sigma ≈ 7 px
-        val heavy = Source(blurFixed(half, w2, h2, 6, 3), w2, h2, 2)             // sigma ≈ 13 px
+        val medium = Source(blurFixed(half.copyOf(), w2, h2, 3, 3, token), w2, h2, 2)   // sigma ≈ 7 px
+        val heavy = Source(blurFixed(half, w2, h2, 6, 3, token), w2, h2, 2)             // sigma ≈ 13 px
         return Environment(w, h, sharp, light, medium, heavy)
     }
 
@@ -96,20 +122,27 @@ internal object DiPlayGlassKit {
     }
 
     // Fixed-point (8 fractional bits) separable box blur, one channel at a time to bound memory.
-    private fun blur(rgb: ByteArray, w: Int, h: Int, r: Int, passes: Int): ByteArray {
-        val fixed = IntArray(w * h * 3) { (rgb[it].toInt() and 0xff) shl 8 }
-        return blurFixed(fixed, w, h, r, passes)
+    private fun blur(rgb: ByteArray, w: Int, h: Int, r: Int, passes: Int, token: DiPlayGlassToken): ByteArray {
+        val fixed = IntArray(w * h * 3)
+        for (y in 0 until h) {
+            token.check("blur")
+            for (i in y * w * 3 until (y + 1) * w * 3) fixed[i] = (rgb[i].toInt() and 0xff) shl 8
+        }
+        return blurFixed(fixed, w, h, r, passes, token)
     }
 
-    private fun blurFixed(fixed: IntArray, w: Int, h: Int, r: Int, passes: Int): ByteArray {
+    // Polls [token] once per row / column, outside the per-pixel loops.
+    private fun blurFixed(fixed: IntArray, w: Int, h: Int, r: Int, passes: Int, token: DiPlayGlassToken): ByteArray {
         val out = ByteArray(w * h * 3)
         val a = IntArray(w * h)
         val b = IntArray(w * h)
         val n = 2 * r + 1
         for (c in 0 until 3) {
+            token.check("blur")
             for (i in 0 until w * h) a[i] = fixed[i * 3 + c]
             repeat(passes) {
                 for (y in 0 until h) {                                  // horizontal a -> b
+                    token.check("blur")
                     val row = y * w
                     var acc = 0L
                     for (k in -r..r) acc += a[row + k.coerceIn(0, w - 1)]
@@ -119,6 +152,7 @@ internal object DiPlayGlassKit {
                     }
                 }
                 for (x in 0 until w) {                                  // vertical b -> a
+                    token.check("blur")
                     var acc = 0L
                     for (k in -r..r) acc += b[k.coerceIn(0, h - 1) * w + x]
                     for (y in 0 until h) {
@@ -132,11 +166,12 @@ internal object DiPlayGlassKit {
         return out
     }
 
-    private fun downsample(rgb: ByteArray, w: Int, h: Int, f: Int): IntArray {
+    private fun downsample(rgb: ByteArray, w: Int, h: Int, f: Int, token: DiPlayGlassToken): IntArray {
         val w2 = (w + f - 1) / f
         val h2 = (h + f - 1) / f
         val out = IntArray(w2 * h2 * 3)
         for (y in 0 until h2) for (x in 0 until w2) {
+            if (x == 0) token.check("downsample")
             var r = 0
             var g = 0
             var b = 0
@@ -183,7 +218,10 @@ internal object DiPlayGlassKit {
      * Port of renderGlass(cv, env, rect, radius, variant). Returns unpremultiplied ARGB, w*h,
      * for the surface at [x],[y] (top-left in environment coordinates) of size [w]×[h].
      */
-    fun render(env: Environment, x: Float, y: Float, w: Int, h: Int, radius: Float, variantName: String): IntArray {
+    fun render(
+        env: Environment, x: Float, y: Float, w: Int, h: Int, radius: Float, variantName: String,
+        token: DiPlayGlassToken = DiPlayGlassToken.NONE,
+    ): IntArray {
         val v = VARIANTS[variantName] ?: VARIANTS.getValue("panel")
         val out = IntArray(w * h)
         val r = min(radius, min(w / 2f, h / 2f))
@@ -200,6 +238,7 @@ internal object DiPlayGlassKit {
         val tg = v.tint[1]
         val tb = v.tint[2]
         for (j in 0 until h) {
+            token.check("render")
             val py = j + .5f
             val dy = py - cy
             val ady = abs(dy) - hy
@@ -290,17 +329,28 @@ internal class DiPlayShadowSpec(val offsetY: Float, val blur: Float, val spread:
 }
 
 /**
- * Owns the decoded environment and the bounded glass/shadow bitmap cache for one window size. There is
- * one store per process ([shared], application context only), used by every attached shell, so a screen
- * that rebuilds its view tree (DiPlayActivity.render) reuses the environment and the glass instead of
- * decoding and blurring again. Rendering runs on one background thread; results are posted to the main
- * thread. Everything is dropped when the size changes, on [release] (projection revealed, memory trim) and
- * shortly after the last shell detaches, so no stale size survives and at most one environment is resident.
- * A failed decode or render is latched until the next release: it is never retried in a loop.
+ * Owns the decoded environment and the bounded glass/shadow bitmap cache. There is one store per process
+ * ([shared], application context only), used by every attached shell, so a screen that rebuilds its view
+ * tree (DiPlayActivity.render) reuses the environment and the glass instead of decoding and blurring again.
+ * Rendering runs on one background thread; results are posted to the main thread.
+ *
+ * Lifetime: the environment and its glass belong to one [Epoch] (one window size). A size change by the
+ * owning shell (the most recently attached shell that the user can see) cancels that epoch only; shadows do
+ * not depend on the environment and stay until [release]. [release] (projection revealed with no other
+ * visible shell, memory trim, last shell detached) cancels everything. Cancelled work stops at its next
+ * [DiPlayGlassToken] checkpoint, posts nothing and is never latched as a failure; a queued stale task does
+ * not even keep the old environment alive. A real failure is latched until the next release/size change,
+ * so it is never retried from every draw.
  */
 internal class DiPlayGlassStore private constructor(private val context: Context) {
+    private class Epoch {
+        val token = DiPlayGlassToken()
+        @Volatile var env: DiPlayGlassKit.Environment? = null
+    }
+
     private val main = Handler(Looper.getMainLooper())
-    private var env: DiPlayGlassKit.Environment? = null
+    private var epoch = Epoch()
+    private var lifetime = DiPlayGlassToken()   // shadows
     var envBitmap: Bitmap? = null
         private set
     private var envW = 0
@@ -312,60 +362,72 @@ internal class DiPlayGlassStore private constructor(private val context: Context
     private val inFlight = HashSet<String>()
     private val failed = HashSet<String>()
     private var envFailed = false
-    @Volatile private var generation = 0
-    private var users = 0
+    private val users = ArrayList<View>()
 
-    /** Ensures the environment for [w]×[h] design px; returns true when ready. */
+    /**
+     * Ensures the environment for [w]×[h] design px; returns true when ready. Only the owning shell (or
+     * any caller while no user is visible) may switch the size: another visible shell of a different size
+     * keeps its opaque fallback instead of cancelling the owner's legitimate work.
+     */
     fun ensure(w: Int, h: Int, requester: View?): Boolean {
         if (w <= 0 || h <= 0) return false
-        if (w == envW && h == envH && env != null) return true
+        if (w == envW && h == envH && epoch.env != null) return true
         if (w != envW || h != envH) {
-            clear()
+            val owner = owner()
+            if (owner != null && requester !== owner) return false
+            dropEpoch()
             envW = w
             envH = h
         }
         if (envFailed) return false          // latched: the opaque fallback stays until the next release
-        if (requester != null) waitFor("env", requester)
+        if (requester != null) waitFor(ENV, requester)
         if (envLoading) return false
         envLoading = true
-        val request = generation
+        val e = epoch
         val app = context.applicationContext
         executor.execute {
-            if (request != generation) return@execute   // released/resized while queued
-            val result = runCatching { loadEnvironment(app, w, h) }
+            if (e.token.cancelled) return@execute   // released/resized while queued
+            val result = runCatching { loadEnvironment(app, w, h, e.token) }
+            if (result.exceptionOrNull() is CancellationException) return@execute
             main.post {
-                if (request != generation) return@post
+                if (e !== epoch) { result.getOrNull()?.first?.recycle(); return@post }   // never published
                 envLoading = false
                 result.onSuccess { (bitmap, built) ->
                     envBitmap = bitmap
-                    env = built
+                    e.env = built
                 }.onFailure {
                     envFailed = true
                     Log.w(TAG, "Environment unavailable; keeping the opaque fallback", it)
                 }
-                wake("env")
+                wake(ENV)
             }
         }
         return false
     }
 
+    /** True when the environment (ready or loading) is the one for a shell of [w]×[h] design px. */
+    fun serves(w: Int, h: Int): Boolean = w == envW && h == envH
+
     /** Returns the cached glass bitmap or schedules it (the view is invalidated when it is ready). */
     fun glass(variant: String, x: Int, y: Int, w: Int, h: Int, radius: Int, requester: View): Bitmap? {
         if (!ensure(envW, envH, requester)) return null
-        val key = "g|$variant|$x|$y|$w|$h|$radius"
+        val key = "$GLASS$variant|$x|$y|$w|$h|$radius"
         cache[key]?.let { return it }
         if (key in failed) return null
         waitFor(key, requester)
-        val built = env ?: return null
         if (!inFlight.add(key)) return null
-        val request = generation
+        val e = epoch
         executor.execute {
-            if (request != generation) return@execute
-            val bitmap = runCatching {
-                val px = DiPlayGlassKit.render(built, x.toFloat(), y.toFloat(), w, h, radius.toFloat(), variant)
+            val built = e.env   // read here, not captured: a dropped epoch no longer holds its environment
+            if (built == null || e.token.cancelled) return@execute
+            val result = runCatching {
+                val px = DiPlayGlassKit.render(built, x.toFloat(), y.toFloat(), w, h, radius.toFloat(), variant, e.token)
+                e.token.check("bitmap")
                 Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
-            }.onFailure { Log.w(TAG, "Glass render failed for $variant", it) }.getOrNull()
-            main.post { finish(request, key, bitmap) }
+            }
+            if (result.exceptionOrNull() is CancellationException) return@execute
+            result.exceptionOrNull()?.let { Log.w(TAG, "Glass render failed for $variant", it) }
+            main.post { finish(e.token, key, result.getOrNull()) }
         }
         return null
     }
@@ -377,17 +439,18 @@ internal class DiPlayGlassStore private constructor(private val context: Context
         if (key in failed) return null
         waitFor(key, requester)
         if (!inFlight.add(key)) return null
-        val request = generation
+        val token = lifetime
         executor.execute {
-            if (request != generation) return@execute
-            val bitmap = runCatching { renderShadow(spec, w, h, radius) }.getOrNull()
-            main.post { finish(request, key, bitmap) }
+            if (token.cancelled) return@execute
+            val result = runCatching { renderShadow(spec, w, h, radius, token) }
+            if (result.exceptionOrNull() is CancellationException) return@execute
+            main.post { finish(token, key, result.getOrNull()) }
         }
         return null
     }
 
-    private fun finish(request: Int, key: String, bitmap: Bitmap?) {
-        if (request != generation) return
+    private fun finish(token: DiPlayGlassToken, key: String, bitmap: Bitmap?) {
+        if (token.cancelled) { bitmap?.recycle(); return }   // stale: never published
         inFlight.remove(key)
         if (bitmap != null) {
             cache[key] = bitmap
@@ -415,44 +478,75 @@ internal class DiPlayGlassStore private constructor(private val context: Context
 
     private fun wake(key: String) {
         pending.remove(key)?.forEach { it.get()?.invalidate() }
-        if (key == "env") pending.values.flatten().forEach { it.get()?.invalidate() }
+        if (key == ENV) pending.values.flatten().forEach { it.get()?.invalidate() }
     }
 
-    /** Drops every bitmap and the environment; the next draw rebuilds lazily. */
+    /** Drops every bitmap and the environment and cancels all work; the next draw rebuilds lazily. */
     fun release() {
-        clear()
-        envW = 0
-        envH = 0
-    }
-
-    /** A shell attached to a window uses the store. */
-    fun acquire() { users++ }
-
-    /** A shell detached; once no shell uses the store (checked after the current view swap), free it. */
-    fun releaseUser() {
-        users = max(0, users - 1)
-        main.post { if (users == 0) release() }
-    }
-
-    private fun clear() {
-        generation++
-        envLoading = false
-        envFailed = false
+        dropEpoch()
+        lifetime.cancel()
+        lifetime = DiPlayGlassToken()
         failed.clear()
-        env = null
-        envBitmap = null
         cache.clear()
         cacheBytes = 0
         pending.clear()
         inFlight.clear()
+        envW = 0
+        envH = 0
     }
 
-    val ready: Boolean get() = env != null
+    /** [user] stopped being visible (projection revealed): free the store unless another shell still shows it. */
+    fun releaseHidden(user: View) {
+        if (users.any { it !== user && it.visibleToUser() }) wakeUsers() else release()
+    }
+
+    /** A shell attached to a window uses the store; the most recent visible one owns the window size. */
+    fun acquire(user: View) {
+        users.remove(user)
+        users.add(user)
+    }
+
+    /** A shell detached; once no shell uses the store (checked after the current view swap), free it. */
+    fun releaseUser(user: View) {
+        users.remove(user)
+        main.post { if (users.isEmpty()) release() else wakeUsers() }
+    }
+
+    private fun owner(): View? = users.lastOrNull { it.visibleToUser() }
+
+    // Ownership may have moved: let the remaining shells draw (and claim their size) again.
+    private fun wakeUsers() = users.forEach { (it as? DiPlayGlassShell)?.invalidateAll() ?: it.invalidate() }
+
+    /** Cancels the environment epoch (environment + glass) and drops its results; shadows are kept. */
+    private fun dropEpoch() {
+        epoch.token.cancel()
+        epoch.env = null
+        epoch = Epoch()
+        envLoading = false
+        envFailed = false
+        envBitmap = null
+        val iterator = cache.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (!entry.key.startsWith(GLASS)) continue
+            cacheBytes -= entry.value.rowBytes.toLong() * entry.value.height
+            iterator.remove()
+        }
+        failed.removeAll { it.startsWith(GLASS) }
+        inFlight.removeAll { it.startsWith(GLASS) }
+        pending.keys.removeAll { it == ENV || it.startsWith(GLASS) }
+    }
+
+    val ready: Boolean get() = epoch.env != null
 
     companion object {
         private const val TAG = "DiPlayGlass"
         private const val MAX_CACHE_BYTES = 24L * 1024 * 1024
+        private const val ENV = "env"
+        private const val GLASS = "g|"
         private var instance: DiPlayGlassStore? = null
+
+        private fun View.visibleToUser() = isShown && windowVisibility == View.VISIBLE
 
         /** The process-wide store (main thread only). Holds the application context, never an Activity. */
         fun shared(context: Context): DiPlayGlassStore {
@@ -469,7 +563,9 @@ internal class DiPlayGlassStore private constructor(private val context: Context
             }, "DiPlayGlass").apply { isDaemon = true }
         }
 
-        fun loadEnvironment(context: Context, w: Int, h: Int): Pair<Bitmap, DiPlayGlassKit.Environment> {
+        fun loadEnvironment(
+            context: Context, w: Int, h: Int, token: DiPlayGlassToken = DiPlayGlassToken.NONE,
+        ): Pair<Bitmap, DiPlayGlassKit.Environment> {
             // Two approved rasters exist (1920×590 with the OEM bars, 1920×720 full screen); any other
             // window size scales the nearer one, which keeps the folds' composition.
             val resource = if (h < 655) R.drawable.diplay_env_1920x590 else R.drawable.diplay_env_1920x720
@@ -477,25 +573,42 @@ internal class DiPlayGlassStore private constructor(private val context: Context
                 inScaled = false
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
+            token.check("decode")
+            // The decode is one uninterruptible call; the checks right after it are its boundary.
             val decoded = BitmapFactory.decodeResource(context.resources, resource, options)
                 ?: error("environment resource could not be decoded")
-            val bitmap = if (decoded.width == w && decoded.height == h) decoded
-                else Bitmap.createScaledBitmap(decoded, w, h, true).also { if (it !== decoded) decoded.recycle() }
-            val rgb = ByteArray(w * h * 3)
-            val row = IntArray(w)
-            for (y in 0 until h) {
-                bitmap.getPixels(row, 0, w, 0, y, w, 1)
-                var o = y * w * 3
-                for (x in 0 until w) {
-                    val c = row[x]
-                    rgb[o++] = (c shr 16).toByte(); rgb[o++] = (c shr 8).toByte(); rgb[o++] = c.toByte()
+            var bitmap = decoded
+            try {
+                token.check("decode")
+                if (decoded.width != w || decoded.height != h) {
+                    bitmap = Bitmap.createScaledBitmap(decoded, w, h, true)
+                    if (bitmap !== decoded) decoded.recycle()
+                    token.check("scale")
                 }
+                val rgb = ByteArray(w * h * 3)
+                val row = IntArray(w)
+                for (y in 0 until h) {
+                    token.check("pixels")
+                    bitmap.getPixels(row, 0, w, 0, y, w, 1)
+                    var o = y * w * 3
+                    for (x in 0 until w) {
+                        val c = row[x]
+                        rgb[o++] = (c shr 16).toByte(); rgb[o++] = (c shr 8).toByte(); rgb[o++] = c.toByte()
+                    }
+                }
+                return bitmap to DiPlayGlassKit.buildEnvironment(rgb, w, h, token)
+            } catch (cancelled: CancellationException) {
+                if (!decoded.isRecycled) decoded.recycle()
+                if (!bitmap.isRecycled) bitmap.recycle()   // never published
+                throw cancelled
             }
-            return bitmap to DiPlayGlassKit.buildEnvironment(rgb, w, h)
         }
 
         /** Shadow bitmap covering the surface plus its blur margin; drawn at (-margin, -margin + 0). */
-        fun renderShadow(spec: DiPlayShadowSpec, w: Int, h: Int, radius: Int): Bitmap {
+        fun renderShadow(
+            spec: DiPlayShadowSpec, w: Int, h: Int, radius: Int, token: DiPlayGlassToken = DiPlayGlassToken.NONE,
+        ): Bitmap {
+            token.check("shadow")
             val margin = shadowMargin(spec)
             val bitmap = Bitmap.createBitmap(w + 2 * margin, h + 2 * margin, Bitmap.Config.ALPHA_8)
             val canvas = Canvas(bitmap)
@@ -509,6 +622,13 @@ internal class DiPlayGlassStore private constructor(private val context: Context
             val rr = max(0f, radius + spec.spread)
             canvas.drawRoundRect(RectF(margin + inset, margin + inset + spec.offsetY,
                 margin + w - inset, margin + h - inset + spec.offsetY), rr, rr, paint)
+            // One Skia blur draw is the uninterruptible unit; stop before handing the result back.
+            try {
+                token.check("shadow")
+            } catch (cancelled: CancellationException) {
+                bitmap.recycle()   // never published
+                throw cancelled
+            }
             return bitmap
         }
 
@@ -561,19 +681,20 @@ internal open class DiPlayGlassShell(context: Context) : FrameLayout(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         context.applicationContext.registerComponentCallbacks(trimCallbacks)
-        store.acquire()
+        store.acquire(this)
     }
 
     override fun onDetachedFromWindow() {
         context.applicationContext.unregisterComponentCallbacks(trimCallbacks)
-        store.releaseUser()
+        store.releaseUser(this)
         super.onDetachedFromWindow()
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        // Projection revealed (panel GONE): free the environment and glass so they never compete with video.
-        if (visibility != View.VISIBLE && !isShown) store.release()
+        // Projection revealed (panel GONE): free the environment and glass so they never compete with video,
+        // unless another visible shell still uses them.
+        if (visibility != View.VISIBLE && !isShown) store.releaseHidden(this)
     }
 
     fun register(view: View) {
@@ -741,7 +862,9 @@ internal class DiPlayGlassBackground(
         bounds.set(b)
         val radius = radiusDesign * density
         val shell = DiPlayGlassShell.find(host)
-        val glass = shell?.takeIf { !it.reduceTransparency && it.designRectOf(host, rect) }?.let {
+        val glass = shell?.takeIf {
+            !it.reduceTransparency && it.store.serves(it.designWidth, it.designHeight) && it.designRectOf(host, rect)
+        }?.let {
             it.store.glass(variant.key, rect.left, rect.top, rect.width(), rect.height(), radiusDesign, host)
         }
         if (glass != null) {

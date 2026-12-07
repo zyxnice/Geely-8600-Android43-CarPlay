@@ -60,25 +60,40 @@ With this change the user cancels or disconnects first; the tiles are enabled ag
 
 One process-wide `DiPlayGlassStore` (application context only) serves every attached shell, so a rebuilt
 screen (DiPlayActivity re-renders on category/picker changes) reuses the decoded environment and the glass
-instead of decoding and blurring again. It is freed shortly after the last shell detaches, immediately when
-the Host hides the panel for projection, and on `TRIM_MEMORY_UI_HIDDEN`. Queued work for a released or
-resized store is skipped before it starts; a failed decode or render is latched (no retry loop from onDraw)
-until the next release.
+instead of decoding and blurring again. It is freed shortly after the last shell detaches, when the Host
+hides the panel for projection and no other visible shell uses the store, and on `TRIM_MEMORY_UI_HIDDEN`.
+A failed decode or render is latched (no retry loop from onDraw) until the next release.
+
+Cancellation (independent review P2 on 53379ec, fixed in the follow-up commit): the environment and its
+glass belong to one epoch with a `DiPlayGlassToken`; shadows (independent of the environment) use a
+store-lifetime token. Release cancels both; a size change cancels only the epoch. The long loops poll the
+token between rows/passes (environment pixels, every blur row/column, downsample rows, every glass row,
+before/after the single Skia shadow draw); the single `BitmapFactory` decode is the one uninterruptible
+call and is checked right after. Cancelled work stops at the next checkpoint, recycles its unpublished
+bitmaps, posts nothing and is never latched as a failure. A queued stale glass task reads the environment
+from its epoch when it starts, so it does not keep a dropped environment alive. Only the owning shell (the
+most recently attached shell with a visible window) may change the size, so another visible shell of a
+different size keeps its opaque fallback instead of cancelling the owner's work.
 
 ## Verification on this Mac
 
 - `:shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb
   -PgeelyPerformanceStage=B -PgeelyWifiQuiet=false --init-script scripts/geely-appleui-dev.init.gradle`:
-  shared 941 / 0 failures / 4 skipped (= base); common 399 / 0 failures / 20 skipped (base 346; the 20 skips
-  are the render capture, which only runs with `DIPLAY_RENDER_OUT`); lint 0 errors / 6 warnings (the
-  same pre-existing six).
+  shared 941 / 0 failures / 4 skipped (= base); common 407 / 0 failures / 22 skipped (base 346; the skips
+  are the 20 render captures, which only run with `DIPLAY_RENDER_OUT`, and the 2 wall-clock cancellation
+  probes, which only run with `DIPLAY_GLASS_PROBE`); lint 0 errors / 6 warnings (the same pre-existing six).
 - New tests: `DiPlayConnectionViewTest` (rewritten: 590/720 frame geometry, tile/panel flush, CSS line
   boxes, transport lock in busy states, long names, failed actions in the text column, modal picker
   inertness/Esc, sheet width, diagnostics pane, large font, compact), `DiPlaySettingsBTest` (five
   categories in saved order, real keys behind switches/segments/row taps, about sub-page and back,
   accessibility class, D-pad), `DiPlayGlassKitTest` (port vs Chrome goldens: max 1 level, alpha exact),
-  `DiPlayHomeProgressTest`, `DiPlayGlassStoreTest` (shared store, release after the last shell, cancellation,
-  failure latch); arrow-key, Back and action-callback cases. Updated with justification: HostPersistentHomeTest and
+  `DiPlayHomeProgressTest`, `DiPlayGlassStoreTest` (shared store, release after the last shell, failure latch
+  for glass and environment, running environment/glass cancellation on a real worker held mid-computation
+  by `DiPlayGlassToken.probe`: no further checkpoint after the cancel, nothing posted, the next generation
+  runs and matches the kit; queued environment/glass/shadow tasks do no work; a resize keeps shadow work;
+  a hidden or differently sized shell does not cancel the visible owner's build). The tests fail against
+  five mutations of the fix (no checkpoint throw, no owner check, hidden shell releases all, resize cancels
+  shadows, cancellation latched); arrow-key, Back and action-callback cases. Updated with justification: HostPersistentHomeTest and
   SingleWindowConnectingTest (settings moved to the header tab), SingleWindowConnectingTest and
   DiPlayStartupTest (switch phone through the phone row).
 - API 18: `scripts/check-api18-bytecode.py` on the final DEX vs the base DEX — three new references, all

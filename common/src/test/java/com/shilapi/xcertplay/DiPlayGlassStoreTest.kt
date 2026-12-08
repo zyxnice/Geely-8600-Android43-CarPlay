@@ -50,6 +50,9 @@ class DiPlayGlassStoreTest {
     private val threaded = Executor { tasks++; worker.execute(it) }
 
     @Before fun setUp() {
+        // These cases are about the computation itself: start without cached glass (ADR-0019 cache, see
+        // DiPlayGlassDiskCacheTest / DiPlayGlassReuseTest for the cached paths).
+        java.io.File(context.cacheDir, "diplay-glass").deleteRecursively()
         previous = DiPlayGlassStore.executor
         DiPlayGlassStore.executor = direct
     }

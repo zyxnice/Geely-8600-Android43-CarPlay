@@ -78,6 +78,18 @@ from its epoch when it starts, so it does not keep a dropped environment alive. 
 most recently attached shell with a visible window) may change the size, so another visible shell of a
 different size keeps its opaque fallback instead of cancelling the owner's work.
 
+Disk cache (ADR-0019, 2026-12-08 repair branch): the releases above are unchanged, but the glass pixels the
+main thread has published are also written (on a separate low-priority thread, atomically, CRC-checked,
+LRU ≤ 32 MiB) to `cacheDir/diplay-glass/<format-kit-versionCode-lastUpdateTime>/`. After a release the
+environment task only decodes the raster when that size has cached glass; each glass is read back, and a
+miss builds the blur levels once, lazily and cancellably. Host measurement: back/reopen worker time from
+≈ 67–81 ms (JIT) / ≈ 2.0 s (-Xint) to ≈ 11–15 ms, pixel-identical; the first open after install is
+unchanged. One `DiPlayGlass` line per epoch reports first-batch time, decode, levels (or skipped) and
+glass hit/miss. Car timing is not measured.
+
+Coordinates: `designRectOf` starts from the surface's own background box (scroll offset included), so a
+surface that scrolls its own content (the 车机主页 marquee button) samples the environment behind its box.
+
 ## 简洁模式 (设置 → 显示, user decision 2026-12-08)
 
 One APK, one runtime switch. 设置 → 显示 → 外观 → **简洁模式** (native switch, key `simple_mode` in the

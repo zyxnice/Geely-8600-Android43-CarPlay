@@ -36,6 +36,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
+import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
@@ -73,12 +74,40 @@ class HostRevealReevaluationTest {
     }
 
     @After fun tearDown() {
-        activities.asReversed().forEach { runCatching { it.close() } }
+        // A closed Controller is not yet a released Host: shutdown publishes completeClose on
+        // mainHandler after its worker finishes. Drain both before destroying/clearing this fixture.
+        controllers.forEach { it.close(); assertTrue("fixture Controller closed",it.awaitClosed(2000)) }
+        activities.asReversed().forEach { lifecycle ->
+            val original = lifecycle.get() as CarPlayHostActivity
+            finishHostWorker(original)
+            idle()
+            // A successful switch may recreate the Activity in the completion we just delivered.
+            val replacement = lifecycle.get() as CarPlayHostActivity
+            if (replacement !== original) { finishHostWorker(replacement); idle() }
+            lifecycle.close()
+        }
+        idle()
+        assertNull("fixture cleanup must release its PendingClose",CarPlayBackgroundSession.pendingClose())
+        assertFalse("fixture cleanup must finish its stop batch",CarPlayBackgroundSession.isStopping())
         CarPlayBackgroundSession.active = false
         CarPlayBackgroundSession.clear()
         sinks.forEach { it.close() }
-        controllers.forEach { it.close(); it.awaitClosed(2000) }
+        assertFalse("fixture cleanup must release its previous owner",CarPlayBackgroundSession.hasSession())
         setBootstrapReady(false)
+    }
+
+    private fun finishHostWorker(host: CarPlayHostActivity) {
+        (get(host,"controller") as? CarPlayController)?.let {
+            it.close()
+            assertTrue("fixture Host Controller closed",it.awaitClosed(2000))
+        }
+        val teardown = get(host,"teardownExecutor") as ExecutorService
+        if (teardown is PausedExecutorService) teardown.runAll()
+        // This is the real single-thread Host executor. Graceful shutdown retains queued cleanup;
+        // awaitTermination confirms its task has posted release before the main looper is drained.
+        teardown.shutdown()
+        assertTrue("fixture Host cleanup worker finished",teardown.awaitTermination(2,TimeUnit.SECONDS))
+        (get(host,"airPlayCommandExecutor") as ExecutorService).shutdownNow()
     }
 
     private fun setBootstrapReady(ready: Boolean) {
@@ -351,6 +380,12 @@ class HostRevealReevaluationTest {
         assertTrue("positive premise: the old session's MAIN is ready and the picker holds it", host.homeShown)
         assertEquals(0, reveals())
 
+        // Make the old After's race deterministic: this is the real Host shutdown task, merely
+        // paused at its existing executor seam until fixture cleanup explicitly drains it.
+        val originalTeardown = get(host.activity,"teardownExecutor") as ExecutorService
+        originalTeardown.shutdown()
+        assertTrue(originalTeardown.awaitTermination(3,TimeUnit.SECONDS))
+        set(host.activity,"teardownExecutor",PausedExecutorService())
         host.row("New iPhone").nameButton.performClick()            // the user's real choice of another phone
         assertEquals(NEW, DiPlayPreferences.phoneAddress(host.activity))
         assertFalse(host.view.phonePickerVisible)

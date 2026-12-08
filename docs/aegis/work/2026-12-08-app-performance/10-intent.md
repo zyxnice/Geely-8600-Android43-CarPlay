@@ -142,3 +142,7 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 ## Windows回调吞吐差异的最后小切片
 
 根因假设：满队列取消回归在Windows5秒内尚未处理完32个真实audio准入，额外逐request状态全扫增加工作量；不是取消close/死锁的证据。协调者三份有效jcmd栈在1.57/3.29/4.96秒持续RUNNABLE，均位于FileSafety/Store.reserve/producerPromise/strictSize文件系统扫描，未采到refresh，不能把它定为唯一根因或宣称改善比例。最小处理：去掉audio每request finally重复状态采样，保留Store reserve和外部分区floor全部检查、依现有5秒周期状态sample；32callbacks测试无产品5秒吞吐SLA，改项目既有15秒有界consumer等待并记录失败剩余count，仍断言32全部完成及writer0。SETUP构造500ms不等待门不放宽。Decision: code-change，限此一处冗余采样与对应测试时限/诊断。
+
+## 43最终全量后的测试隔离小切片
+
+根因假设：HostRevealReevaluationTest换手机走真实shutdown后，旧After先销毁/clear再关闭Controller，没有等待Host teardown与主线程成功release，故PendingClose在fixture后残留并污染同SDK后类。只改该测试及本10/20/90，不动43冻结产品。先在现有真实换手机用例注入成熟PausedExecutorService控制Host cleanup，在旧After增加PendingClose/isStopping后置断言取得确定RED；再真实drain/await Controller、Host worker及main release后才clear/销毁，保留原全部业务断言及有效回归。不延长2秒求绿、不强制null全局字段、不改production clear/store、不fork隔离。

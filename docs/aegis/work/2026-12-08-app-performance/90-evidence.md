@@ -191,3 +191,13 @@ root在Windows固定f85全套及StartupRace单类均复现两条立即earlySigna
 Windows894取消回归在32callbacks的5秒等待处失败（caller已结束且IOException符合），Mac同方法0.541秒、Windows组合5.526秒；不能用Mac通过覆盖Windows。root只读jcmd三份有效样本持续RUNNABLE，位于FileSafety→reserve/producerPromise/strictSize，未采到refresh，故没有把重复状态scan宣称唯一根因，也不报告性能改善比例。只去掉audio每request finally的额外状态全扫，真实准入/floor扫描不动，状态由已有5秒tick更新。32callbacks用项目既有15秒有界consumer等待并在失败后报告remaining，仍必须全部完成与writer0；不是放宽quota/关闭门/SETUP500ms条件。
 
 最后同源码Mac完整common550项，0失败0错误36跳过，Geely宿主lint通过（task/output/final-crossplatform-verification.log、final-crossplatform-results.zip）。shared源码自e5不再改变，此前同共享源码完整962项的2个Mac dalvik_cache_alias失败、4跳过保留；未把整套shared称为通过。最终Windows全量/API18/包体/同签名/native/helper与OSS由root在固定最终HEAD执行，结果Dtemp保全，不再引起MacHEAD漂移。实车功能/物理FPS/连接耗时/音画同步/USB长期稳定仍未验收。
+
+## 43最终全量后的HostReveal测试隔离
+
+root Windows43 common550中22失败40skip；shared962零失败6skip、Geely lint零错误。只读报告APP-PERF-43-FULLSUITE-DIAGNOSIS定位第4真实换手机shutdown后同SDK消费者失效，但单类7/7通过；未将22项直接判为产品回归。
+
+本次确定RED：现有choosingAnotherPhone...在真实选择前将空闲Host teardown替换为PausedExecutorService，保留原业务断言与真实shutdown；旧After完成controllers.close/await后，新增“fixture cleanup must release its PendingClose”仍失败。host-reveal-fixture-red.log/xml为1测试1失败，明确不是Controller等待超时。未改生产源码。
+
+最小修复只改该fixture After：Controller close/原2秒确认；Host真实单线程worker优雅shutdown+原2秒终止确认，Paused先runAll；worker完成后idle主线程发布completeClose，再处理可能recreate的新Host资源、销毁，最后才clear。断言pending/stopping/旧owner均无残留，保留受控暂停有效回归和全部原业务断言；不反射强清门、不取消未执行清理、不放宽production clear/store、不fork隔离。
+
+Mac相邻41项0失败0错误0跳过（29s）：HostReveal7、HostStartup9、PmHostReady6、ManualHotspot4、UncleanTeardown15，原件host-reveal-fixture-green.log、host-reveal-fixture-green-results.zip。当前只证明确定窗口修好；原Windows22失败是否全部消除由root按原完整门验证，独立test review尚待，产品43及APK契约未变。

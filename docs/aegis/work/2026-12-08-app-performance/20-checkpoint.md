@@ -1,3 +1,9 @@
+# 当前增量：43后测试隔离修补（2026-12-09）
+
+root追加授权仅修改HostRevealReevaluationTest及唯一10/20/90。43产品源码继续冻结。本次已用现有真实换手机动作+PausedExecutorService取得旧After确定RED（业务断言通过，收尾PendingClose非空），随后只修fixture资源/worker/UI-release屏障，原业务断言全部保留。Mac本类与相邻生命周期41项0失败0跳过；root将按原Windows完整路径重跑，并安排独立test review。不能据此把原Windows550/22fail/40skip直接记为已全部消除。
+
+本次提交后再次停止全部源码/文档/Git写入，等待root完整回归。下方43源码交付/550项Mac通过等段落是各自固定HEAD的历史证据；本次增量不改变App生产逻辑或预算、D1关闭门。
+
 # 当前续接摘要（2026-12-09，实施已收口，等待最终独立验包/实车）
 
 实施与Mac验证已收口：统一报告/audio预算、音频异步准入/32容量请求、报告取消关闭、D1等待者/重建观察/超时重入、旧fixture隔离与启动事实优先全部完成。最后跨平台小切片去掉audio每request重复状态全扫，保留全部reserve/target floor和5秒周期sample；32回调使用有依据的15秒consumer deadline且仍全部完成/writer0，500ms SETUP不等待门保持。
@@ -117,3 +123,10 @@ S9本地946a659；两个D1生产P2已通过真实RED→12项GREEN，源码仅补
 - 最新Mac命令：完整common550/0fail/0error/36skip及mobile:lintGeelyUsb成功；最终原件final-crossplatform-verification.log、final-crossplatform-results.zip。此前shared962的2个Mac路径别名失败/4skip保留，未以排除/宽松路径规则消除。
 - Windows独立复核原58预算、eabd两规格12、dc9目标38均已有结果；root当前另对Windows最终新HEAD全量、APK及API18做最后门，结果只写Dtemp，不再为自指HEAD追加仓库提交。最终独立结论由协调者报告，不等同用户/实车验收。
 - 所有源码/说明在本次一次提交完成；后续无产品/文档/Git写入。未push/合main、未构建Mac分发APK、未OSS、未连接/安装/重连/重启车机。
+
+## HostReveal fixture确定性隔离修补
+
+- Windows43原完整门common550/22fail/40skip保全，shared962/0fail/6skip及Geely lint结果由root记录；单类7/7通过表明窗口依赖，未把22项判为生产Bug。
+- 唯一真实producer现第4换手机用例，在旧After未等Host teardown/UI release时留PendingClose。受控暂停真实Host单线程清理任务，旧After后置断言确定1/1 RED；原应用断言未改。
+- fixture先关闭/确认Controller；对本次Host graceful shutdown执行器（Paused先runAll）并await真实结束，再idle main执行completeClose/stop结果/recreate；若替换Host存在，同样确认其资源/worker后销毁；最后才clear测试绑定。保留PendingClose/isStopping/hasSession无残留断言，不强制null生产字段，不延长2秒、不fork。
+- Mac host-reveal-fixture-green.log：HostReveal7、HostStartup9、PmHostReady6、ManualHotspot4、UncleanTeardown15，共41/41，0skip。原件host-reveal-fixture-red.log/xml及green-results.zip。Windows完整新鲜验证与独立test review待root执行，主机结果不代替实车。

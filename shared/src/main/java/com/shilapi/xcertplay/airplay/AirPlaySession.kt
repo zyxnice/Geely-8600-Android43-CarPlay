@@ -170,7 +170,7 @@ class AirPlaySession(
 
     fun sendCommand(command: Map<String, Any?>): Boolean {
         val waitingAt = System.nanoTime()
-        val diagnostic: String?
+        val diagnostic: EventSendStats.Window?
         val sent = synchronized(eventWriteLock) {
             eventSendStats.record(EventSendStats.Stage.LOCK_WAIT, System.nanoTime() - waitingAt)
             val result = sendCommandLocked(command)
@@ -178,7 +178,7 @@ class AirPlaySession(
             result
         }
         // Keep optional diagnostic I/O out of the event encryption/socket lock.
-        diagnostic?.let { Log.i(TAG, it) }
+        diagnostic?.let { Log.i(TAG, it.format()) }
         return sent
     }
 

@@ -74,3 +74,12 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 - 新有效测试 CarPlayCloseGateTest.lateExecutorTermination... 在真实 controller.executor 提交一个短期忽略中断的等待任务；close 等待返回 false，释放该任务并确认同一 executor terminated 后，awaitClosed(0) 仍 false。基线 RED 已复现。
 - 最小修改在 Controller 清理属主：资源关闭结果单独记为 teardownResourcesClosed；只有 teardownComplete、资源成功、原 executor.isTerminated 三者同时成立才允许 awaitClosed 返回 true。关闭失败不会因 executor 终止变成成功，也不重试/忽略 USB guard 资源失败。
 - 不新增 owner，不改变 USB lease/nonce/namespace；Host/D1 业务接入仍等 Gate1。Mac CarPlayCloseGateTest 4项与 UncleanTeardownDeadEndReproTest 3项回归通过；其中旧死局断言仍成立，不能称 D1 业务已修复。
+
+## P2 事件写锁（第二批）
+
+根因假设：sendCommand 已把最终 Log.i 放在 eventWriteLock 外，但 takeIfDue 仍在锁内枚举/拼接五项窗口统计字符串，给触控/控制共享锁增加无必要格式化工作。
+
+- 真实调用链：sendTouch→sendHidReport→sendCommand→sendCommandLocked；sendRemoteControlMessage 也共享事件锁。保留每条 TRACE 的内容、时序、同步 listener 和 logcat；不关闭日志，不删重复行，不改事件加密/序列号/写入顺序。
+- 当前基线 AirPlaySession.toHex 已转调 Bytes.toHexString 的直接 CharArray 编码（166e9b3 里已存在），不能重复算作本轮新优化。把 TRACE 全移到锁外将改变并发日志顺序；异步队列则引入丢行/关闭语义，本轮不实施。
+- 本切片只在五秒窗口到期时复制固定三组5个Long计数，锁外再 format；每条事件TRACE语义保持。新增 snapshot 跨窗口回归覆盖后续record/reset不能改写旧窗口字段，字符串与原格式完整相同。
+- 可证明工作量：锁内不再 joinToString/构造5个stage子串，取而代之固定15个Long复制。主机测试只验证正确性；不将其换算为 H53 触控提升百分比，TRACE本身成本仍待实车 TRACEUs/LOCK_WAITUs确认。

@@ -60,3 +60,5 @@
 - D1 属主前置：真实 executor 晚终止 RED 成立；Controller 分离资源结论与 executor 当前终止状态。CarPlayCloseGateTest 4项、旧死局复现3项全过，资源失败仍不得开门。D1 首页/BackgroundSession 回调尚未接入。
 
 - Gate1 v2 fresh 复验指出 releasing 诊断须区分当前与后续动作，v3 已修条件文案，重渲染进行中。D1 业务仍等待复验。
+
+- S5：EventSendStats 五秒窗口先做固定快照，完整字符串锁外格式化；TRACE逐条语义不动。Mac EventSendStatsTest 2项通过。

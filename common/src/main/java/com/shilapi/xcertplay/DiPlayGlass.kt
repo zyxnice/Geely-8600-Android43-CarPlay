@@ -467,10 +467,10 @@ internal class DiPlayGlassStore private constructor(private val context: Context
             val px = computed
             main.post {
                 val published = finish(e.token, key, result.getOrNull(), e, hit = cached != null)
-                // Persist only what the main thread has just published to the current epoch, on the separate disk
-                // thread: a write never runs ahead of the visible generation, and a cancelled result writes nothing.
-                val cache = disk
-                if (published && px != null && cache != null) diskExecutor.execute { cache.write(ew, eh, diskKey, w, h, px) }
+                // Persist only what the main thread has just published to the current epoch, through the bounded
+                // write owner (held pixel bytes capped, dropped on overflow, cancelled with the epoch's token): a
+                // write never runs ahead of the visible generation and never outlives a release or resize.
+                if (published && px != null) writer?.offer(e.token, ew, eh, diskKey, w, h, px)
             }
         }
         return null
@@ -497,8 +497,17 @@ internal class DiPlayGlassStore private constructor(private val context: Context
                 code, info.lastUpdateTime)
             DiPlayGlassDiskCache(File(app.cacheDir, DISK_DIR), { name })
         }.onFailure { Log.w(TAG, "glass disk cache unavailable (${it.message})") }.getOrNull()
-            ?.also { cache -> diskExecutor.execute { cache.sweep() } }
+            ?.also { cache ->
+                writer = DiPlayGlassDiskWriter(cache, { diskExecutor })
+                diskExecutor.execute { cache.sweep() }
+            }
     }
+
+    /** The bounded owner of pending cache writes; set with [disk] (worker thread), read on the main thread. */
+    @Volatile private var writer: DiPlayGlassDiskWriter? = null
+
+    /** Pixel bytes held by queued/running cache writes (diagnostics / tests). */
+    internal val pendingDiskBytes: Long get() = writer?.heldBytes ?: 0L
 
     /** Environment task: decode the raster; build the levels only when no glass of this size is cached. */
     private fun loadForEpoch(app: Context, w: Int, h: Int, e: Epoch): Pair<Bitmap, DiPlayGlassKit.Environment?> {
@@ -626,6 +635,7 @@ internal class DiPlayGlassStore private constructor(private val context: Context
     /** Cancels the environment epoch (environment + glass) and drops its results; shadows are kept. */
     private fun dropEpoch() {
         epoch.token.cancel()
+        writer?.cancel(epoch.token)   // queued writes of this epoch release their pixels now
         epoch.env = null
         epoch.bitmap = null
         epoch.published = false

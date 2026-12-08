@@ -80,7 +80,12 @@ different size keeps its opaque fallback instead of cancelling the owner's work.
 
 Disk cache (ADR-0019, 2026-12-08 repair branch): the releases above are unchanged, but the glass pixels the
 main thread has published are also written (on a separate low-priority thread, atomically, CRC-checked,
-LRU ≤ 32 MiB) to `cacheDir/diplay-glass/<format-kit-versionCode-lastUpdateTime>/`. After a release the
+in 64 KiB cancellable chunks) to `cacheDir/diplay-glass/<format-kit-versionCode-lastUpdateTime>/`. The 32 MiB
+budget covers the whole `diplay-glass` root (old versions, temporary files, the complete temporary file
+before its rename); a write that cannot be made to fit is refused. Pending writes belong to one owner that
+holds at most 5 MiB of pixels (queued + running; overflow dropped, never run on the caller) and drops an
+epoch's queued writes at its release/resize; a write blocked inside one OS call keeps its counted array until
+that call returns. After a release the
 environment task only decodes the raster when that size has cached glass; each glass is read back, and a
 miss builds the blur levels once, lazily and cancellably. Host measurement: back/reopen worker time from
 ≈ 67–81 ms (JIT) / ≈ 2.0 s (-Xint) to ≈ 11–15 ms, pixel-identical; the first open after install is

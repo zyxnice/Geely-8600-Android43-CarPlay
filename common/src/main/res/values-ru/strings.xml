@@ -479,4 +479,7 @@
     <string name="geely_bt_picker_empty_message">Сначала выполните сопряжение iPhone на штатном экране Bluetooth автомобиля, затем вернитесь и выберите его. DiPlay не выполняет сопряжение автоматически.</string>
     <string name="geely_bt_picker_failed_title">Не удалось прочитать список сопряжённых телефонов</string>
     <string name="geely_bt_picker_failed_message">Служба Bluetooth H52 не вернула список (%1$s). Проверьте штатный экран Bluetooth автомобиля и повторите попытку.</string>
+    <string name="diplay_appearance">Оформление</string>
+    <string name="diplay_simple_mode">Простой режим</string>
+    <string name="diplay_simple_mode_description">Сплошные графитовые поверхности без стеклянного материала. Выключите, чтобы вернуть стекло. Применяется сразу, подключение сохраняется.</string>
 </resources>

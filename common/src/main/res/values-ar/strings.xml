@@ -479,4 +479,7 @@
     <string name="geely_bt_picker_empty_message">أقرن iPhone من شاشة Bluetooth الأصلية في السيارة، ثم عُد إلى هنا لاختياره. لن ينشئ DiPlay الاقتران تلقائياً.</string>
     <string name="geely_bt_picker_failed_title">تعذرت قراءة الهواتف المقترنة</string>
     <string name="geely_bt_picker_failed_message">لم تُرجع خدمة Bluetooth في H52 قائمة الأجهزة (%1$s). تحقق من شاشة Bluetooth في السيارة ثم أعد المحاولة.</string>
+    <string name="diplay_appearance">المظهر</string>
+    <string name="diplay_simple_mode">الوضع البسيط</string>
+    <string name="diplay_simple_mode_description">أسطح جرافيتية مصمتة بدون مادة الزجاج. أوقفه لعرض الزجاج. يُطبَّق فورًا مع الحفاظ على الاتصال.</string>
 </resources>

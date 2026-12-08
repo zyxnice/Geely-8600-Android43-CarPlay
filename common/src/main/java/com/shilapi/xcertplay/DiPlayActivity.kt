@@ -522,9 +522,16 @@ class DiPlayActivity : ComponentActivity() {
     }
 
     private fun displaySettings(content: LinearLayout) {
+        // 简洁模式 applies at once (every attached B screen follows the saved choice); no reconnect, no rebuild.
+        section(content, getString(R.string.diplay_appearance)) { card ->
+            toggle(card, getString(R.string.diplay_simple_mode), getString(R.string.diplay_simple_mode_description),
+                DiPlayPreferences.simpleMode(this), compact = true) { DiPlayPreferences.saveSimpleMode(this, it) }
+        }
+        // the reconnect note introduces 显示与性能 (as before): the group gap goes above the note, not the caption
         content.addView(diPlayNote(getString(R.string.diplay_display_reconnect_hint), MUTED).apply {
-            setPadding(dp(8), 0, dp(8), dp(14))
+            setPadding(dp(8), dp(26), dp(8), dp(14))
         })
+        val performanceCaption = content.childCount
         section(content, getString(R.string.display_and_performance), R.drawable.ic_dp_display) { card ->
             toggle(
                 card,
@@ -542,6 +549,7 @@ class DiPlayActivity : ComponentActivity() {
                 AirPlayPersistence.saveHideTopBar(this, it); AirPlayPersistence.saveHideBottomBar(this, it)
             }
         }
+        (content.getChildAt(performanceCaption).layoutParams as? LinearLayout.LayoutParams)?.topMargin = 0
     }
 
     private fun audioSettings(content: LinearLayout) {

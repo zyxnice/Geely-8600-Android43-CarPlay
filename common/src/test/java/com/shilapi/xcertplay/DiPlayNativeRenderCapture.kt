@@ -37,7 +37,7 @@ import kotlin.math.abs
 /**
  * Models mirror CarPlayHostActivity.homeModel() (same resource ids and actions); the failed body is the
  * approved sample reason text. Render capture, not a gate: runs only with DIPLAY_RENDER_OUT=<dir>. Draws the real B views with
- * Robolectric's NATIVE (host Skia) graphics into PNGs and, when <dir>/approved/<name>.png exists (the
+ * Robolectric's NATIVE (host Skia) graphics into PNGs (glass; DIPLAY_RENDER_MODE=simple for 简洁模式) and, when <dir>/approved/<name>.png exists (the
  * approved index.html captured by Chrome, 1920×720 stage), writes a side-by-side and a difference map.
  *
  * These are HOST renders: fonts are the Robolectric system fonts, not the head unit's, and nothing here
@@ -62,6 +62,8 @@ class DiPlayNativeRenderCapture {
         for (name in listOf("diplay", "xcertplay_airplay")) {
             context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
         }
+        // 简洁模式 is on by default; DIPLAY_RENDER_MODE=simple renders it, anything else the approved glass.
+        DiPlayPreferences.saveSimpleMode(context, System.getenv("DIPLAY_RENDER_MODE") == "simple")
     }
 
     @After fun tearDown() {

@@ -76,6 +76,61 @@ from its epoch when it starts, so it does not keep a dropped environment alive. 
 most recently attached shell with a visible window) may change the size, so another visible shell of a
 different size keeps its opaque fallback instead of cancelling the owner's work.
 
+## 简洁模式 (设置 → 显示, user decision 2026-12-08)
+
+One APK, one runtime switch. 设置 → 显示 → 外观 → **简洁模式** (native switch, key `simple_mode` in the
+existing `diplay` preferences, **on when nothing is saved**):
+
+- **On** = the graphite look the user approved on the car (the screens before any material is decoded):
+  the environment's static base gradient (34,36,41 → 23,24,28 → 14,15,18), panels/controls in the solid
+  pre-render fill rgba(30,31,35,.74) with the 1 px line, the same dark text levels and the blue actions. No
+  reduced-transparency dimming, no folds/highlights, no shadows. It is a mode of `DiPlayGlassShell`
+  (`simple`), not a failure path: the shell, the glass backgrounds and the overlay layer never call
+  `DiPlayGlassStore` (no environment decode, glass or shadow task, no material cache); turning it on frees
+  the material.
+- **Off** = the approved B glass, unchanged (23 of 24 glass captures byte-identical to the previous
+  delivery; the 24th is the 显示 page with the new group).
+- Every attached B shell listens to the saved choice, so the open settings page, the Host home (also under
+  projection) and the picker/diagnostics overlays follow at once: no recreate, no reconnect, the settings
+  page/scroll/focus stay. Connection, authentication, audio, HUD, USB and the OEM bars are untouched.
+- The existing reconnect note keeps introducing 显示与性能 (spacing moved above the note).
+
+## Car finding: material not restored after projection Back (glass, c6d0ceb)
+
+Evidence (Windows, API 18 car, c6d0ceb): full-material home → 打开 CarPlay → Back (session kept) → the tabs
+and the rail tiles show glass, the environment and the right panel stay solid ~1 min. Pixel check of the
+screenshots: the environment is exactly the shell's fallback gradient (23,24,28 / 14,15,18) and the right
+panel the background's fallback fill over it, i.e. both recorded the not-ready state and were never
+invalidated again.
+
+Model (`DiPlayGlassBackRecoveryTest`, Robolectric sdk 23): the API 18 hardware renderer re-records a view's
+own display list only when the view is invalidated (or on requestLayout). Two test-SDK differences are
+handled: Robolectric draws no window (the model records each surface only when the framework's own
+`PFLAG_INVALIDATED` is set), and from API 23 `View.onVisibilityChanged` pushes visibility into background
+drawables (an extra invalidation of every surface that API 18 does not have; neutralised by presetting the
+drawables' state). Result: after Back only the shell and the right panel (requestLayout ancestors of the
+refreshed status) re-record; the tabs and tiles reuse recordings that still hold the bitmaps of the epoch
+released when the projection was revealed. That is the car's partition.
+
+Root-cause hypothesis (one sentence): `DiPlayGlassStore.release()` dropped the waiting lists without
+invalidating anyone, so on API 18 every surface that had recorded the not-ready state when a release came
+(projection hide, `onLowMemory`, trim) kept that recording for good, and every surface not invalidated
+kept a recording of the released epoch.
+
+Reproduced on c6d0ceb with the platform callback: Back, the first frame records the not-ready state, then
+`Application.onLowMemory()` → exactly the environment and the right panel stay on the fallback (RED); and
+after Back the tabs/tiles never re-record (RED). Fix: `release()` invalidates every user shell subtree
+after dropping the epoch — a visible shell redraws and requests its material at once, a hidden one carries
+the invalidation to its next showing. Nothing is kept longer (still freed on hide / trim / low memory /
+last detach); cancellation, the 24 MB cap, the failure latch and the size owner are unchanged (store tests
+10/10). Mutation: without the invalidation both regressions fail again.
+
+Boundary: which release reached the car's home after Back is not observable here (the captured
+`DiPlayGlass` log was empty). The store now logs at INFO under tag `DiPlayGlass`: each release with its cause
+(`home hidden`, `low memory`, `trim N`, `last shell detached`, `simple mode`) and the shell count, each
+environment load start/ready time, and the first size refusal per epoch; the latched failure was already a
+warning. Windows' car run with `logcat -s DiPlayGlass` (glass mode: 简洁模式 off) closes it.
+
 ## Review fixes (independent review FINAL-2/3, three P2s)
 
 All three are fixed in the follow-up commit after `2a9e718`. Each was first reproduced by failing tests
@@ -238,6 +293,10 @@ change the session owner or this order.
   the `… 更多` ending.
 
 ## Not covered (needs the car)
+
+- 简洁模式 and the glass Back recovery on the API 18 car (display lists, memory with a live session); the
+  model above is not the car's GPU. The release cause after Back (see `DiPlayGlass` log). The car's look of
+  简洁模式 vs the earlier car screenshots.
 
 - Any rendering on the API 18 head unit: hardware-accelerated path/bitmap drawing, BlurMaskFilter in
   software layers, fonts (no PingFang/SF; the car's CJK font metrics), frame time of glass rendering and

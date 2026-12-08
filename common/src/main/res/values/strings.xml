@@ -593,4 +593,7 @@
     <string name="geely_hud_trial_title">Geely HUD navigation trial</string>
     <string name="geely_hud_trial_toggle">Show phone navigation on HUD</string>
     <string name="geely_hud_trial_description">Enabled by default; manual OFF is remembered. Valid CarPlay navigation is sent directly to the HUD without checking factory navigation state.</string>
+    <string name="diplay_appearance">Appearance</string>
+    <string name="diplay_simple_mode">Simple mode</string>
+    <string name="diplay_simple_mode_description">Solid graphite surfaces without the glass material. Turn off for the glass look. Applies at once; the connection is kept.</string>
 </resources>

@@ -362,6 +362,7 @@ internal class DiPlayGlassStore private constructor(private val context: Context
     private val inFlight = HashSet<String>()
     private val failed = HashSet<String>()
     private var envFailed = false
+    private var refusalLogged = false
     private val users = ArrayList<View>()
 
     /**
@@ -374,7 +375,11 @@ internal class DiPlayGlassStore private constructor(private val context: Context
         if (w == envW && h == envH && epoch.env != null) return true
         if (w != envW || h != envH) {
             val owner = owner()
-            if (owner != null && requester !== owner) return false
+            if (owner != null && requester !== owner) {
+                if (!refusalLogged) Log.i(TAG, "environment ${w}x$h refused: another visible shell owns ${envW}x$envH")
+                refusalLogged = true
+                return false
+            }
             dropEpoch()
             envW = w
             envH = h
@@ -385,6 +390,8 @@ internal class DiPlayGlassStore private constructor(private val context: Context
         envLoading = true
         val e = epoch
         val app = context.applicationContext
+        val started = android.os.SystemClock.uptimeMillis()
+        Log.i(TAG, "environment ${w}x$h loading")
         executor.execute {
             if (e.token.cancelled) return@execute   // released/resized while queued
             val result = runCatching { loadEnvironment(app, w, h, e.token) }
@@ -395,6 +402,7 @@ internal class DiPlayGlassStore private constructor(private val context: Context
                 result.onSuccess { (bitmap, built) ->
                     envBitmap = bitmap
                     e.env = built
+                    Log.i(TAG, "environment ${w}x$h ready in ${android.os.SystemClock.uptimeMillis() - started} ms")
                 }.onFailure {
                     envFailed = true
                     Log.w(TAG, "Environment unavailable; keeping the opaque fallback", it)
@@ -481,8 +489,16 @@ internal class DiPlayGlassStore private constructor(private val context: Context
         if (key == ENV) pending.values.flatten().forEach { it.get()?.invalidate() }
     }
 
-    /** Drops every bitmap and the environment and cancels all work; the next draw rebuilds lazily. */
-    fun release() {
+    /**
+     * Drops every bitmap and the environment and cancels all work; the next draw rebuilds lazily.
+     *
+     * The waiting lists go with the epoch, so every user is invalidated afterwards: the API 18 hardware
+     * renderer re-records a view only when it is invalidated, and a view that recorded the not-ready state
+     * (or still shows this epoch's freed bitmaps) would otherwise keep that recording for good. A visible
+     * shell redraws now and requests the material again; a hidden one carries the invalidation to its next
+     * showing, so it never reuses a recording of a released epoch.
+     */
+    fun release(cause: String = "released") {
         dropEpoch()
         lifetime.cancel()
         lifetime = DiPlayGlassToken()
@@ -493,11 +509,13 @@ internal class DiPlayGlassStore private constructor(private val context: Context
         inFlight.clear()
         envW = 0
         envH = 0
+        Log.i(TAG, "material released ($cause); shells=${users.size} visible=${users.count { it.visibleToUser() }}")
+        wakeUsers()
     }
 
     /** [user] stopped being visible (projection revealed): free the store unless another shell still shows it. */
     fun releaseHidden(user: View) {
-        if (users.any { it !== user && it.visibleToUser() }) wakeUsers() else release()
+        if (users.any { it !== user && it.visibleToUser() }) wakeUsers() else release("home hidden")
     }
 
     /** A shell attached to a window uses the store; the most recent visible one owns the window size. */
@@ -509,7 +527,7 @@ internal class DiPlayGlassStore private constructor(private val context: Context
     /** A shell detached; once no shell uses the store (checked after the current view swap), free it. */
     fun releaseUser(user: View) {
         users.remove(user)
-        main.post { if (users.isEmpty()) release() else wakeUsers() }
+        main.post { if (users.isEmpty()) release("last shell detached") else wakeUsers() }
     }
 
     private fun owner(): View? = users.lastOrNull { it.visibleToUser() }
@@ -524,6 +542,7 @@ internal class DiPlayGlassStore private constructor(private val context: Context
         epoch = Epoch()
         envLoading = false
         envFailed = false
+        refusalLogged = false
         envBitmap = null
         val iterator = cache.entries.iterator()
         while (iterator.hasNext()) {
@@ -662,15 +681,33 @@ internal open class DiPlayGlassShell(context: Context) : FrameLayout(context) {
     /** Opaque graphite surfaces instead of glass (glass.js reduced transparency; also the not-ready state). */
     var reduceTransparency: Boolean = false
         set(value) { field = value; invalidateAll() }
+
+    /**
+     * 简洁模式 (设置 → 显示, on by default): the graphite surfaces without any material — the environment's
+     * static base gradient and the solid panel fill, never dimmed — and no request to [store] at all (no
+     * environment decode, glass or shadow work). Follows the saved choice while attached, so a change in
+     * settings applies at once to every B screen; turning it on frees the material.
+     */
+    var simple: Boolean = DiPlayPreferences.simpleMode(context)
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) store.release("simple mode") else invalidateAll()
+        }
+
+    /** Glass material in use (not 简洁模式, not reduced transparency). */
+    val material: Boolean get() = !simple && !reduceTransparency
+
+    private val simpleModeListener = DiPlayPreferences.SimpleModeListener { simple = it }
     private val fallbackPaint = Paint()
     private var fallbackHeight = -1
 
     private val trimCallbacks = object : ComponentCallbacks2 {
         override fun onTrimMemory(level: Int) {
-            if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) store.release()
+            if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) store.release("trim $level")
         }
         override fun onConfigurationChanged(newConfig: Configuration) = Unit
-        @Deprecated("Deprecated in Java") override fun onLowMemory() = store.release()
+        @Deprecated("Deprecated in Java") override fun onLowMemory() = store.release("low memory")
     }
 
     init {
@@ -681,11 +718,14 @@ internal open class DiPlayGlassShell(context: Context) : FrameLayout(context) {
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         context.applicationContext.registerComponentCallbacks(trimCallbacks)
+        DiPlayPreferences.listen(context, simpleModeListener)
+        simple = DiPlayPreferences.simpleMode(context)
         store.acquire(this)
     }
 
     override fun onDetachedFromWindow() {
         context.applicationContext.unregisterComponentCallbacks(trimCallbacks)
+        DiPlayPreferences.unlisten(context, simpleModeListener)
         store.releaseUser(this)
         super.onDetachedFromWindow()
     }
@@ -728,7 +768,7 @@ internal open class DiPlayGlassShell(context: Context) : FrameLayout(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
-        val ready = !reduceTransparency && store.ensure(designWidth, designHeight, this)
+        val ready = material && store.ensure(designWidth, designHeight, this)
         val bitmap = store.envBitmap
         if (ready && bitmap != null) {
             canvas.save()
@@ -754,7 +794,7 @@ internal open class DiPlayGlassShell(context: Context) : FrameLayout(context) {
     }
 
     override fun dispatchDraw(canvas: Canvas) {
-        if (!reduceTransparency) drawShadows(canvas)
+        if (material) drawShadows(canvas)
         super.dispatchDraw(canvas)
     }
 
@@ -816,7 +856,7 @@ internal open class DiPlayOverlayLayer(context: Context) : FrameLayout(context) 
     override fun dispatchDraw(canvas: Canvas) {
         drawBeneath(canvas)
         val shell = DiPlayGlassShell.find(this)
-        if (shell != null && !shell.reduceTransparency) {
+        if (shell != null && shell.material) {
             for (i in 0 until childCount) {
                 val child = getChildAt(i)
                 if (child.visibility != View.VISIBLE) continue
@@ -863,7 +903,7 @@ internal class DiPlayGlassBackground(
         val radius = radiusDesign * density
         val shell = DiPlayGlassShell.find(host)
         val glass = shell?.takeIf {
-            !it.reduceTransparency && it.store.serves(it.designWidth, it.designHeight) && it.designRectOf(host, rect)
+            it.material && it.store.serves(it.designWidth, it.designHeight) && it.designRectOf(host, rect)
         }?.let {
             it.store.glass(variant.key, rect.left, rect.top, rect.width(), rect.height(), radiusDesign, host)
         }

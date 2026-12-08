@@ -591,4 +591,7 @@
     <string name="geely_hud_trial_title">吉利 HUD 导航试验</string>
     <string name="geely_hud_trial_toggle">将手机导航显示到 HUD</string>
     <string name="geely_hud_trial_description">默认开启，记住手动关闭。CarPlay 提供有效导航数据后直接发送到 HUD，不检查原车导航状态。</string>
+    <string name="diplay_appearance">外观</string>
+    <string name="diplay_simple_mode">简洁模式</string>
+    <string name="diplay_simple_mode_description">石墨纯色界面，不计算玻璃材质；关闭后显示玻璃材质。立即生效，不影响连接。</string>
 </resources>

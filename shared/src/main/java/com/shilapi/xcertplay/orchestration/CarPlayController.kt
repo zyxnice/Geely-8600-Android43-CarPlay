@@ -282,7 +282,9 @@ class CarPlayController(
     private var ch341PermissionCloseable: Closeable? = null
     private var vpnLatch = CountDownLatch(1)
     private val teardownComplete = CountDownLatch(1)
-    @Volatile private var teardownSucceeded = false
+    // Resource failures are permanent for this close attempt. Executor termination is observed
+    // separately: a worker may finish after the bounded close wait, without recreating any owner.
+    @Volatile private var teardownResourcesClosed = false
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -552,7 +554,8 @@ class CarPlayController(
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                     }
-                    teardownSucceeded = resourcesClosed && executorTerminated
+                    teardownResourcesClosed = resourcesClosed
+                    val teardownSucceeded = resourcesClosed && executorTerminated
                     connectionDiagnostic(
                         "teardown end elapsedMs=${elapsedMillis(teardownStarted)} " +
                             "executorTerminated=$executorTerminated clean=$teardownSucceeded",
@@ -586,7 +589,7 @@ class CarPlayController(
     fun awaitClosed(timeoutMillis: Long): Boolean {
         require(timeoutMillis >= 0) { "timeoutMillis must not be negative" }
         return try {
-            teardownComplete.await(timeoutMillis, TimeUnit.MILLISECONDS) && teardownSucceeded
+            teardownComplete.await(timeoutMillis, TimeUnit.MILLISECONDS) && teardownResourcesClosed && executor.isTerminated
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false

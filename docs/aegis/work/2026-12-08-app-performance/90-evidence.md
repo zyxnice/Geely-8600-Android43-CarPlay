@@ -57,3 +57,20 @@
 ## 未开始
 
 P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、四项新增（开机无线连接、帧率、音画同步、USB 建立）的定向调查、D1 原型与业务接入。
+
+## P3 Geely 资源裁剪（第二批）
+
+根因假设：API18 不会进入独立 Media3 播放器，但公共 manifest 将 Activity 作为 R8 保留根；依赖库的额外语言未按 App 自己的六语言列表过滤，造成不可用资源进入包体。
+
+- 生产参照：Host:3989 以 SDK>=M 且 videoInCar 开启才 attach；CarPlayVideo.show 在 API<M 明确拒绝，使用字符串类名避免 API18 验证播放器类型。CarPlay 的实时 MediaCodec 渲染不依赖这个 Activity。
+- 只在 geelyUsb manifest 移除 CarPlayVideoActivity；普通 debug/release 不变。只在对应 onVariants 设置 localeFilters 为 en、zh-rCN、ar、ru、es、uk，默认资源继续作为 fallback。
+- 文档核对：Context7 无 9.3 索引，已读官方 API 页面并用本机 gradle-api-9.3.0.jar 的 javap 核验 ApplicationAndroidResources.getLocaleFilters(): SetProperty<String>。不使用已弃用的 resourceConfigurations。官方入口 https://developer.android.com/reference/tools/gradle-api/9.3/com/android/build/api/variant/ApplicationAndroidResources 。
+- 模块资源/manifest 处理验证通过；未在 Mac 制作分发 APK，Media3 DEX 是否实际消除及六语言实包大小须由 Windows 最终构建确认，不能先报估算收益。
+
+## D1 控制器晚终止（真实路径 RED → 修复）
+
+根因假设：teardownSucceeded 在两秒 executor 等待后把 false 永久缓存，资源均已关闭但工作线程稍后终止也永远无法通过 awaitClosed；清理恢复不能只重复读取旧 false。
+
+- 新有效测试 CarPlayCloseGateTest.lateExecutorTermination... 在真实 controller.executor 提交一个短期忽略中断的等待任务；close 等待返回 false，释放该任务并确认同一 executor terminated 后，awaitClosed(0) 仍 false。基线 RED 已复现。
+- 最小修改在 Controller 清理属主：资源关闭结果单独记为 teardownResourcesClosed；只有 teardownComplete、资源成功、原 executor.isTerminated 三者同时成立才允许 awaitClosed 返回 true。关闭失败不会因 executor 终止变成成功，也不重试/忽略 USB guard 资源失败。
+- 不新增 owner，不改变 USB lease/nonce/namespace；Host/D1 业务接入仍等 Gate1。Mac CarPlayCloseGateTest 4项与 UncleanTeardownDeadEndReproTest 3项回归通过；其中旧死局断言仍成立，不能称 D1 业务已修复。

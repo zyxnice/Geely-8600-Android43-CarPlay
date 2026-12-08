@@ -94,6 +94,44 @@ class CarPlayCloseGateTest {
         assertEquals(3, completed)
     }
 
+    /** The real executor can outlive the bounded teardown wait without any resource close failing. */
+    @Test fun lateExecutorTerminationCanBeConfirmedWithoutReopeningAFailedResource() {
+        installController(failClose = false)
+        val current = controller!!
+        val executor = current.javaClass.getDeclaredField("executor").apply { isAccessible = true }
+            .get(current) as ExecutorService
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        executor.execute {
+            entered.countDown()
+            var done = false
+            while (!done) try {
+                release.await()
+                done = true
+            } catch (_: InterruptedException) { /* Reproduce a worker that finishes late. */ }
+        }
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            current.close()
+            assertFalse(current.awaitClosed(4_000))
+        } finally {
+            release.countDown()
+        }
+        assertTrue(executor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertTrue("resources closed and the exact old executor has now terminated", current.awaitClosed(0))
+    }
+
+    @Test fun executorTerminationNeverOverridesAResourceCloseFailure() {
+        installController(failClose = true)
+        val current = controller!!
+        current.close()
+        assertFalse(current.awaitClosed(4_000))
+        val executor = current.javaClass.getDeclaredField("executor").apply { isAccessible = true }
+            .get(current) as ExecutorService
+        assertTrue(executor.isTerminated)
+        assertFalse(current.awaitClosed(0))
+    }
+
     private fun installController(failClose: Boolean) {
         val provider = object : Iap2LocationProvider {
             override fun start() = false

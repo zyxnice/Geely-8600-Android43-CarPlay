@@ -28,11 +28,10 @@ import java.nio.file.Files
 @Config(sdk = [29])
 class DiPlayGlassDiskBudgetTest {
     private lateinit var root: File
-    private val readOnly = mutableListOf<File>()
     private var peak = 0L
 
     @Before fun setUp() { root = Files.createTempDirectory("glass-budget").toFile() }
-    @After fun tearDown() { readOnly.forEach { it.setWritable(true) }; root.deleteRecursively() }
+    @After fun tearDown() { root.deleteRecursively() }
 
     private val w = 32
     private val h = 32
@@ -69,15 +68,26 @@ class DiPlayGlassDiskBudgetTest {
 
     @Test fun anOldVersionThatCannotBeDeletedCountsAndTheWriteIsRefused() {
         val old = cache(entry * 4, version = "f1-k1-1-0")
-        old.write(1920, 590, key(0), w, h, px(0))
+        assertTrue(old.write(1920, 590, key(0), w, h, px(0)))
+        assertTrue(old.write(1920, 590, key(1), w, h, px(1)))
         val oldDir = File(root, "f1-k1-1-0")
-        assertTrue(oldDir.setWritable(false)); readOnly += oldDir      // the platform refuses deleting inside it
+        // Directory write flags have different semantics on Windows and Unix. Refuse only this version's
+        // deletes at the existing file-operation boundary; all storage and accounting still use real files.
+        val ops = object : Measuring() {
+            override fun delete(file: File): Boolean =
+                if (file == oldDir || file.parentFile == oldDir) false else super.delete(file)
+        }
         val budget = entry * 2
-        val c = cache(budget)
-        c.sweep()
+        assertEquals("positive premise: the old version fills the budget", budget, rootBytes())
+        val c = cache(budget, ops)
+        assertFalse("the refused old-version deletes are reported", c.sweep())
         assertTrue("positive premise: the old version really survived the sweep", oldDir.listFiles()!!.isNotEmpty())
-        c.write(1920, 590, key(1), w, h, px(1))
-        c.write(1920, 590, key(2), w, h, px(2))
+        peak = 0L
+        assertFalse(c.write(1920, 590, key(1), w, h, px(1)))
+        assertFalse(c.write(1920, 590, key(2), w, h, px(2)))
+        assertNull(c.read(1920, 590, key(1), w, h))
+        assertNull(c.read(1920, 590, key(2), w, h))
+        assertEquals("no temporary file was opened while the old version fills the budget", 0L, peak)
         assertTrue("root ${rootBytes()} <= $budget", rootBytes() <= budget)
         assertTrue("peak $peak <= $budget", peak <= budget)
         assertTrue(leftoverTmp().isEmpty())

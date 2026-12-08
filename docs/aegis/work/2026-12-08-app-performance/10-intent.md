@@ -1,0 +1,75 @@
+# 2026-12-08 App 性能与恢复出口：需求、架构结论与开发计划
+
+本目录是本轮唯一的过程记录：`10-intent.md`（需求/架构/计划/验收）、`20-checkpoint.md`（切片进度与续接）、`90-evidence.md`（复现、探针和测试证据）。任务目录里的 handoff 只做索引。
+
+## 基线、参照与授权
+
+- 基线：`166e9b36aed65f45cb129bbcc2509474178e07e2`（50 / 1.2.17-UIFIX，业务 9e6cf04），分支 `codex/app-performance-20261208`，隔离 worktree。
+- 参照：Fable 5.2 只读评估 `EVALUATION.md` / `MEASUREMENTS.json` 及其 `analysis/probes`（只读复用，不改原目录）；协调者复核边界 `rules/WINDOWS-REVIEW.md`。
+- 授权：Mac 实现、本地验证、本地提交。不连接/安装/操作车机，不 push（等 Windows 独立审查后由协调者通知），不合 main，不建 PR，不制作最终分发 APK。Windows 负责独立审查、主构建、验包和 OSS。
+- 模型：`claude-fable-5-2`，不调用其他模型。
+- 不变量：package、签名、认证资产边界、API18/单 DEX 035、HUD、导航/音乐独立音量、原厂永久 5GHz 维护、USB 充电保护（真实模式读取/lease/nonce/namespace）、无双 owner。
+
+## 目标与不做
+
+目标：按评估报告落实 D1、P1–P4 与诊断预算收口；对开机无线连接、实际帧率、音画同步、USB 建立速度四项各自给出“基线/证据 → 可优化点 → 实际改动或暂不改原因 → 验证 → 仍需实车项”。
+
+不做：不重写音视频架构；不新增第二套自动重连 owner；不为连接快而统一缩短超时；不默认关闭 TRACE、不删除/截断/主动脱敏既有日志；不压缩玻璃底图；不裁 ABI；不删改现存用户日志/报告；不做大范围顺手重构。主机数据不写成 H53 提升比例。
+
+## 架构结论（现有归属，沿用不新建框架）
+
+| 事项 | 规范属主 | 结论 |
+|---|---|---|
+| D1 清理门 | `CarPlayHostActivity`（`restartCarPlay` / `stopSessionInPlace` / `shutdown`）＋ `CarPlayBackgroundSession` 停止门；首页由 `homeModel()` 派生 | fail-closed 方向正确，缺的是“未释放”这一明确状态及其出口。修复落在宿主清理路径和 `homeModel()`，复用现有 FAILED 卡与 `shutdown(terminateProcess = true)`，不新增 owner。UI 接入等 Gate1。 |
+| P1 日志 | `SessionLogFile`（写盘/轮转）、`AsyncDiagnosticLog` + `BoundedDiagnosticWriter`（有界异步） | 轮转在 `SessionLogFile` 内修；调用线程在宿主调用点修。保留 7 个归档、行内容、有界队列。 |
+| P2 事件写锁 | `AirPlaySession.sendCommandLocked` / `trace()`、`EventSendStats` | 只减少锁内工作量，不改变记录语义。 |
+| P3 体积 | `mobile/build.gradle.kts` 的 geelyUsb 变体、变体清单 | 构建定义变更；收益由 Windows 实际 APK 确认。 |
+| P4 玻璃 | `DiPlayGlassKit.blur`、`DiPlayGlassDiskCache` | 先做等价的内存削减；缓存键只在指纹覆盖全部决定因素时才改。 |
+
+没有改变关键公共契约的项，本轮暂不需要新 ADR。D1 若最终改变 `CarPlayBackgroundSession.stop` 的完成语义（带结果回调），在 Gate1 后评估是否补 ADR-0015 修订。
+
+## Change Necessity（逐项）
+
+- **D1**：`code-change`。不改代码时，清理不干净后首页永久转圈且无出口（见 90-evidence 的复现测试）。最小边界：宿主三条清理路径的不干净分支 + `homeModel()` 一个阻断状态 + 停止门完成语义。
+- **P1 轮转**：`code-change`。`rotate()` 在调用线程同步拷贝全部归档，属于实现方式问题，无配置可调。最小边界：`SessionLogFile.rotate()`。
+- **P1 调用线程**：`code-change`，边界为宿主里把音频线程剩余同步写改走已有异步通道；主线程关键行是否异步在取证后决定（见切片 S3b）。
+- **P2**：`code-change`（待 S5 取证后定具体形态）。若保持语义的办法收益不成立则 `no-change` 并记录原因。
+- **P3 Picnic**：`docs/config-only`（构建定义）。Media3/语言裁剪为构建定义 + 变体清单，需 Windows 重建确认。
+- **P4 blur**：`code-change`，边界 `DiPlayGlassKit.blur`，输出逐字节等价。
+- **四项新增**：先取证；没有证据的不改，只补有界诊断。
+
+## 开发顺序与切片
+
+| 切片 | 内容 | 依赖 | 验证 |
+|---|---|---|---|
+| S0 | 本记录、基线测试核对 | — | 基线 4 个相关测试类通过 |
+| S1 | D1 复现：真实 `restartCarPlay` / `stopSessionInPlace` / 停止门 / `homeModel()` 的不干净分支测试 | S0 | 复现测试在基线上稳定通过（证明死局存在） |
+| S2 | D1 交互方案 + 590/720 原型（阻断/失败/正常，玻璃与简洁），写 `UI-GATE1-READY.json` | S1 | 原生渲染产物；等待 Windows Gate1 |
+| S3a | P1 零拷贝轮转（rename 级联、失败回退拷贝、不丢唯一旧文件） | S0 | 真实类轮转/失败/并发测试；前后工作量探针 |
+| S3b | P1 调用线程：音频线程剩余同步写改异步；关闭不丢已接受行；主线程项取证后定 | S3a | 真实类测试 |
+| S4 | P4 blur 去临时 `IntArray`，逐字节等价（尺寸/边缘/取消） | S0 | 新旧实现对拍 + 既有 golden |
+| S5 | P2 锁内 TRACE 工作量（保持日志语义） | S0 | `EventSendStats` 计时路径测试 |
+| S6 | P3 Picnic 排除移出 quiet 条件；Media3 / 语言裁剪 | S0 | 构建定义审查；Windows 实包确认 |
+| S7 | 四项新增定向调查与可落地改动（每项单独成节） | S0 | 各自测试/探针 |
+| S8 | D1 业务接入（Gate1 通过后） | S2 + Gate1 | 复现测试翻转为回归测试；覆盖晚完成/永久失败/配置变化/取消/重复/后台停止回调/代次失效 |
+| S9 | P4 缓存键、诊断预算收口、51 / 1.2.18-PERF recipe、README/BUILD/变更说明 | 前述 | 文档与实际一致 |
+
+每个切片单独提交，commit 记入 `20-checkpoint.md`。
+
+## 验收清单
+
+1. D1：不干净清理后首页给出明确阻断原因和可用操作；fail-closed 保持（旧 owner 未释放时不开新属主）；上述七类时序均有回归测试；UI 经 Gate1 视觉审核。
+2. P1：一次轮转不再整文件拷贝；rename 失败不丢唯一旧文件；归档数量 7、行内容不变；关闭不丢已接受行；队列有界。
+3. P2：锁内工作量下降且日志记录语义不变；否则记录不实施原因。
+4. P3：Picnic 三文件不进任何 geelyUsb 包；Media3/语言裁剪保留六语言与 fallback；实包数字由 Windows 给出。
+5. P4：blur 输出逐字节一致，取消仍在行边界生效；预算上限不变。
+6. 四项新增各有独立结论节。
+7. Mac 自测结果与未执行项如实记录；shared 两项 `/var`→`/private/var` 旧失败与基线核对，不放宽路径安全。
+
+## 四项新增：当前状态
+
+调查尚未完成，结论写入 `90-evidence.md` 对应小节后在此更新。已有的初步事实只作为调查入口，不是结论：
+
+- 宣告帧率来自 `AirPlayInfoPlist` 的 `maxFPS`（`AirPlayDisplaySettings.sanitizeFps`）；视频线程 `queue.poll(5)`。
+- USB 运行时 helper（`GeelyUsbRuntimeHelper.java`）内有 500 ms / 250 ms 固定等待和 50 ms 轮询，需核对已就绪路径是否会进入。
+- 评估报告列出的各级连接超时未见互相冲突；本轮不以缩短超时作为手段。

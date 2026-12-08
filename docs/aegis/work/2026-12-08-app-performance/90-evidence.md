@@ -170,3 +170,10 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 - 修复：shared provider为request/onReady，当前runtime同一worker的32容量有界队列offer，不开线程、不排包。构造立刻返回，ready前包跳过并在开启/关闭汇总skippedBeforeAdmission，不承诺首包完整。ready/close同capture monitor；先close时晚ready在worker关已登记stream。无有效新代借额度；队列offer与worker最后drain通过内存门配对，避免退出后遗留已接受回调。
 - 手动报告仍在后台线程有界等待2秒，音频不复用该等待。删除本片新增fd.sync，沿原flush/close契约，确认最外buffer/文件关闭才释放；不为预算在packet close增加物理同步。
 - GREEN：ExternalDiagnosticOutputs15/15、RuntimeGeneration8/8，共23项，含忙worker不等待/先close晚ready、32入队第33拒绝、回调恰好一次/异常后关闭、header失败可见债务、旧代拒绝/阻塞close交接；同次仅D1质量新发现3条重入RED，其与本预算实现分开处理。见async-green-d1-reentry-red.log。
+
+## S8质量复核：超时UI派发与晚成功重入（最终切片）
+
+- 真实RED：完整Host生命周期注册observer，三条disconnect/restart/shutdown入口均用真实location latch超过四秒，暂停失败UI任务；先放行资源并确认Controller完整关闭，再派发UI。旧实现三个结果均expected[false]却[true]，复活原超时意图。原件async-green-d1-reentry-red.log、d1-reentry-red.xml保留。
+- 最小修复在BackgroundSession.blockClose：先设置原PendingClose BLOCKED，再false结束失败stop批次与直接完成，最后changed通知。回调重入stop已看到BLOCKED且得到false；observer随后可确认原Controller成功回idle，但不能复活旧批次。最终失败/executor超时仍保门，没有修改clear/store或资源租约。
+- 新鲜完整Mac回归：common549项，0失败36跳过；D1 15/15。shared962项仅2个已知Mac dalvik_cache_alias失败、4跳过；未放宽路径安全。mobile:lintGeelyUsb通过。命令/结果原件task/output/final-full-modules.log、final-full-modules-results.zip。全命令因shared两项失败返回失败，不能称整套命令成功。
+- 仍待Windows最终全量/API18/签名/包体、独立质量/S9取消边界复验与真实H53验收。root另在Windows调查StartupRace的运行时发布/重放时序；本次Mac该类全过，不代替其独立证据。

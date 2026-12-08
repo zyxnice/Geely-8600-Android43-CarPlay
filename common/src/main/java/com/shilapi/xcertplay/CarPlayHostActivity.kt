@@ -4276,7 +4276,6 @@ class CarPlayHostActivity : ComponentActivity() {
                         // Keep the restart gate closed: the previous USB owner may still be alive.
                         appendLog("Previous connection teardown is incomplete; reconnect paused")
                         CarPlayBackgroundSession.blockClose(closing)
-                        CarPlayBackgroundSession.completeStop(false)
                         return@runOnUiThread
                     }
                     if (!CarPlayBackgroundSession.completeClose(closing)) return@runOnUiThread
@@ -4550,8 +4549,7 @@ class CarPlayHostActivity : ComponentActivity() {
             if (!clean) {
                 // Preserve the process-wide stop gate: opening a new USB owner here would race the old one.
                 mainHandler.post {
-                    CarPlayBackgroundSession.blockClose(closing)
-                    completion(false)
+                    CarPlayBackgroundSession.blockClose(closing) { completion(false) }
                 }
                 return@execute
             }
@@ -4608,7 +4606,6 @@ class CarPlayHostActivity : ComponentActivity() {
                     switchingTransport = false
                     handshakeResetInProgress = true
                     CarPlayBackgroundSession.blockClose(closing)
-                    CarPlayBackgroundSession.completeStop(false)
                 }
                 return@execute
             }
@@ -5669,12 +5666,17 @@ internal object CarPlayBackgroundSession {
         changed()
         return result
     }
-    fun blockClose(close: PendingClose) {
+    fun blockClose(close: PendingClose, failed: () -> Unit = {}) {
         synchronized(this) {
             if (pendingClose !== close) return
             close.phase = ClosePhase.BLOCKED
             close.wasBlocked = true
         }
+        // Publish the blocked phase before callbacks so a reentrant stop also receives false.
+        // End this failed batch BEFORE notifying observers: a just-finished controller may let
+        // that notification synchronously recheck/return idle, but must never revive old intents.
+        completeStop(false)
+        failed()
         changed()
     }
     fun claimRecheck(close: PendingClose): Boolean {

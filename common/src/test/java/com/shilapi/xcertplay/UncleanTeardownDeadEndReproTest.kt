@@ -300,6 +300,59 @@ class UncleanTeardownDeadEndReproTest {
         }
     }
 
+    @Test fun disconnectTimeoutCannotPublishSuccessThroughReentrantLateCleanupObserver() { timeoutBeforeUiDispatch("disconnect") }
+    @Test fun restartTimeoutCannotPublishSuccessThroughReentrantLateCleanupObserver() { timeoutBeforeUiDispatch("restart") }
+    @Test fun shutdownTimeoutCannotPublishSuccessThroughReentrantLateCleanupObserver() { timeoutBeforeUiDispatch("shutdown") }
+
+    private fun timeoutBeforeUiDispatch(path: String) {
+        teardown.shutdownNow()
+        (field("airPlayCommandExecutor") as ExecutorService).shutdownNow()
+        DiPlayBootstrap::class.java.getDeclaredField("ready").apply { isAccessible=true }.setBoolean(DiPlayBootstrap,true)
+        val lifecycle = Robolectric.buildActivity(CarPlayHostActivity::class.java)
+        activity = lifecycle.get()
+        shadowOf(activity.application).setComponentNameAndServiceForBindService(android.content.ComponentName(activity,"TestHudService"),android.os.Binder())
+        DiPlayPreferences.saveAutoConnect(activity,false)
+        lifecycle.create().start().resume()
+        (field("teardownExecutor") as ExecutorService).shutdownNow()
+        teardown = PausedExecutorService();setField("teardownExecutor",teardown)
+        val release = java.util.concurrent.CountDownLatch(1)
+        installSession(false,release)
+        setDisplaySize(1920,990)
+        setField("homeIdle",false)
+        val results = mutableListOf<Boolean>()
+        var shutdownContinuation = 0
+        val reentrant = mutableListOf<Boolean>()
+        try {
+            when (path) {
+                "restart" -> call("restartCarPlay",String::class.java to "timeout reentry")
+                "shutdown" -> call("shutdown",Boolean::class.javaPrimitiveType!! to false,String::class.java to "timeout reentry",
+                    kotlin.jvm.functions.Function0::class.java to { shutdownContinuation++ })
+            }
+            CarPlayBackgroundSession.stop { clean ->
+                results += clean
+                if (!clean) CarPlayBackgroundSession.stop { reentrant += it }
+            }
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            teardown.runAll() // four-second bound expires; deliberately leave the failure UI task queued
+            assertFalse(controller!!.teardownFinished())
+            release.countDown()
+            assertTrue(controller!!.awaitClosed(4000))
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertEquals("original timeout continuation remains false for $path",listOf(false),results)
+            assertEquals(0,shutdownContinuation)
+            assertEquals("reentrant stop still sees blocked phase",listOf(false),reentrant)
+            assertNull(CarPlayBackgroundSession.pendingClose())
+            assertFalse(CarPlayBackgroundSession.isStopping())
+            assertEquals(DiPlayHomeState.IDLE,homeModel().state)
+            assertNull(field("controller"))
+        } finally {
+            release.countDown()
+            runCatching { lifecycle.pause().stop().destroy() }
+            com.shilapi.xcertplay.forensics.ForensicsRuntime.stop()
+            DiPlayBootstrap::class.java.getDeclaredField("ready").apply { isAccessible=true }.setBoolean(DiPlayBootstrap,false)
+        }
+    }
+
     /** Control: the same paths with a clean teardown complete and return to the idle home. */
     @Test fun cleanDisconnectCompletesReleasesTheOwnerAndReturnsToTheIdleHome() {
         installSession(failClose = false)

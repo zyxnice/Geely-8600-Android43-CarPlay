@@ -113,7 +113,7 @@ internal class ExternalDiagnosticOutputs(
     fun describe(): String =
         "accepting=$accepting writers=$writerCount promised=$promisedBytes lastRefusal=$lastRefusal closeFailure=$closeFailure"
 
-    private inner class Writer(private val raw: OutputStream, val reservation: Reservation, private val maxPayload: Long) : OutputStream() {
+    private inner class Writer(raw: OutputStream, val reservation: Reservation, private val maxPayload: Long) : OutputStream() {
         // This is the OUTERMOST buffer. Shared uses only an unbuffered DataOutputStream above us.
         private val output = BufferedOutputStream(raw)
         private var written = 0L
@@ -139,7 +139,6 @@ internal class ExternalDiagnosticOutputs(
             // blocks late writes and prevents runtime generation handover; never pretend it released.
             try {
                 output.flush()
-                if (raw is FileOutputStream) raw.fd.sync()
                 output.close()
             }
             catch (error: Throwable) {

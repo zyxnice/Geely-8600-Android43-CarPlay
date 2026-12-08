@@ -163,3 +163,10 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 ## 两个旧fixture污染点（独立诊断后定向修复）
 
 只读顾问报告APP-PERF-D1-FULLSUITE-DIAGNOSIS确认旧Startup反射Function0与当前Boolean契约失配，以及DisplaySize取消暂停清理任务却未确认PendingClose。仅迁移三处fixture为Boolean（补false不导航反例）；DisplaySize先真实close/await本fixture所有controller，再drain暂停任务、确认PendingClose、结束stop批次和清理sink，最后断言无残留。未改生产clear/store、未排除用例或加fork隔离。Mac三个fixture/消费者类42项全部通过；同次附加的音频预算忙worker反例按预期1项RED（43项仅该1失败），见async-budget-red-and-fixtures.log。完整模块仍待修异步准入后重跑。
+
+## S9独立P2复核：音频异步准入与有界请求（2026-12-09）
+
+- 真实RED：阻塞当前runtime实际disk worker（latch模拟既有慢incident），真实AudioPacketCapture构造在500ms内未返回；旧onAudio因此在listen/SETUP响应前等待。原日志async-budget-red-and-fixtures.log/xml保留。
+- 修复：shared provider为request/onReady，当前runtime同一worker的32容量有界队列offer，不开线程、不排包。构造立刻返回，ready前包跳过并在开启/关闭汇总skippedBeforeAdmission，不承诺首包完整。ready/close同capture monitor；先close时晚ready在worker关已登记stream。无有效新代借额度；队列offer与worker最后drain通过内存门配对，避免退出后遗留已接受回调。
+- 手动报告仍在后台线程有界等待2秒，音频不复用该等待。删除本片新增fd.sync，沿原flush/close契约，确认最外buffer/文件关闭才释放；不为预算在packet close增加物理同步。
+- GREEN：ExternalDiagnosticOutputs15/15、RuntimeGeneration8/8，共23项，含忙worker不等待/先close晚ready、32入队第33拒绝、回调恰好一次/异常后关闭、header失败可见债务、旧代拒绝/阻塞close交接；同次仅D1质量新发现3条重入RED，其与本预算实现分开处理。见async-green-d1-reentry-red.log。

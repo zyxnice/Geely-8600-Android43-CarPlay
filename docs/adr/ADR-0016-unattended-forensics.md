@@ -90,13 +90,13 @@
 
 上下文：原API18报告在共享根直接写入、同名截断；音频每setup有16MiB上限，但多个audioType、重建和跨session可累计。旧三流占位不能证明累计有界。
 
-决策：ForensicsRuntime保留唯一Store；common内部ExternalDiagnosticOutputs用reserve(bytes, emptyList(), purpose, evictable=false)准入，外部路径不加入删除白名单。shared只声明AudioCaptureOutputProvider和java.io输出，不反向依赖common/Context，不回退直接FileOutputStream。Host创建MediaEngine时绑定当前runtime代次的provider；缺失、quiet、未就绪、超时、停止、拒绝均只停止诊断采集，不影响音频。
+决策：ForensicsRuntime保留唯一Store；common内部ExternalDiagnosticOutputs用reserve(bytes, emptyList(), purpose, evictable=false)准入，外部路径不加入删除白名单。shared只声明AudioCaptureOutputProvider和java.io输出，不反向依赖common/Context，不回退直接FileOutputStream。Host创建MediaEngine时绑定当前runtime代次的provider；缺失、quiet、未就绪、停止、拒绝均只停止诊断采集，不影响音频。音频使用异步request/onReady，原磁盘worker的32容量队列拒绝溢出，SETUP/listen不等待；ready前包跳过并汇总计数，不缓冲且不承诺首包完整。手动报告只在后台线程有界等待2秒。
 
 报告按完整UTF-8编码计数，音频每setup预留完整16MiB（含24字节header），按目标/Store较大块取整并另收文件/缺失目录余量。每次准入在runtime现有磁盘worker扫描；包回调只写已授予输出，不扫描/借新代额度。API18共享根DiPlay-诊断报告-*及私有/外部audio历史每次动态计费，包含partial和活跃文件；完整活跃承诺额外保留，允许保守双计。旧超限数据保留，新增长拒绝；扫描/块大小/空间未知、只读、卸载、链接路径拒绝。目标分区另扣完整外部承诺与生产者promise，不用/data富余替代外部空间。
 
-所有写/flush/close/revoke通过同一writer monitor；最终buffer由common拥有。stop先关闭准入，worker收尾关闭writer；关闭/flush/fsync不确认时保留全额债务和旧generation，后继磁盘owner不启动。阻塞关闭不在UI/OWNER_LOCK内。报告或音频失败后新建partial保留、持续只读计费；唯一createNewFile重试保护原名，不truncate/delete已有文件。
+所有写/flush/close/revoke通过同一writer monitor；最终buffer由common拥有；沿原音频flush/close语义，不新增物理fd.sync。stop先关闭准入，worker收尾关闭writer；关闭/flush不确认时保留全额债务和旧generation，后继磁盘owner不启动。阻塞关闭不在UI/OWNER_LOCK内。报告或音频失败后新建partial保留、持续只读计费；唯一createNewFile重试保护原名，不truncate/delete已有文件。
 
-后果：正面是两个旁路统一归属、跨session受相同预算控制、旧证据保留；负面是保守双计可能提前拒绝，2秒worker准入等待可能跳过诊断，关闭失败可能持续阻断取证直到进程结束。API29 MediaStore/任意SAF沿用现行为，明确不在本次API18已知路径保证内。文件系统按长度/块/目录模型计费，非实测st_blocks；不保证其他App/系统写盘，也不声称java.io检查能抵抗外进程恶意替换父目录的竞态。
+后果：正面是两个旁路统一归属、跨session受相同预算控制、旧证据保留；负面是保守双计可能提前拒绝，报告2秒worker等待可能失败、音频异步准入可能遗漏ready前诊断包，关闭失败可能持续阻断取证直到进程结束。API29 MediaStore/任意SAF沿用现行为，明确不在本次API18已知路径保证内。文件系统按长度/块/目录模型计费，非实测st_blocks；不保证其他App/系统写盘，也不声称java.io检查能抵抗外进程恶意替换父目录的竞态。
 
 替代方案：独立目录cap/第二Store不能给统一并发保证；把整个audio目录作ownedPaths会隐藏旧actual且扩大删除权限；只保留三流占位遗漏audioType和setup重建；先释放再flush或超时交接会产生无主晚写，均不采用。迁移旧数据/删历史违反本次保留约束，不采用。
 

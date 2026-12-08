@@ -236,13 +236,30 @@ class ExternalDiagnosticOutputsTest {
         assertTrue(refusal.detail.contains("SCAN_UNKNOWN"))
     }
 
+    @Test fun headerFailureRetainsVisibleDebtAndLateReadinessCannotResurrectClosedCapture(): Unit = Fixture().use { f ->
+        val outputs = f.outputs()
+        var ready: ((com.shilapi.xcertplay.airplay.AudioCaptureOutput?) -> Unit)? = null
+        val capture = AudioPacketCapture(f.audio,100,provider=AudioCaptureOutputProvider { _,_,_,_,callback -> ready=callback })
+        capture.record(byteArrayOf(1),null,null,null)
+        capture.close()
+        val late = outputs.openAudio(f.audio,100,"late",64)
+        requireNotNull(ready).invoke(late)
+        assertEquals(0,late.file.length())
+        assertTrue(outputs.describe().contains("writers=0"))
+        val failed = f.outputs(opener = { object : OutputStream() { override fun write(value: Int) { throw IOException("header write failed") } } })
+        val broken = AudioPacketCapture(f.audio,100,maxBytes=64,provider=AudioCaptureOutputProvider { dir,type,audioType,bytes,callback -> callback(failed.openAudio(dir,type,audioType,bytes)) })
+        broken.record(byteArrayOf(1),null,null,null);broken.close()
+        assertFalse(failed.revokeAll())
+        assertTrue(failed.describe().contains("writers=1"))
+    }
+
     @Test fun realAudioProducerKeepsXcaudioFormatAndHasNoUnboundedFallback(): Unit = Fixture().use { f ->
         val outputs = f.outputs()
         val absent = AudioPacketCapture(f.audio, 100)
         absent.record(byteArrayOf(1), null, null, null); absent.close()
         assertFalse(f.audio.exists())
         val capture = AudioPacketCapture(f.audio, 100, maxPackets = 1, maxBytes = 64,
-            provider = AudioCaptureOutputProvider { dir, type, audioType, bytes -> outputs.openAudio(dir,type,audioType,bytes) }, audioType = "media")
+            provider = AudioCaptureOutputProvider { dir, type, audioType, bytes, ready -> ready(outputs.openAudio(dir,type,audioType,bytes)) }, audioType = "media")
         capture.record(byteArrayOf(1,2), byteArrayOf(3), 4, null)
         capture.close()
         val bytes = capture.file.readBytes()

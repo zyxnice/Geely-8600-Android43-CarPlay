@@ -10,7 +10,7 @@ import com.shilapi.xcertplay.airplay.AudioCaptureOutputProvider
 import android.os.Environment
 import android.os.Looper
 import java.io.IOException
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.io.File
@@ -75,15 +75,33 @@ class ForensicsRuntime private constructor(
     private var heartbeat: CaptureHeartbeat? = null
     private var capabilityReport = JSONObject()
     @Volatile private var externalOutputs: ExternalDiagnosticOutputs? = null
-    private val diskRequests = ConcurrentLinkedQueue<() -> Unit>()
+    private val diskRequests = ArrayBlockingQueue<() -> Unit>(32)
     @Volatile private var budgetState = "NOT_READY"
     private var nextBudgetSampleNs = 0L
     @Volatile private var budgetSampleNs = 0L
 
     /** A generation-bound provider; a late setup can never borrow a newer generation's Store. */
-    fun audioCaptureProvider(): AudioCaptureOutputProvider = AudioCaptureOutputProvider { directory, type, audioType, bytes ->
-        runCatching { diskOutput { it.openAudio(directory, type, audioType, bytes) } }
-            .onFailure { Log.w(TAG, "audio diagnostic refused generation=$generation reason=${it.message}") }.getOrNull()
+    fun audioCaptureProvider(): AudioCaptureOutputProvider = AudioCaptureOutputProvider { directory, type, audioType, bytes, ready ->
+        val request: () -> Unit = {
+            var opened: AudioCaptureOutput? = null
+            var delivered = false
+            try {
+                if (!running || startupStatus != "RUNNING") throw IOException("diagnostic_generation_not_ready:$startupStatus")
+                opened = (externalOutputs ?: throw IOException("diagnostic_provider_unavailable")).openAudio(directory,type,audioType,bytes)
+                if (!running) { opened.stream.close(); opened = null }
+                delivered = true
+                ready(opened)
+            } catch (error: Throwable) {
+                // Callback/header failures still close the registered writer, or leave visible debt.
+                runCatching { opened?.stream?.close() }
+                Log.w(TAG, "audio diagnostic refused generation=$generation reason=${error.message}")
+                if (!delivered) runCatching { ready(null) }
+            } finally { refreshBudgetState() }
+        }
+        if (!enqueueDiskRequest(request)) {
+            Log.w(TAG, "audio diagnostic skipped generation=$generation reason=not_ready_stopping_or_queue_full")
+            runCatching { ready(null) }
+        } else worker?.let(LockSupport::unpark)
     }
 
     internal fun openReport(name: String, bytes: Long): AudioCaptureOutput = diskOutput { it.openReport(name, bytes) }
@@ -97,7 +115,7 @@ class ForensicsRuntime private constructor(
         var abandoned = false
         var result: AudioCaptureOutput? = null
         var failure: Throwable? = null
-        diskRequests.add {
+        val request: () -> Unit = {
             var opened: AudioCaptureOutput? = null
             try {
                 if (!running || startupStatus != "RUNNING") throw IOException("diagnostic_generation_stopping")
@@ -108,12 +126,13 @@ class ForensicsRuntime private constructor(
             } catch (error: Throwable) { synchronized(gate) { failure = error } }
             finally { refreshBudgetState(); done.countDown() }
         }
+        if (!enqueueDiskRequest(request)) throw IOException("diagnostic_request_queue_full_or_stopping")
         worker?.let(LockSupport::unpark)
         try { done.await(2, TimeUnit.SECONDS) }
         catch (error: InterruptedException) {
             synchronized(gate) { abandoned = true }
             // A delivered result also remains registered until the disk worker revokes it.
-            result?.let { output -> diskRequests.add { runCatching { output.stream.close() } }; worker?.let(LockSupport::unpark) }
+            result?.let { output -> diskRequests.offer { runCatching { output.stream.close() } }; worker?.let(LockSupport::unpark) }
             Thread.currentThread().interrupt()
             throw IOException("diagnostic_admission_interrupted", error)
         }
@@ -124,7 +143,12 @@ class ForensicsRuntime private constructor(
         }
     }
 
-    private fun drainDiskRequests() { while (true) (diskRequests.poll() ?: return).invoke() }
+    /** Memory-only queue gate pairs with worker exit so accepted callbacks cannot be stranded after drain. */
+    private fun enqueueDiskRequest(request: () -> Unit): Boolean = synchronized(diskRequests) {
+        running && startupStatus == "RUNNING" && diskRequests.offer(request)
+    }
+
+    private fun drainDiskRequests() { repeat(32) { (diskRequests.poll() ?: return).invoke() } }
 
     private fun refreshBudgetState() {
         val store = storeRef ?: return
@@ -209,6 +233,8 @@ class ForensicsRuntime private constructor(
             runCatching { front.drainTo(consumer::record) }
             runCatching { recorder?.shutdown("runtime_stopped") }
         } finally {
+            synchronized(diskRequests) { running = false }
+            externalOutputs?.stopAdmissions()
             tearDown()
             drainDiskRequests() // stopped requests are refused, not orphaned
             if (externalOutputs?.revokeAll() != false) {

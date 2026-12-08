@@ -36,34 +36,48 @@ class AudioPacketCapture(
     private val closed = AtomicBoolean(false)
     private var packets = 0
     private var bytesWritten: Long = (MAGIC.size + HEADER_BYTES).toLong()
-    private val output: DataOutputStream?
+    private var output: DataOutputStream? = null
+    private var packetsBeforeAdmission = 0
 
-    val file: File
+    @Volatile var file: File = File(directory, "audio-capture-unavailable-type-$streamType.xcap")
+        private set
 
     init {
-        var opened: AudioCaptureOutput? = null
-        output = try {
+        if (provider == null) Log.w(TAG, "audio capture refused type=$streamType reason=budget_provider_unavailable")
+        else try {
             require(maxBytes >= MAGIC.size + HEADER_BYTES)
-            opened = provider?.open(directory, streamType, audioType, maxBytes)
-            if (opened == null) {
-                Log.w(TAG, "audio capture refused type=$streamType reason=budget_provider_unavailable_or_refused")
-                null
-            } else {
-                DataOutputStream(opened.stream).also {
-                    it.write(MAGIC)
-                    it.writeInt(VERSION)
-                    it.writeInt(streamType)
-                    it.writeLong(System.currentTimeMillis())
-                    it.flush()
-                    Log.i(TAG, "audio capture started type=$streamType file=${opened.file.absolutePath}")
-                }
-            }
+            // SETUP/listen must continue while the incident disk worker is busy. No packet queue:
+            // only future packets after readiness are captured, with the omitted count reported.
+            provider.request(directory, streamType, audioType, maxBytes, ::acceptOutput)
         } catch (error: Exception) {
-            runCatching { opened?.stream?.close() }
-            Log.w(TAG, "audio capture could not open type=$streamType", error)
-            null
+            Log.w(TAG, "audio capture request failed type=$streamType", error)
         }
-        file = opened?.file ?: File(directory, "audio-capture-unavailable-type-$streamType.xcap")
+    }
+
+    @Synchronized private fun acceptOutput(opened: AudioCaptureOutput?) {
+        if (opened == null) {
+            Log.w(TAG, "audio capture refused type=$streamType reason=budget_provider_refused")
+            return
+        }
+        if (closed.get()) {
+            // Late ready after teardown stays on the provider's worker; never resurrect this stream.
+            runCatching { opened.stream.close() }.onFailure { Log.w(TAG, "late audio capture close failed type=$streamType", it) }
+            return
+        }
+        file = opened.file
+        try {
+            output = DataOutputStream(opened.stream).also {
+                it.write(MAGIC)
+                it.writeInt(VERSION)
+                it.writeInt(streamType)
+                it.writeLong(System.currentTimeMillis())
+                it.flush()
+            }
+            Log.i(TAG, "audio capture started type=$streamType file=${file.absolutePath} skippedBeforeAdmission=$packetsBeforeAdmission")
+        } catch (error: Exception) {
+            runCatching { opened.stream.close() }
+            Log.w(TAG, "audio capture could not open type=$streamType", error)
+        }
     }
 
     fun record(
@@ -72,9 +86,14 @@ class AudioPacketCapture(
         sample: Int?,
         error: Throwable?,
     ) {
-        if (output == null || closed.get()) return
+        if (closed.get()) return
         synchronized(this) {
             if (closed.get() || packets >= maxPackets) return
+            val output = output
+            if (output == null) {
+                if (packetsBeforeAdmission < Int.MAX_VALUE) packetsBeforeAdmission++
+                return
+            }
             val errorBytes = error?.message?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
             val recordBytes = 4L * 4 + 8 + wire.size + (rtp?.size ?: 0) + errorBytes.size
             if (bytesWritten + recordBytes > maxBytes) {
@@ -103,6 +122,7 @@ class AudioPacketCapture(
 
     @Synchronized override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        val output = output
         try {
             output?.flush()
             output?.close()
@@ -113,7 +133,7 @@ class AudioPacketCapture(
                 Log.i(
                     TAG,
                     "audio capture stopped type=$streamType packets=$packets " +
-                        "bytes=$bytesWritten file=${file.absolutePath}",
+                        "bytes=$bytesWritten file=${file.absolutePath} skippedBeforeAdmission=$packetsBeforeAdmission",
                 )
             }
         }

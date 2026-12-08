@@ -63,7 +63,7 @@ class ForensicsRuntimeGenerationTest {
             assertNull(b.storeForTest)
             assertTrue(ForensicsRuntime.ownerPresent())
             assertTrue(!a.exited)
-            assertNull(oldProvider.open(File(directory,"audio"),100,"late",1024))
+            oldProvider.request(File(directory,"audio"),100,"late",1024) { assertNull(it) }
             release.countDown()
             await { b.startupStatus == "RUNNING" }
             assertTrue(a.exited)
@@ -88,6 +88,83 @@ class ForensicsRuntimeGenerationTest {
             org.junit.Assert.assertNotEquals(old,file)
             org.junit.Assert.assertArrayEquals(content.toByteArray(Charsets.UTF_8),file.readBytes())
         } finally { pool.shutdownNow(); ForensicsRuntime.stop();await { !ForensicsRuntime.ownerPresent() };directory.deleteRecursively() }
+    }
+
+    @Test fun audioSetupNeverWaitsForBusyIncidentDiskWorker() {
+        val runtime = ForensicsRuntime.start(app)!!
+        await { runtime.startupStatus == "RUNNING" }
+        val directory = java.nio.file.Files.createTempDirectory("async-audio").toFile().canonicalFile
+        val audio = File(directory,"audio")
+        val adapter = ExternalDiagnosticOutputs(runtime.storeForTest!!,listOf(audio),directory,{ FreeSpace { Long.MAX_VALUE/4 } })
+        ForensicsRuntime::class.java.getDeclaredField("externalOutputs").apply { isAccessible=true }.set(runtime,adapter)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        @Suppress("UNCHECKED_CAST")
+        val queue = ForensicsRuntime::class.java.getDeclaredField("diskRequests").apply { isAccessible=true }.get(runtime) as java.util.Queue<() -> Unit>
+        queue.add { entered.countDown(); release.await(5,TimeUnit.SECONDS) }
+        val thread = ForensicsRuntime::class.java.getDeclaredField("worker").apply { isAccessible=true }.get(runtime) as Thread
+        java.util.concurrent.locks.LockSupport.unpark(thread)
+        assertTrue(entered.await(5,TimeUnit.SECONDS))
+        val returned = CountDownLatch(1)
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val setup = pool.submit<com.shilapi.xcertplay.airplay.AudioPacketCapture> {
+            com.shilapi.xcertplay.airplay.AudioPacketCapture(audio,100,provider=runtime.audioCaptureProvider()).also { returned.countDown() }
+        }
+        try {
+            assertTrue("real capture construction in onAudio must not wait for disk before listen/SETUP response",returned.await(500,TimeUnit.MILLISECONDS))
+            val capture = setup.get()
+            capture.record(byteArrayOf(1),null,null,null) // no buffered packets before admission
+            capture.close() // late readiness must close rather than resurrect this capture
+            release.countDown()
+            await { queue.isEmpty() && adapter.describe().contains("writers=0") }
+        } finally {
+            release.countDown()
+            runCatching { setup.get(4,TimeUnit.SECONDS).close() }
+            pool.shutdownNow()
+            ForensicsRuntime.stop();await { !ForensicsRuntime.ownerPresent() }
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun boundedAudioRequestsRefuseOverflowAndCallbacksFinishExactlyOnce() {
+        val runtime = ForensicsRuntime.start(app)!!
+        await { runtime.startupStatus == "RUNNING" }
+        val directory = java.nio.file.Files.createTempDirectory("async-queue").toFile().canonicalFile
+        val audio = File(directory,"audio")
+        val adapter = ExternalDiagnosticOutputs(runtime.storeForTest!!,listOf(audio),directory,{ FreeSpace { Long.MAX_VALUE/4 } })
+        ForensicsRuntime::class.java.getDeclaredField("externalOutputs").apply { isAccessible=true }.set(runtime,adapter)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        @Suppress("UNCHECKED_CAST")
+        val queue = ForensicsRuntime::class.java.getDeclaredField("diskRequests").apply { isAccessible=true }.get(runtime) as java.util.Queue<() -> Unit>
+        queue.add { entered.countDown(); release.await(5,TimeUnit.SECONDS) }
+        java.util.concurrent.locks.LockSupport.unpark(ForensicsRuntime::class.java.getDeclaredField("worker").apply { isAccessible=true }.get(runtime) as Thread)
+        assertTrue(entered.await(5,TimeUnit.SECONDS))
+        val counts = java.util.concurrent.atomic.AtomicIntegerArray(33)
+        val callbacks = CountDownLatch(33)
+        val refused = java.util.concurrent.atomic.AtomicInteger()
+        try {
+            repeat(33) { index -> runtime.audioCaptureProvider().request(audio,100,"type-$index",1024) {
+                counts.incrementAndGet(index)
+                if (it == null) refused.incrementAndGet() else it.stream.close()
+                callbacks.countDown()
+            } }
+            assertEquals(32,queue.size)
+            assertEquals(1,refused.get())
+            release.countDown()
+            assertTrue(callbacks.await(5,TimeUnit.SECONDS))
+            repeat(33) { assertEquals(1,counts.get(it)) }
+            assertTrue(adapter.describe().contains("writers=0"))
+            val thrownCallback = CountDownLatch(1)
+            runtime.audioCaptureProvider().request(audio,100,"throwing",1024) {
+                thrownCallback.countDown()
+                throw java.io.IOException("consumer callback failed")
+            }
+            assertTrue(thrownCallback.await(5,TimeUnit.SECONDS))
+            await { adapter.describe().contains("writers=0") }
+        } finally {
+            release.countDown();ForensicsRuntime.stop();await { !ForensicsRuntime.ownerPresent() };directory.deleteRecursively()
+        }
     }
 
     @Test fun startDuringAStoppingSetupPublishesTheNextFrontAtOnceAndQueuesOnlyItsDiskWork() {

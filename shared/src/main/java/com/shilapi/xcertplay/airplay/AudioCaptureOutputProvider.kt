@@ -3,11 +3,12 @@ package com.shilapi.xcertplay.airplay
 import java.io.File
 import java.io.OutputStream
 
-/** Optional diagnostic capability, bound to one storage-owner generation. Refusal never stops audio. */
+/** Optional, generation-bound diagnostic capability. Request must not wait for storage on SETUP. */
 fun interface AudioCaptureOutputProvider {
-    /** Called once per setup, never on a packet callback. All buffers and revocation belong to the provider. */
-    fun open(directory: File, streamType: Int, audioType: String, maxPayloadBytes: Long): AudioCaptureOutput?
+    /** Called once per setup. Exactly one readiness/refusal callback; packets before readiness are not buffered. */
+    fun request(directory: File, streamType: Int, audioType: String, maxPayloadBytes: Long,
+        ready: (AudioCaptureOutput?) -> Unit)
 }
 
-/** Closing [stream] confirms that the provider's buffers cannot write after its reservation is released. */
+/** Provider owns all disk buffering; close confirms no buffer may write after reservation release. */
 data class AudioCaptureOutput(val file: File, val stream: OutputStream)

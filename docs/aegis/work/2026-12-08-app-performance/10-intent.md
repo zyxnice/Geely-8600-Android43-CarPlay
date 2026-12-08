@@ -124,3 +124,11 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 ## S8独立规格复核后的最小修补（2026-12-09）
 
 根因假设：shutdown的成功出口只处理自身waiters而遗漏同一PendingClose期间的stopWaiters；新Host注册observer时不回放已有PendingClose，故重建后没有接续晚完成轮询。Decision: code-change，仍由原BackgroundSession/Host负责同一关闭门，补完成生产者与状态订阅重放，不增加owner/transport，也不改变Controller最终失败结论。先用真实shutdown+两stop等待者和真实location阻塞关闭+旧Host销毁/新Host生命周期复现，成功/失败/注册前成功/旧续程不复活/后续显式认领作为回归。全量fixture污染按顾问独立证据另修，不改生产clear放宽关闭门。
+
+## S9独立复核P2：音频SETUP不得等待预算worker
+
+根因假设：AirPlay handleSetup逐流调用onAudio，capture构造同步diskOutput.await(2s)在listen/SETUP响应前等待incident worker，故显式marker诊断会拖慢正常媒体。Decision: code-change。shared改小型异步request/onReady，runtime在原worker的32容量队列offer，不开新线程、不缓冲包；未ready包跳过计数，晚ready/close/旧代次以原writer门关闭或保债务。报告继续后台2s有界等待。用真实runtime阻塞worker+latch和真实capture构造证明旧等待RED，修后保证SETUP不等且关闭前后回调恰好一次。删去本slice新增fd.sync，原capture无该物理持久契约，确认buffer及文件close后才释放足够；不增加packet close物理同步开销。
+
+## S8质量复核：公开BLOCKED时的同步重入
+
+根因假设：初次waitfalse把blockClose通知先发出，observer可在UI任务执行前资源已完整成功时同步recheck/completeStop(true)，抢先复活原超时stop续程。先按三条真实Host路径（disconnect/restart/shutdown）、真实location latch、实际onStart observer及暂停UI时序RED；最小修复应在同一PendingClose状态转换内先将原失败批次以false结束，再公开可触发recheck的通知，并守住回调重入仍看到阻断态。不放宽Controller最终结果，不新增owner。

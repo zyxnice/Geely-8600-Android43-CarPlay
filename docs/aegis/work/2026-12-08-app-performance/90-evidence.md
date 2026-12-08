@@ -129,3 +129,15 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 ## P4 跨版本缓存键评估（保留）
 
 当前目录键绑定FORMAT/KIT/versionCode/lastUpdateTime，内容key另含环境尺寸、变体/参数和输出尺寸；升级会失效，安全但有冷算。只移除安装身份会让底图/资源变更复用旧像素；仅对PNG文件hash也未覆盖渲染算法/所有参数与Android资源选择。完整安全方案需构建期生成且验证覆盖内容指纹，或在worker端加载后hash，但后者未避免冷解码且增大启动IO。此次没有收益/覆盖证据支持该扩展，保留键。32MiB全root、24MiB内存、5MiB写队列、末次IO取消均未动；无车时不把未来指纹方案写成已完成。
+
+## S8 D1 接入与独立 P1 收紧（覆盖前述晚执行器结论）
+
+独立审核指出289fc52的“旧资源成功快照＋晚isTerminated”可以错放行：USBMUX握手阻塞期间旧清理读到mux=null，worker稍后才发布真实USB资源。已撤回此放行，恢复teardownSucceeded在完整资源清理+有界executor等待结束时一次确认。executor超时后，即使后来终止仍保持BLOCKED；可退出，但不承诺再检查可恢复。前述289“晚执行器已解决”的范围结论撤销。
+
+- 有效反例：CarPlayCloseGateTest.lateMuxHandshake... 通过受控USB driver边界运行真实Iap2UsbSession/Iap2UsbMuxHost.open与reader，延迟版本回包至旧Controller清理快照后，再执行相同open-then-publish边界（不执行其后的配对/MFi）。289源码重放（仅加只读teardownFinished供新测试编译）在真实晚mux仍存在时错误awaitClosed=true，测试RED。当前保守实现同反例GREEN；不是只用无资源任务证明。
+- 另一个实际可恢复场景：真实location provider关闭慢于Host四秒等待，Controller尚未完成完整teardown。待资源关闭、完整结论最终成功后，检查回到idle，未新建controller；原先失败回调不会复活。最终资源失败和executor超时始终false。
+- 进程级PendingClose保留原owner、controller及实际transport；停止等待者收到Boolean，DiPlayActivity只在true时继续切换/启动/重置。清理中无按钮，失败后主检查、次退出；原owner未释放不采纳快照/不建owner。重复stop、替换Activity、取消/代次、设置返回均使用同一门。
+- recheck只调用awaitClosed(0)读结论，无阻塞关闭；仅Controller尚未得最终结论时由当前可见Host每秒读一次，销毁后撤销，最终失败停止观察。退出独立线程终止进程，不排在长teardown任务后、不承诺自动拉起或已验证USB释放。
+- 六语言资源已接入；D1模型携带对应诊断上下文，pane保留打开/返回，不把重启iPhone作为该状态唯一建议。
+- Gate2主机渲染直接由真实stopSessionInPlace/homeModel产生（生产Views），无手改按钮标签；两transport/状态/高度/模式/1.3字级/诊断，另补五种非中文大字代表图。第一次渲染失败是fixture在finally没idle停止回调，已定位并只修fixture；不是改产品来遮蔽状态。
+- 自测正在最终扩大回归；没有H53/API18实际屏幕、资源释放、退出重开或实车连接验收。

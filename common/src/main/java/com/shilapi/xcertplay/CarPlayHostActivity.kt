@@ -788,6 +788,11 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (CarPlayBackgroundSession.pendingClose() != null) {
+            startupAutoConnectConsumed = true
+            updateDebugOverlays()
+            return
+        }
         setIntent(intent)
         val bootAutoConnect = intent.getBooleanExtra(EXTRA_BOOT_AUTO_CONNECT, false)
         // A re-delivered connect request (USB attach or an explicit transport intent, e.g. after the
@@ -817,6 +822,9 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        CarPlayBackgroundSession.observeClose(this) {
+            runOnUiThread { if (!hostUiDestroyed) refreshTeardownHome() }
+        }
         mainHandler.removeCallbacks(pollConfiguration)
         mainHandler.post(pollConfiguration)
         CenterMapOverlay.onDiPlayScreenShown()
@@ -868,6 +876,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     /** Adopt settings changed by the home screen before this reused host can start another session. */
     private fun syncTransport(): Boolean {
+        if (CarPlayBackgroundSession.pendingClose() != null) { updateDebugOverlays(); return false }
         if (switchingTransport) return true
         val requested = intent?.takeIf { it.hasExtra(EXTRA_TRANSPORT_WIRELESS) }
             ?.getBooleanExtra(EXTRA_TRANSPORT_WIRELESS, wirelessEnabled)
@@ -1200,6 +1209,8 @@ class CarPlayHostActivity : ComponentActivity() {
         mainHandler.removeCallbacks(refreshPendingLogView)
         mainHandler.removeCallbacks(showStageElapsedNotice)
         hostUiDestroyed = true
+        CarPlayBackgroundSession.observeClose(this, null)
+        mainHandler.removeCallbacks(observeLateTeardown)
         statusScrollView?.let { scroll ->
             logScrollChangedListener?.let { listener ->
                 if (scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnScrollChangedListener(listener)
@@ -1354,7 +1365,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         connectionRetryButton = retry
         val stop = diPlayButton(getString(R.string.diplay_cancel_wait)) {
-            if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showHostHome() }
+            if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { clean -> if (clean) showHostHome() }
         }
         connectionStopButton = stop
         val hotspot = diPlayButton(getString(R.string.open_car_hotspot_settings), DiPlayButtonStyle.PRIMARY) {
@@ -4160,6 +4171,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun maybeStartCarPlay() {
+        if (CarPlayBackgroundSession.pendingClose() != null) return
         if (shuttingDown.get()) return
         // Persistent idle home (ADR-0015): never auto-start a connection while showing the idle home;
         // the user starts it with 打开连接 (startConnection clears homeIdle first).
@@ -4243,6 +4255,7 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayBackgroundSession.clear(oldController, keepOwner = true)
         sessionDisplay = null
         val diagnosticLog = sessionLog
+        val closing = beginPendingClose(oldController)
         teardownExecutor.execute {
             val started = System.nanoTime()
             oldController?.close()
@@ -4259,13 +4272,16 @@ class CarPlayHostActivity : ComponentActivity() {
                     if (!completed) {
                         // Keep the restart gate closed: the previous USB owner may still be alive.
                         appendLog("Previous connection teardown is incomplete; reconnect paused")
-                        setConnectionStage("旧连接尚未释放，重连已暂停")
+                        CarPlayBackgroundSession.blockClose(closing)
+                        CarPlayBackgroundSession.completeStop(false)
                         return@runOnUiThread
                     }
+                    if (!CarPlayBackgroundSession.completeClose(closing)) return@runOnUiThread
                     controller = null
                     sink = null
                     handshakeResetInProgress = false
-                    startCarPlay(size)
+                    CarPlayBackgroundSession.completeStop(true)
+                    if (closing.stopRequested || closing.wasBlocked) showHostHome() else startCarPlay(size)
                 }
             }
         }
@@ -4293,7 +4309,7 @@ class CarPlayHostActivity : ComponentActivity() {
      * runs the existing connect/unlock/failure/retry states and reveals full-screen only on a real MAIN
      * frame (ADR-0015 / ADR-0014). For wireless without a selected phone, open the real picker first. */
     private fun startConnection(wireless: Boolean) {
-        if (CarPlayBackgroundSession.isStopping()) return
+        if (CarPlayBackgroundSession.isStopping() || handshakeResetInProgress || shuttingDown.get()) return
         startupAutoConnectConsumed = true
         AirPlayPersistence.saveWirelessEnabled(this, wireless)
         wirelessEnabled = wireless
@@ -4358,12 +4374,13 @@ class CarPlayHostActivity : ComponentActivity() {
      * settings (menuOpen -> false) re-evaluates and reveals exactly once if the same session is still ready.
      */
     private fun shouldRevealProjection(): Boolean =
-        activityResumed && !homeIdle && !menuOpen && settingsPageSession == null &&
+        CarPlayBackgroundSession.pendingClose() == null && activityResumed && !homeIdle && !menuOpen && settingsPageSession == null &&
             !homePhonePicker.visible && connectingView?.overlayOpen != true && !userHoldingHome &&
             sink?.mainVideoReady() == true
 
     /** Selection changes reconnect only after the user requested a connection/switch, never on browsing. */
     private fun onHomePhoneSelected(connectAfterSelection: Boolean) {
+        if (CarPlayBackgroundSession.isStopping() || handshakeResetInProgress || shuttingDown.get()) return
         DiPlayPreferences.phoneName(this)?.takeIf { it.isNotBlank() }?.let { name ->
             // app.js: 已选择 <name>, names longer than 14 characters end in an ellipsis
             homeToast(R.string.diplay_b_toast_selected, if (name.length > 14) name.take(14) + "…" else name)
@@ -4431,11 +4448,75 @@ class CarPlayHostActivity : ComponentActivity() {
         shutdown(terminateProcess = true, reason = "settings exit application")
     }
 
+    private val teardownExitRequested = AtomicBoolean(false)
+    private var observedTeardown: CarPlayBackgroundSession.PendingClose? = null
+    private val observeLateTeardown = object : Runnable {
+        override fun run() {
+            val closing = CarPlayBackgroundSession.pendingClose() ?: return
+            if (closing.controller?.awaitClosed(0) == true) closing.recheck()
+            else if (closing.controller?.teardownFinished() == false && !hostUiDestroyed)
+                mainHandler.postDelayed(this, 1_000)
+        }
+    }
+
+    private fun refreshTeardownHome() {
+        if (hostUiDestroyed) return
+        val closing = CarPlayBackgroundSession.pendingClose()
+        if (closing != null) {
+            observedTeardown = closing
+            mainHandler.removeCallbacks(observeLateTeardown)
+            if (closing.phase == CarPlayBackgroundSession.ClosePhase.BLOCKED &&
+                closing.controller?.teardownFinished() == false) mainHandler.postDelayed(observeLateTeardown, 1_000)
+            updateDebugOverlays()
+        } else if (observedTeardown?.wasBlocked == true) {
+            observedTeardown = null
+            controller = null
+            sink = null
+            handshakeResetInProgress = false
+            switchingTransport = false
+            shuttingDown.set(false)
+            showHostHome()
+        }
+    }
+
+    private fun beginPendingClose(oldController: CarPlayController?): CarPlayBackgroundSession.PendingClose {
+        lateinit var closing: CarPlayBackgroundSession.PendingClose
+        closing = CarPlayBackgroundSession.beginClose(this, oldController) { recheckPendingClose(closing) }
+        observedTeardown = closing
+        return closing
+    }
+
+    /** Read-only confirmation of the exact old controller; no close retry and no new transport owner. */
+    private fun recheckPendingClose(closing: CarPlayBackgroundSession.PendingClose) {
+        if (!CarPlayBackgroundSession.claimRecheck(closing)) return
+        // awaitClosed(0) is a non-blocking state observation. A previous four-second wait cannot starve it.
+        val clean = closing.controller?.awaitClosed(0) ?: true
+        if (clean) {
+            if (CarPlayBackgroundSession.completeClose(closing)) {
+                applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java))
+                CarPlayBackgroundSession.completeStop(true)
+                refreshTeardownHome()
+            }
+        } else CarPlayBackgroundSession.blockClose(closing)
+    }
+
+    private fun exitPausedDiPlay() {
+        if (!teardownExitRequested.compareAndSet(false, true)) return
+        appendLog("User requested DiPlay exit while previous connection cleanup is incomplete")
+        startupAutoConnectConsumed = true
+        // Do not assert that process exit proves helper/USB cleanup. The existing lease expiry is retained.
+        finish()
+        Thread({
+            Process.killProcess(Process.myPid())
+        }, "diplay-paused-exit").apply { isDaemon = true; start() }
+    }
+
     private val shutdownWaiters = mutableListOf<() -> Unit>()
     private var shutdownClean = false
 
     /** A normal disconnect drains the old USB owner without destroying the persistent home or its workers. */
-    private fun stopSessionInPlace(completion: () -> Unit) {
+    private fun stopSessionInPlace(completion: (Boolean) -> Unit) {
+        if (CarPlayBackgroundSession.pendingClose() != null) { completion(false); return }
         val generation = ++restartGeneration
         homeIdle = true
         handshakeResetInProgress = true
@@ -4450,6 +4531,8 @@ class CarPlayHostActivity : ComponentActivity() {
         sessionDisplay = null
         activeScreenStreamTypes.clear()
         activeAirPlaySession = null
+        val closing = beginPendingClose(oldController)
+        closing.stopRequested = true
         updateDebugOverlays()
         teardownExecutor.execute {
             oldController?.close()
@@ -4459,16 +4542,15 @@ class CarPlayHostActivity : ComponentActivity() {
             if (!clean) {
                 // Preserve the process-wide stop gate: opening a new USB owner here would race the old one.
                 mainHandler.post {
-                    if (!hostUiDestroyed && generation == restartGeneration) {
-                        setConnectionStage("旧连接尚未释放，重连已暂停")
-                    }
+                    CarPlayBackgroundSession.blockClose(closing)
+                    completion(false)
                 }
                 return@execute
             }
-            CarPlayBackgroundSession.releaseOwnerAfterClose(this)
+            CarPlayBackgroundSession.completeClose(closing)
             applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java))
             mainHandler.post {
-                completion()
+                completion(true)
                 if (!hostUiDestroyed && generation == restartGeneration && !shuttingDown.get()) {
                     handshakeResetInProgress = false
                     showHostHome()
@@ -4478,6 +4560,12 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun shutdown(terminateProcess: Boolean, reason: String, completion: () -> Unit = {}) {
+        CarPlayBackgroundSession.pendingClose()?.let { closing ->
+            if (terminateProcess) exitPausedDiPlay()
+            else if (shuttingDown.get() && closing.phase == CarPlayBackgroundSession.ClosePhase.RELEASING)
+                synchronized(shutdownWaiters) { shutdownWaiters.add(completion) }
+            return
+        }
         synchronized(shutdownWaiters) {
             if (shutdownClean) { mainHandler.post { completion() }; return }
             shutdownWaiters.add(completion)
@@ -4495,21 +4583,29 @@ class CarPlayHostActivity : ComponentActivity() {
         sink = null
         sessionDisplay = null
         Log.i(TAG, "shutdown reason=$reason terminateProcess=$terminateProcess")
+        val closing = beginPendingClose(oldController)
         teardownExecutor.execute {
             oldController?.close()
             val clean = oldController?.awaitClosed(CONTROLLER_CLOSE_TIMEOUT_MILLIS) ?: true
             oldSink?.close()
-            airPlayCommandExecutor.shutdown()
             if (terminateProcess) {
                 applicationContext.stopService(Intent(applicationContext, CarPlayVpnService::class.java))
             }
             Log.i(TAG, "shutdown complete clean=$clean")
             if (!clean && !terminateProcess) {
                 // A completion such as recreate() would otherwise open another USB owner.
-                mainHandler.post { setConnectionStage("旧连接尚未释放，重连已暂停") }
+                synchronized(shutdownWaiters) { shutdownWaiters.clear() }
+                mainHandler.post {
+                    shuttingDown.set(false)
+                    switchingTransport = false
+                    handshakeResetInProgress = true
+                    CarPlayBackgroundSession.blockClose(closing)
+                    CarPlayBackgroundSession.completeStop(false)
+                }
                 return@execute
             }
-            if (clean) CarPlayBackgroundSession.releaseOwnerAfterClose(this)
+            airPlayCommandExecutor.shutdown()
+            if (clean) CarPlayBackgroundSession.completeClose(closing)
             applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java))
             teardownExecutor.shutdown()
             if (clean) {
@@ -4939,9 +5035,8 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun cancelFromHome(@androidx.annotation.StringRes toastText: Int) {
         if (CarPlayBackgroundSession.isStopping()) return
-        CarPlayBackgroundSession.stop {
-            showHostHome()
-            homeToast(toastText)
+        CarPlayBackgroundSession.stop { clean ->
+            if (clean) { showHostHome(); homeToast(toastText) } else updateDebugOverlays()
         }
     }
 
@@ -4960,7 +5055,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private fun homeModel(): DiPlayHomeModel {
         val status = currentConnectionStatus
-        val wireless = wirelessEnabled
+        val wireless = CarPlayBackgroundSession.pendingClose()?.wireless ?: wirelessEnabled
         val phoneName = selectedHomePhoneName()
         val diagnostics = if (RuntimeDiagnostics.enabled()) DiPlayConnectionView.Action(R.string.diagnostics) {
             showUsbWaitDetails = true
@@ -4971,6 +5066,22 @@ class CarPlayHostActivity : ComponentActivity() {
             else DiPlayHomeModel.Phone(phoneName) { homePhonePicker.open(connectAfterSelection) }
         // Persistent idle home (ADR-0015): no session and not mid-connect => the READY home, not the
         // connecting card. Connecting starts in-place via startConnection().
+        CarPlayBackgroundSession.pendingClose()?.let { closing ->
+            val blocked = closing.phase == CarPlayBackgroundSession.ClosePhase.BLOCKED
+            return DiPlayHomeModel(
+                state = if (blocked) DiPlayHomeState.FAILED else DiPlayHomeState.CONNECTING,
+                wireless = wireless,
+                status = getString(if (blocked) R.string.diplay_close_blocked else R.string.diplay_close_releasing),
+                title = getString(if (blocked) R.string.diplay_close_blocked_title else R.string.diplay_close_releasing_title),
+                body = getString(if (blocked) R.string.diplay_close_blocked_body else R.string.diplay_close_releasing_body),
+                phone = null,
+                actions = if (!blocked) emptyList() else listOf(
+                    DiPlayConnectionView.Action(R.string.diplay_close_check, DiPlayButtonStyle.PRIMARY) { closing.recheck() },
+                    DiPlayConnectionView.Action(R.string.diplay_close_exit) { exitPausedDiPlay() }),
+                transportEnabled = false, diagnosticsExtra = diagnostics, teardownBlocked = blocked,
+                diagnosticsBody = getString(if (blocked) R.string.diplay_close_diag_blocked else R.string.diplay_close_diag_releasing),
+            )
+        }
         val idleHome = homeIdle && !CarPlayBackgroundSession.hasSession() && status == null
         if (idleHome) {
             if (wireless && phoneName == null && homePhonePicker.knownEmpty) {
@@ -5127,7 +5238,7 @@ class CarPlayHostActivity : ComponentActivity() {
         // Primary connecting view = the SHARED DiPlayConnectionView, used for ALL pre-video states so
         // connecting / unlock wait / failure / retry stay in one home component with no separate page.
         // The rich bespoke connectionPanel is now only the opt-in advanced diagnostics view.
-        val useWaitingPanel = !videoActive && !showUsbWaitDetails && !shuttingDown.get()
+        val useWaitingPanel = !videoActive && !showUsbWaitDetails && (!shuttingDown.get() || CarPlayBackgroundSession.pendingClose() != null)
         val logsWereVisible = statusScrollView?.visibility == View.VISIBLE
         val connectionWasVisible = connectionPanel?.visibility == View.VISIBLE || usbWaitingPanel?.visibility == View.VISIBLE
         usbWaitingPanel?.let { panel ->
@@ -5504,13 +5615,13 @@ internal data class CarPlaySessionDisplay(
 /** Process-local hand-off for keeping the CarPlay session alive while no Activity is visible. */
 internal object CarPlayBackgroundSession {
     @Volatile var active = false
-    private var stopAction: (((() -> Unit)) -> Unit)? = null
+    private var stopAction: ((((Boolean) -> Unit)) -> Unit)? = null
     private var stopping = false
     private var owner: Any? = null
     private var sessionSerial = 0L
     @Synchronized fun isOwner(candidate: Any): Boolean = owner === candidate
     @Synchronized fun hasSession(): Boolean = stopAction != null || stopping
-    @Synchronized fun isStopping(): Boolean = stopping
+    @Synchronized fun isStopping(): Boolean = stopping || pendingClose != null
 
     /** Monotonic identity of the CURRENT session (0 when none), so a deferred CarPlay entry armed for one
      * session is invalidated when the session is replaced before the entry fires (single-home-window). */
@@ -5523,23 +5634,83 @@ internal object CarPlayBackgroundSession {
         if (owner === expectedOwner) target = target?.copy(phoneName = name)
     }
 
-    private val stopWaiters = mutableListOf<() -> Unit>()
-
-    fun stop(completion: () -> Unit = {}) {
-        val action: (((() -> Unit)) -> Unit)?
+    enum class ClosePhase { RELEASING, BLOCKED }
+    class PendingClose(val owner: Any, val controller: CarPlayController?, val wireless: Boolean?, val recheck: () -> Unit) {
+        @Volatile var phase = ClosePhase.RELEASING
+        @Volatile var stopRequested = false
+        @Volatile var wasBlocked = false
+    }
+    private var pendingClose: PendingClose? = null
+    private var observerOwner: Any? = null
+    private var closeObserver: (() -> Unit)? = null
+    @Synchronized fun pendingClose(): PendingClose? = pendingClose
+    fun observeClose(owner: Any, observer: (() -> Unit)?) = synchronized(this) {
+        if (observer != null) { observerOwner = owner; closeObserver = observer }
+        else if (observerOwner === owner) { observerOwner = null; closeObserver = null }
+    }
+    private fun changed() { val callback = synchronized(this) { closeObserver }; callback?.invoke() }
+    fun beginClose(owner: Any, controller: CarPlayController?, recheck: () -> Unit): PendingClose {
+        val result = synchronized(this) {
+            pendingClose ?: PendingClose(owner, controller, target?.wireless, recheck).also { pendingClose = it }
+        }
+        changed()
+        return result
+    }
+    fun blockClose(close: PendingClose) {
         synchronized(this) {
-            if (stopping) { stopWaiters.add(completion); return }
-            action = stopAction
-            if (action != null) { stopping = true; stopWaiters.add(completion) }
+            if (pendingClose !== close) return
+            close.phase = ClosePhase.BLOCKED
+            close.wasBlocked = true
         }
-        if (action == null) { completion(); return }
-        action.invoke {
-            val callbacks = synchronized(this) {
-                stopping = false
-                stopWaiters.toList().also { stopWaiters.clear() }
+        changed()
+    }
+    fun claimRecheck(close: PendingClose): Boolean {
+        synchronized(this) {
+            if (pendingClose !== close || close.phase != ClosePhase.BLOCKED) return false
+            close.phase = ClosePhase.RELEASING
+        }
+        changed()
+        return true
+    }
+    fun completeClose(close: PendingClose): Boolean {
+        synchronized(this) {
+            if (pendingClose !== close || close.controller?.awaitClosed(0) == false) return false
+            pendingClose = null
+        }
+        releaseOwnerAfterClose(close.owner)
+        changed()
+        return true
+    }
+
+    private val stopWaiters = mutableListOf<(Boolean) -> Unit>()
+
+    /** False finishes the wait without authorizing a new owner; callers must keep their UI paused. */
+    fun stop(completion: (Boolean) -> Unit = {}) {
+        var action: ((((Boolean) -> Unit)) -> Unit)? = null
+        synchronized(this) {
+            pendingClose?.let {
+                it.stopRequested = true
+                if (it.phase == ClosePhase.BLOCKED) { action = null }
+                else { stopWaiters.add(completion); return }
             }
-            callbacks.forEach { it() }
+            if (pendingClose != null) action = null
+            else {
+                if (stopping) { stopWaiters.add(completion); return }
+                action = stopAction
+                if (action != null) { stopping = true; stopWaiters.add(completion) }
+            }
         }
+        val dispatch = action
+        if (dispatch == null) { completion(pendingClose() == null); return }
+        dispatch.invoke(::completeStop)
+    }
+
+    fun completeStop(clean: Boolean) {
+        val callbacks = synchronized(this) {
+            stopping = false
+            stopWaiters.toList().also { stopWaiters.clear() }
+        }
+        callbacks.forEach { it(clean) }
     }
 
     data class Snapshot(
@@ -5573,7 +5744,7 @@ internal object CarPlayBackgroundSession {
 
     @Synchronized
     fun store(controller: CarPlayController, sink: AndroidMediaSink, width: Int, height: Int,
-        owner: Any, display: CarPlaySessionDisplay, target: Target, stop: (() -> Unit) -> Unit) {
+        owner: Any, display: CarPlaySessionDisplay, target: Target, stop: ((Boolean) -> Unit) -> Unit) {
         this.stopAction = stop
         this.owner = owner
         this.sessionSerial++
@@ -5590,7 +5761,7 @@ internal object CarPlayBackgroundSession {
         if (expected != null && controller !== expected) return
         controller = null
         sink = null
-        if (!keepOwner) {
+        if (!keepOwner && pendingClose == null) {
             stopAction = null
             owner = null
             target = null

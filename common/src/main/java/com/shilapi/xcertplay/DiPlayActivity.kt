@@ -434,7 +434,7 @@ class DiPlayActivity : ComponentActivity() {
     private fun disconnectFromHome() {
         pendingAutoConnect = false
         pendingConnection = null
-        CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus() } }
+        CarPlayBackgroundSession.stop { _ -> runOnUiThread { refreshStatus() } }
         refreshStatus()
     }
 
@@ -1530,8 +1530,8 @@ class DiPlayActivity : ComponentActivity() {
             openProjection(wireless)
         }
         if (CarPlayBackgroundSession.hasSession()) {
-            CarPlayBackgroundSession.stop {
-                runOnUiThread { if (!isFinishing && !isDestroyed) open() }
+            CarPlayBackgroundSession.stop { clean ->
+                runOnUiThread { if (clean && !isFinishing && !isDestroyed) open() else refreshStatus() }
             }
             refreshStatus()
         } else open()
@@ -1938,7 +1938,7 @@ class DiPlayActivity : ComponentActivity() {
         AlertDialog.Builder(this).setTitle(getString(R.string.reset_carplay_wi_fi_2))
             .setMessage(getString(R.string.this_ends_the_existing_wi_fi_direct_connection_including_o))
             .setPositiveButton(getString(R.string.reset_and_connect)) { _, _ ->
-                CarPlayBackgroundSession.stop { runOnUiThread { resetWirelessGroup() } }
+                CarPlayBackgroundSession.stop { clean -> runOnUiThread { if (clean) resetWirelessGroup() else refreshStatus() } }
             }.setNegativeButton(getString(R.string.cancel), null).show()
     }
 

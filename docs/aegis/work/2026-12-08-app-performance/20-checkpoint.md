@@ -63,4 +63,23 @@
 
 - S5：EventSendStats 五秒窗口先做固定快照，完整字符串锁外格式化；TRACE逐条语义不动。Mac EventSendStatsTest 2项通过。
 
-- S7：四项独立调查与保留原因已写入90-evidence；新增当前MAIN TextureView固定五秒窗口及Controller单调阶段观察时间，保持媒体/超时策略。Mac TextureUpdateStats2、连接诊断3、CloseGate4共9项通过。Gate1 v3 经协调者fresh复验通过，下一步S8真实D1业务；预算尚未实现。
+- S7：四项独立调查与保留原因已写入90-evidence；新增当前MAIN TextureView固定五秒窗口及Controller单调阶段观察时间，保持媒体/超时策略。Mac TextureUpdateStats2、连接诊断3、CloseGate4共10项通过。Gate1 v3 经协调者fresh复验通过，下一步S8真实D1业务；预算尚未实现。
+
+## 第二批安全续接点（2026-12-09，S8已本地实现/主机验证，待独立审查）
+
+- 最新已完成切片：706f7c5/v3 51d5601 为 D1设计复验；78a9182为Geely资源/六语言过滤；2721de5为锁外统计格式化；b74a9ca为纹理更新与单调连接阶段观察。289fc52的晚executor放行已在本次撤回，不能继续引用其“晚执行器已解决”结论。
+- S8本次：进程级PendingClose保留原owner/controller/transport与阶段；stop失败显式false，调用方成功续程须检查结果。已暂停可检查/明确退出，退出独立于teardown队列。新意图/设置/重建不得开新owner；慢资源最终完整成功可以回idle，但executor最终超时仍保持失败。
+- 有效真实资源反例：USB session/USBMUX driver延迟握手，旧资源快照后晚发布mux；289源码RED，当前保守结论GREEN。测试只通过driver边界控制时序，真实pipe/handshake/reader不替换；未跑后续MFi/整车USB。
+- 最后顺序验证日志 task/output/d1-delivery-verification.log：六个相邻类45项零失败（D1 8、CloseGate5、Home10、Reveal7、Startup9、PmHostReady6），然后两模式各7个原生render测试全部通过；同一源码84张业务态图，未触车机。Gate2新独立复验待协调者，不能写已通过。
+- 图由真实stopSessionInPlace/homeModel驱动生产Views；zh两高度/两transport/两状态/默认和1.3字级/诊断，另en/ar/ru/es/uk的590大字代表页。仅SDK29主机字体，API18/H53未验。
+- Mac仅本地提交，未push、未合main、未构建分发APK、未OSS、未车辆操作。Windows最终构建/六语言实包/Media3 DEX/完整测试/lint/API18验包由协调者执行。
+
+### 必须继续的工作
+
+1. 协调者对本次固定diff做新的独立代码审查及业务态Gate2复验；按问题修复并重跑受影响检查。
+2. S9统一诊断预算尚未开始写。已读取Windows独立方案 APP-PERF-BUDGET-DESIGN-REVIEW.md，不能只加目录cap。沿当前ForensicsRuntime唯一Store的reserve(bytes, emptyList, purpose, evictable=false)，common有界可撤销外部输出provider注入shared；历史report/audio动态actual只读计入，外部分区floor、不可读fail-closed、writer关闭确认与generation交接必须一起覆盖。不要假设三流并发上限，不删除旧证据。见该报告与10-intent，实施前补小契约ADR。
+3. P1剩余原同步关键行保留，不能搬进丢最旧队列后称持久语义不变；P4跨版本键保留，有证据理由见90-evidence。四项性能均已各自成节，不称实车变快。
+4. 自然README/BUILD/当日变更记录尚未收尾；须反映预算实际实现与所有限制，不能写成全部优化已完成。
+5. 完整common/shared测试、lint及shared两个/var基线问题尚未在本批跑；下一批一次运行，按事实区分失败/跳过，不放宽路径安全。
+
+执行入口仍为当前Codex SSH，不声称Fable或Mac Codex CLI在运行；只在指定Mac工作树继续。Windows辅助脚本D:/temp/carplay-disconnect-20261204/codex-mac-perf-remote.py使用规范DPAPI/known_hosts/指纹与身份核验；所有产品编辑只在Mac。无AI凭据复制或新登录。

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diplay_close_releasing">Disconnecting</string>
+    <string name="diplay_close_releasing_title">Ending the previous connection</string>
+    <string name="diplay_close_releasing_body">You cannot change the connection method or iPhone until disconnection is confirmed.</string>
+    <string name="diplay_close_blocked">Connection paused</string>
+    <string name="diplay_close_blocked_title">The previous connection has not fully ended</string>
+    <string name="diplay_close_blocked_body">DiPlay has paused reconnection. You cannot change the connection method or iPhone yet. Check again, or exit and reopen DiPlay from the car desktop.</string>
+    <string name="diplay_close_check">Check again</string>
+    <string name="diplay_close_exit">Exit DiPlay</string>
+    <string name="diplay_close_diag_releasing">The previous connection is ending. You cannot change the connection method or iPhone yet. The connection entry returns only after disconnection is confirmed. Otherwise, Connection paused appears.</string>
+    <string name="diplay_close_diag_blocked">The previous connection has not fully ended. DiPlay has paused reconnection. You cannot change the connection method or iPhone yet.</string>
+    <string name="diplay_close_wait_title">Wait for disconnection</string>
+    <string name="diplay_close_wait_body">Return to the connection page to follow the current progress.</string>
+    <string name="diplay_close_later_title">If Connection paused appears</string>
+    <string name="diplay_close_later_body">You can then check again, or exit and reopen DiPlay from the car desktop.</string>
+    <string name="diplay_close_check_body">Only checks whether the previous connection has ended. If it has not, reconnection stays paused.</string>
+    <string name="diplay_close_exit_body">After exiting, reopen DiPlay from the car desktop. The car will not restart and DiPlay will not reopen automatically.</string>
+    <string name="diplay_close_phone_title">Connection method and iPhone</string>
+    <string name="diplay_close_phone_body">You cannot change these until disconnection is confirmed. Saved settings are retained.</string>
+    <string name="diplay_close_back_title">Return to connection</string>
+    <string name="diplay_close_back_body">Returning keeps the current state. Viewing this help does not start a connection.</string>
+</resources>

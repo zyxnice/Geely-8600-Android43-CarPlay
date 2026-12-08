@@ -209,6 +209,110 @@ class DiPlayNativeRenderCapture {
         }
     }
 
+    /** Gate2: obtain the model from the real Host cleanup path; no copied model or rewritten labels. */
+    private fun businessTeardownShot(name: String, blocked: Boolean, wireless: Boolean, height: Int,
+        largeFont: Boolean, diagnostics: Boolean) {
+        val host = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
+        shadowOf(host.application).setComponentNameAndServiceForBindService(
+            android.content.ComponentName(host, "TestHudService"), android.os.Binder())
+        fun put(name: String, value: Any?) = host.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(host, value)
+        val oldExecutor = host.javaClass.getDeclaredField("teardownExecutor").apply { isAccessible = true }
+            .get(host) as ExecutorService
+        oldExecutor.shutdownNow()
+        val teardown = PausedExecutorService()
+        put("teardownExecutor", teardown)
+        put("wirelessEnabled", wireless)
+        val config = com.shilapi.xcertplay.orchestration.CarPlayRuntimeConfig(
+            mfiTarget = com.shilapi.xcertplay.orchestration.MfiTarget.LOCAL,
+            transport = if (wireless) com.shilapi.xcertplay.orchestration.CarPlayTransport.WIRELESS
+                else com.shilapi.xcertplay.orchestration.CarPlayTransport.WIRED,
+            identification = com.shilapi.xcertplay.transport.Iap2IdentificationConfig(
+                name = "render", modelIdentifier = "render", manufacturer = "render", serialNumber = "render",
+                firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3))
+        val controller = com.shilapi.xcertplay.orchestration.CarPlayController(host, config,
+            com.shilapi.xcertplay.airplay.AirPlayConfig(deviceName = "render", deviceId = "02:00:00:00:00:02",
+                btMac = "02:00:00:00:00:01", sourceVersion = "1",
+                main = com.shilapi.xcertplay.airplay.AirPlayDisplayConfig(widthPixels = 1920, heightPixels = height)),
+            com.shilapi.xcertplay.airplay.AirPlayIdentity.generate(), com.shilapi.xcertplay.airplay.PairingStore(),
+            object : com.shilapi.xcertplay.airplay.AirPlaySessionListener {},
+            object : com.shilapi.xcertplay.airplay.AirPlayMediaHandler {}, {},
+            locationProvider = object : com.shilapi.xcertplay.transport.Iap2LocationProvider {
+                override fun start() = false
+                override fun stop() { throw java.io.IOException("render fixture: resource close failed") }
+                override fun latestNmea(): String? = null
+            })
+        val sink = com.shilapi.xcertplay.media.AndroidMediaSink()
+        put("controller", controller); put("sink", sink)
+        val stop = host.javaClass.getDeclaredMethod("stopSessionInPlace", kotlin.jvm.functions.Function1::class.java)
+            .apply { isAccessible = true }
+        CarPlayBackgroundSession.store(controller, sink, 1920, height, host,
+            CarPlaySessionDisplay(1920, height, android.view.Surface.ROTATION_0, true, true, 1920, height),
+            CarPlayBackgroundSession.Target(wireless, null, null)) { done -> host.runOnUiThread { stop.invoke(host, done) } }
+        try {
+            CarPlayBackgroundSession.stop()
+            idle()
+            if (blocked) { teardown.runAll(); idle() }
+            val live = host.javaClass.getDeclaredMethod("homeModel").apply { isAccessible = true }.invoke(host) as DiPlayHomeModel
+            check(live.teardownBlocked == blocked) { "expected=$blocked state=${live.state} phase=${CarPlayBackgroundSession.pendingClose()?.phase}" }
+            val ctx = if (largeFont) context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+                fontScale = 1.3f
+            }) else context
+            val h = home(ctx)
+            h.view.show(live)
+            if (diagnostics) {
+                h.view.openDiagnostics()
+                check(h.view.diagnosticsFullText == live.diagnosticsBody)
+            }
+            capture(name, h.shell, height, reference = "none")
+            if (diagnostics) { h.view.closeDiagnostics(); check(h.view.model === live) }
+            if (blocked) {
+                repeat(2) { live.actions.first().click() }
+                check(CarPlayBackgroundSession.isStopping())
+                check(CarPlayBackgroundSession.isOwner(host))
+            }
+        } finally {
+            teardown.runAll()
+            idle()
+            controller.close(); controller.awaitClosed(2_000); sink.close()
+            teardown.shutdownNow()
+            (host.javaClass.getDeclaredField("airPlayCommandExecutor").apply { isAccessible = true }
+                .get(host) as ExecutorService).shutdownNow()
+            CarPlayBackgroundSession::class.java.getDeclaredField("pendingClose").apply { isAccessible = true }
+                .set(CarPlayBackgroundSession, null)
+            CarPlayBackgroundSession.clear()
+        }
+    }
+
+    private fun businessTeardownMatrix(height: Int) {
+        for (wireless in listOf(false, true)) for (blocked in listOf(false, true))
+            for (large in listOf(false, true)) for (diagnostics in listOf(false, true)) {
+                val name = "business-${if (blocked) "blocked" else "releasing"}-${if (wireless) "wifi" else "usb"}-$height" +
+                    (if (large) "-largefont" else "") + (if (diagnostics) "-diagnostics" else "")
+                businessTeardownShot(name, blocked, wireless, height, large, diagnostics)
+            }
+    }
+
+    private fun businessLocale(name: String) {
+        businessTeardownShot("business-$name-blocked-590-largefont", true, true, 590, true, false)
+        businessTeardownShot("business-$name-blocked-590-diagnostics-largefont", true, true, 590, true, true)
+    }
+
+    @Config(qualifiers = "en-rUS-w1920dp-h590dp-mdpi")
+    @Test fun businessEnglish() = businessLocale("en")
+    @Config(qualifiers = "es-w1920dp-h590dp-mdpi")
+    @Test fun businessSpanish() = businessLocale("es")
+    @Config(qualifiers = "ru-w1920dp-h590dp-mdpi")
+    @Test fun businessRussian() = businessLocale("ru")
+    @Config(qualifiers = "uk-w1920dp-h590dp-mdpi")
+    @Test fun businessUkrainian() = businessLocale("uk")
+    @Config(qualifiers = "ar-w1920dp-h590dp-mdpi")
+    @Test fun businessArabic() = businessLocale("ar")
+
+    @Test fun businessMatrix590() = businessTeardownMatrix(590)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun businessMatrix720() = businessTeardownMatrix(720)
+
     @Test fun prototypeMatrix590() = teardownMatrix(590)
 
     @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")

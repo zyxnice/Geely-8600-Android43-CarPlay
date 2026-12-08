@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diplay_close_releasing">جارٍ قطع الاتصال</string>
+    <string name="diplay_close_releasing_title">إنهاء الاتصال السابق</string>
+    <string name="diplay_close_releasing_body">لا يمكنك تغيير طريقة الاتصال أو iPhone حتى تأكيد قطع الاتصال.</string>
+    <string name="diplay_close_blocked">الاتصال متوقف مؤقتًا</string>
+    <string name="diplay_close_blocked_title">لم ينتهِ الاتصال السابق بالكامل</string>
+    <string name="diplay_close_blocked_body">أوقف DiPlay إعادة الاتصال مؤقتًا. لا يمكنك تغيير الطريقة أو iPhone الآن. تحقق مرة أخرى، أو اخرج وافتح DiPlay من سطح مكتب السيارة.</string>
+    <string name="diplay_close_check">تحقق مرة أخرى</string>
+    <string name="diplay_close_exit">الخروج من DiPlay</string>
+    <string name="diplay_close_diag_releasing">جارٍ إنهاء الاتصال السابق. لا يمكنك تغيير الطريقة أو iPhone الآن. يعود مدخل الاتصال بعد تأكيد الانتهاء فقط، وإلا تظهر حالة الاتصال متوقف مؤقتًا.</string>
+    <string name="diplay_close_diag_blocked">لم ينتهِ الاتصال السابق بالكامل. أوقف DiPlay إعادة الاتصال مؤقتًا. لا يمكنك تغيير الطريقة أو iPhone الآن.</string>
+    <string name="diplay_close_wait_title">انتظر قطع الاتصال</string>
+    <string name="diplay_close_wait_body">ارجع إلى صفحة الاتصال لمتابعة التقدم الحالي.</string>
+    <string name="diplay_close_later_title">إذا توقف الاتصال مؤقتًا</string>
+    <string name="diplay_close_later_body">يمكنك حينها التحقق مرة أخرى، أو الخروج وفتح DiPlay من سطح مكتب السيارة.</string>
+    <string name="diplay_close_check_body">يتحقق فقط من انتهاء الاتصال السابق. إذا لم ينتهِ، تظل إعادة الاتصال متوقفة مؤقتًا.</string>
+    <string name="diplay_close_exit_body">بعد الخروج، افتح DiPlay من سطح مكتب السيارة. لن تُعاد تشغيل السيارة ولن يُفتح DiPlay تلقائيًا.</string>
+    <string name="diplay_close_phone_title">طريقة الاتصال وiPhone</string>
+    <string name="diplay_close_phone_body">لا يمكنك تغييرهما حتى تأكيد قطع الاتصال. تبقى الإعدادات المحفوظة.</string>
+    <string name="diplay_close_back_title">العودة إلى الاتصال</string>
+    <string name="diplay_close_back_body">تحتفظ العودة بالحالة الحالية. عرض هذه المساعدة لا يبدأ اتصالًا.</string>
+</resources>

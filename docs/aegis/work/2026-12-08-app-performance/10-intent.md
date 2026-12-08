@@ -20,13 +20,13 @@
 
 | 事项 | 规范属主 | 结论 |
 |---|---|---|
-| D1 清理门 | `CarPlayHostActivity`（`restartCarPlay` / `stopSessionInPlace` / `shutdown`）＋ `CarPlayBackgroundSession` 停止门；首页由 `homeModel()` 派生 | fail-closed 方向正确，缺的是“未释放”这一明确状态及其出口。修复落在宿主清理路径和 `homeModel()`，复用现有 FAILED 卡与 `shutdown(terminateProcess = true)`，不新增 owner。UI 接入等 Gate1。 |
+| D1 清理门 | `CarPlayHostActivity`（`restartCarPlay` / `stopSessionInPlace` / `shutdown`）＋ `CarPlayBackgroundSession` 停止门；首页由 `homeModel()` 派生 | fail-closed 方向正确，缺的是“未释放”这一明确状态及其出口。修复落在宿主清理路径和 `homeModel()`，复用现有 FAILED 卡，暂停状态显式退出走不排队的进程终止路径，不新增 owner。UI 接入等 Gate1。 |
 | P1 日志 | `SessionLogFile`（写盘/轮转）、`AsyncDiagnosticLog` + `BoundedDiagnosticWriter`（有界异步） | 轮转在 `SessionLogFile` 内修；调用线程在宿主调用点修。保留 7 个归档、行内容、有界队列。 |
 | P2 事件写锁 | `AirPlaySession.sendCommandLocked` / `trace()`、`EventSendStats` | 只减少锁内工作量，不改变记录语义。 |
 | P3 体积 | `mobile/build.gradle.kts` 的 geelyUsb 变体、变体清单 | 构建定义变更；收益由 Windows 实际 APK 确认。 |
 | P4 玻璃 | `DiPlayGlassKit.blur`、`DiPlayGlassDiskCache` | 先做等价的内存削减；缓存键只在指纹覆盖全部决定因素时才改。 |
 
-没有改变关键公共契约的项，本轮暂不需要新 ADR。D1 若最终改变 `CarPlayBackgroundSession.stop` 的完成语义（带结果回调），在 Gate1 后评估是否补 ADR-0015 修订。
+没有改变关键公共契约的项，本轮暂不需要新 ADR。D1 若最终改变 `CarPlayBackgroundSession.stop` 的完成语义（带结果回调），已在S8补 ADR-0015 修订。
 
 ## Change Necessity（逐项）
 
@@ -102,3 +102,11 @@
 S3b/S5/S6/S7/S9 与原计划同序推进；不复做已验证轮转、模糊等价与 Picnic 排除。Windows 首批构建/审核材料在任务 output，实际数据不代表剩余优化或实车验收。
 
 Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只作为稍后出现“连接已暂停”时的条件操作，避免让用户寻找清理中卡片上不存在的按钮。blocked 动作不变。
+
+## S8 业务接入（Gate1 v3 已通过）
+
+根因假设：清理失败未被作为进程级可观察状态持有，Host三条出口保留关闭门却丢失恢复入口/停止结果；仅Activity字段无法覆盖重建后的首页。
+
+最小责任边界：CarPlayBackgroundSession继续唯一进程级owner与停止门，增加同一pending-close记录（原controller、只读阶段与一次recheck动作、单一当前Host观察者）；失败回调显式Boolean，调用者仅成功才启动/切换。Host负责四秒初始等待、阻断呈现及一次非阻塞确认；确认晚结束后回空闲而不自动连接。退出使用独立有界进程结束路径，不排队在teardownExecutor后，不承诺资源已释放或自动拉起。
+
+正常首页和投屏揭示策略保留；配置变化只重绘同一全局状态，后台/旧代次回调不能开新owner。诊断在模型中带D1上下文，保留打开pane与返回焦点；六语言随字符串资源接入。

@@ -553,6 +553,10 @@ internal class DiPlayHomeModel(
     /** Extra entry shown in the 诊断说明 pane head (diagnostics builds: the advanced panel). */
     val diagnosticsExtra: DiPlayConnectionView.Action? = null,
     val showDiagnostics: Boolean = true,
+    /** null: generic help; false: releasing; true: paused after unsuccessful cleanup. */
+    val teardownBlocked: Boolean? = null,
+    /** State-specific diagnostic text, shown even when the main card description fits. */
+    val diagnosticsBody: String? = null,
 ) {
     /** [name] null = nothing selected yet (placeholder + 选择). */
     class Phone(val name: String?, val onClick: () -> Unit)
@@ -610,7 +614,9 @@ internal class DiPlayConnectionView(
         rail.show(model.wireless, model.transportEnabled)
         statusPane.bind(model)
         diagPane.bindExtra(model.diagnosticsExtra)
-        if (diagnosticsVisible && diagPane.body.visibility == View.VISIBLE) diagPane.bindBody(model.body)
+        diagPane.bindTeardown(model.teardownBlocked)
+        if (diagnosticsVisible && (diagPane.body.visibility == View.VISIBLE || model.diagnosticsBody != null))
+            diagPane.bindBody(model.diagnosticsBody ?: model.body)
         // An open 诊断说明 pane belongs to the user: a new state (e.g. connected, which has no 诊断说明 entry)
         // is bound beneath it but never closes it. The owners hold projection while it is open ([overlayOpen])
         // and re-evaluate when the user closes it ([onDiagnosticsClosed]).
@@ -689,7 +695,7 @@ internal class DiPlayConnectionView(
 
     fun openDiagnostics() {
         if (!diagnosticsVisible) diagOpener = findFocus()
-        diagPane.bindBody(model?.body?.takeIf { statusPane.ledeTruncated })
+        diagPane.bindBody(model?.diagnosticsBody ?: model?.body?.takeIf { statusPane.ledeTruncated })
         statusPane.visibility = View.GONE
         diagPane.visibility = View.VISIBLE
         if (!isInTouchMode) diagPane.back.requestFocus()
@@ -711,7 +717,8 @@ internal class DiPlayConnectionView(
      */
     fun restoreDiagnostics(fullText: String?) {
         diagOpener = null
-        diagPane.bindBody(fullText)
+        diagPane.bindBody(model?.diagnosticsBody ?: fullText)
+        diagPane.bindTeardown(model?.teardownBlocked)
         statusPane.visibility = View.GONE
         diagPane.visibility = View.VISIBLE
         if (!isInTouchMode) diagPane.back.requestFocus()
@@ -1685,6 +1692,7 @@ internal class DiPlayDiagPane(context: Context, onBack: () -> Unit) : LinearLayo
         gravity = Gravity.CENTER_VERTICAL
     }
     private var extra: DiPlayPillButton? = null
+    private val itemTexts = mutableListOf<Pair<TextView, TextView>>()
     /** Full text of the current description (status pane `.lede`), shown when the pane had to cut it. */
     val body: TextView = context.bText("", 24f, 400, DiPlayB.Label, 1.5f)
 
@@ -1728,10 +1736,32 @@ internal class DiPlayDiagPane(context: Context, onBack: () -> Unit) : LinearLayo
         }, LayoutParams(dp(40), -2))
         addView(LinearLayout(context).apply {
             orientation = VERTICAL
-            addView(context.bText(context.getString(title), 25f, 600, DiPlayB.Label, 1.35f))
-            addView(context.bText(context.getString(body), 22f, 400, DiPlayB.Label2, 1.45f),
-                LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            val heading = context.bText(context.getString(title), 25f, 600, DiPlayB.Label, 1.35f)
+            val description = context.bText(context.getString(body), 22f, 400, DiPlayB.Label2, 1.45f)
+            itemTexts.add(heading to description)
+            addView(heading)
+            addView(description, LayoutParams(-1, -2).apply { topMargin = dp(4) })
         }, LayoutParams(0, -2, 1f).apply { marginStart = dp(16) })
+    }
+
+    /** Keep current-state instructions aligned with the visible actions, including during late cleanup. */
+    fun bindTeardown(blocked: Boolean?) {
+        val ids = if (blocked == null) listOf(
+            R.string.diplay_b_diag_usb_title to R.string.diplay_b_diag_usb_body,
+            R.string.diplay_b_diag_wifi_title to R.string.diplay_b_diag_wifi_body,
+            R.string.diplay_b_diag_phone_title to R.string.diplay_b_diag_phone_body,
+            R.string.diplay_b_diag_retry_title to R.string.diplay_b_diag_retry_body)
+        else listOf(
+            (if (blocked) R.string.diplay_close_check else R.string.diplay_close_wait_title) to
+                (if (blocked) R.string.diplay_close_check_body else R.string.diplay_close_wait_body),
+            (if (blocked) R.string.diplay_close_exit else R.string.diplay_close_later_title) to
+                (if (blocked) R.string.diplay_close_exit_body else R.string.diplay_close_later_body),
+            R.string.diplay_close_phone_title to R.string.diplay_close_phone_body,
+            R.string.diplay_close_back_title to R.string.diplay_close_back_body)
+        itemTexts.zip(ids).forEach { (views, text) ->
+            views.first.setText(text.first)
+            views.second.setText(text.second)
+        }
     }
 
     fun bindBody(text: String?) {

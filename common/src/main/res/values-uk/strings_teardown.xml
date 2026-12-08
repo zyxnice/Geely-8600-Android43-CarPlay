@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diplay_close_releasing">Відключення</string>
+    <string name="diplay_close_releasing_title">Завершення попереднього підключення</string>
+    <string name="diplay_close_releasing_body">До підтвердження відключення не можна змінити спосіб підключення або iPhone.</string>
+    <string name="diplay_close_blocked">Підключення призупинено</string>
+    <string name="diplay_close_blocked_title">Попереднє підключення ще не завершено</string>
+    <string name="diplay_close_blocked_body">DiPlay призупинив повторне підключення. Поки не можна змінити спосіб або iPhone. Перевірте ще раз або вийдіть і відкрийте DiPlay з робочого столу автомобіля.</string>
+    <string name="diplay_close_check">Перевірити ще раз</string>
+    <string name="diplay_close_exit">Вийти з DiPlay</string>
+    <string name="diplay_close_diag_releasing">Попереднє підключення завершується. Поки не можна змінити спосіб або iPhone. Вхід повернеться лише після підтвердження відключення. Інакше з’явиться повідомлення про призупинення.</string>
+    <string name="diplay_close_diag_blocked">Попереднє підключення ще не завершено. DiPlay призупинив повторне підключення. Поки не можна змінити спосіб або iPhone.</string>
+    <string name="diplay_close_wait_title">Дочекайтеся відключення</string>
+    <string name="diplay_close_wait_body">Поверніться на сторінку підключення, щоб побачити перебіг завершення.</string>
+    <string name="diplay_close_later_title">Якщо підключення призупинено</string>
+    <string name="diplay_close_later_body">Тоді можна перевірити ще раз або вийти й відкрити DiPlay з робочого столу автомобіля.</string>
+    <string name="diplay_close_check_body">Лише перевіряє завершення попереднього підключення. Якщо воно не завершене, пауза зберігається.</string>
+    <string name="diplay_close_exit_body">Після виходу відкрийте DiPlay з робочого столу автомобіля. Автомобіль не перезапуститься, DiPlay не відкриється автоматично.</string>
+    <string name="diplay_close_phone_title">Спосіб та iPhone</string>
+    <string name="diplay_close_phone_body">До підтвердження відключення їх не можна змінити. Збережені налаштування залишаються.</string>
+    <string name="diplay_close_back_title">До підключення</string>
+    <string name="diplay_close_back_body">Поточний стан збережеться. Перегляд довідки не запускає підключення.</string>
+</resources>

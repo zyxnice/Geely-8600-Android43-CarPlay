@@ -24,17 +24,7 @@ import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 
-/**
- * REPRODUCTION (docs/aegis/work/2026-12-08-app-performance, D1), not the desired behaviour.
- *
- * Drives the production stopSessionInPlace / restartCarPlay / CarPlayBackgroundSession.stop / homeModel
- * with a real CarPlayController whose teardown is not clean (one resource refuses to close), exactly like
- * CarPlayCloseGateTest does for shutdown(). The fail-closed part is correct and must stay: no new owner
- * while the old one may be alive. What these tests pin is the missing way out: the stop completion never
- * runs, the stop gate never reopens, and the home shows a plain "connecting" card whose only button does
- * nothing. When the Gate-1 approved recovery state is wired in, the assertions marked DEAD END are
- * replaced by the recovery contract; the FAIL-CLOSED assertions stay.
- */
+/** Production-path regression for the reproduced teardown dead end; no transport or guard is mocked. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29])
 @LooperMode(LooperMode.Mode.PAUSED)
@@ -66,6 +56,8 @@ class UncleanTeardownDeadEndReproTest {
      * reset them, so without this the reproduced state would leak into every later test in this JVM.
      */
     private fun resetStopGate() {
+        CarPlayBackgroundSession::class.java.getDeclaredField("pendingClose").apply { isAccessible = true }
+            .set(CarPlayBackgroundSession, null)
         CarPlayBackgroundSession.clear()
         val gate = CarPlayBackgroundSession::class.java
         synchronized(CarPlayBackgroundSession) {
@@ -75,74 +67,131 @@ class UncleanTeardownDeadEndReproTest {
         }
     }
 
-    @Test fun uncleanDisconnectNeverCompletesAndLeavesAnInertConnectingCard() {
+    @Test fun uncleanDisconnectCompletesFalseAndOffersRecheckWithoutOpeningAnotherOwner() {
         installSession(failClose = true)
-        var completions = 0
-        CarPlayBackgroundSession.stop { completions++ }
+        val results = mutableListOf<Boolean>()
+        CarPlayBackgroundSession.stop { results += it }
         drain()
-
-        // FAIL-CLOSED (keep): the old owner is not released and no snapshot can be adopted.
+        assertEquals(listOf(false), results)
         assertFalse(controller!!.awaitClosed(0))
         assertTrue(CarPlayBackgroundSession.isOwner(activity))
         assertNull(CarPlayBackgroundSession.snapshot())
-        assertEquals(true, field("handshakeResetInProgress"))
-
-        // DEAD END: the completion is dropped, so the process-wide stop gate stays shut for good.
-        assertEquals(0, completions)
         assertTrue(CarPlayBackgroundSession.isStopping())
-        // The session service is left running (the unclean branch returns before stopService).
-        assertFalse(stoppedServices().contains(DiPlaySessionService::class.java.name))
-
-        // DEAD END: the home is an ordinary "connecting" card; nothing names the blocked teardown.
         val model = homeModel()
-        assertEquals(DiPlayHomeState.CONNECTING, model.state)
+        assertEquals(DiPlayHomeState.FAILED, model.state)
         assertFalse(model.transportEnabled)
-        assertEquals(listOf(R.string.diplay_cancel_wait), model.actions.map { it.title })
-        assertFalse(model.title.contains("释放"))
-        assertFalse(model.body.orEmpty().contains("释放"))
-
-        // DEAD END: its only button, a later waiter, a new connection and a transport switch all no-op.
-        model.actions.single().click()
-        CarPlayBackgroundSession.stop { completions++ }
+        assertEquals(listOf(R.string.diplay_close_check, R.string.diplay_close_exit), model.actions.map { it.title })
+        model.actions.first().click()
+        CarPlayBackgroundSession.stop { results += it }
         call("startConnection", Boolean::class.javaPrimitiveType!! to false)
         call("switchHostTransport", Boolean::class.javaPrimitiveType!! to true)
         drain()
-        assertEquals(0, completions)
+        assertEquals(listOf(false, false), results)
         assertTrue(CarPlayBackgroundSession.isStopping())
-        assertEquals(DiPlayHomeState.CONNECTING, homeModel().state)
+        assertEquals(DiPlayHomeState.FAILED, homeModel().state)
         assertNull(field("controller"))
     }
 
-    @Test fun uncleanRestartKeepsTheGateShutAndCancelCannotRecoverIt() {
+    @Test fun uncleanRestartStaysPausedAndCancelCannotMisreportSuccessfulCleanup() {
         installSession(failClose = true)
         setDisplaySize(1920, 990)
         setField("homeIdle", false)
-        call("restartCarPlay", String::class.java to "repro: reconnect after loss")
+        call("restartCarPlay", String::class.java to "regression: reconnect after loss")
         drain()
-
-        // FAIL-CLOSED (keep): no new controller was started over the unreleased one.
         assertSame(controller, field("controller"))
         assertEquals(true, field("handshakeResetInProgress"))
-        assertTrue(CarPlayBackgroundSession.isOwner(activity))
-
-        // DEAD END: "reopening CarPlay" with a cancel button; retry is rejected by the same flag.
         val model = homeModel()
-        assertEquals(DiPlayHomeState.CONNECTING, model.state)
-        assertEquals(activity.getString(R.string.diplay_reopening_carplay), model.title)
-        assertEquals(listOf(R.string.diplay_cancel_wait), model.actions.map { it.title })
-        call("restartCarPlay", String::class.java to "User requested connection retry")
+        assertEquals(DiPlayHomeState.FAILED, model.state)
+        model.actions.first().click()
+        var result: Boolean? = null
+        CarPlayBackgroundSession.stop { result = it }
         drain()
-        assertSame(controller, field("controller"))
-
-        // DEAD END: cancel re-enters stopSessionInPlace; the controller's verdict is final, so this
-        // second wait is unclean too and the gate is now shut permanently, with no completion.
-        var cancelled = 0
-        CarPlayBackgroundSession.stop { cancelled++ }
-        drain()
-        assertEquals(0, cancelled)
+        assertEquals(false, result)
         assertTrue(CarPlayBackgroundSession.isStopping())
-        assertEquals(true, field("handshakeResetInProgress"))
-        assertEquals(DiPlayHomeState.CONNECTING, homeModel().state)
+        assertEquals(DiPlayHomeState.FAILED, homeModel().state)
+    }
+
+    @Test fun blockedStateSurvivesAReplacementActivityAndRepeatedChecks() {
+        installSession(failClose = true)
+        CarPlayBackgroundSession.stop()
+        drain()
+        val next = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
+        try {
+            val model = next.javaClass.getDeclaredMethod("homeModel").apply { isAccessible = true }
+                .invoke(next) as DiPlayHomeModel
+            assertEquals(DiPlayHomeState.FAILED, model.state)
+            assertFalse(model.transportEnabled)
+            repeat(3) { model.actions.first().click() }
+            assertTrue(CarPlayBackgroundSession.isStopping())
+            assertTrue(CarPlayBackgroundSession.isOwner(activity))
+        } finally {
+            for (name in listOf("teardownExecutor", "airPlayCommandExecutor"))
+                (next.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(next) as ExecutorService).shutdownNow()
+        }
+    }
+
+    @Test fun realSlowResourceFinishesAfterHostTimeoutAndRecheckReturnsToIdleWithoutConnecting() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        installSession(failClose = false, closeWait = release)
+        val results = mutableListOf<Boolean>()
+        try {
+            CarPlayBackgroundSession.stop { results += it }
+            drain() // The real Host's four-second bound expires while location teardown is still waiting.
+            assertEquals(listOf(false), results)
+            assertEquals(DiPlayHomeState.FAILED, homeModel().state)
+            assertFalse(controller!!.teardownFinished())
+            release.countDown()
+            assertTrue(controller!!.awaitClosed(4_000))
+            homeModel().actions.first().click()
+            assertFalse(CarPlayBackgroundSession.isStopping())
+            assertEquals(false, field("handshakeResetInProgress"))
+            assertNull(field("controller"))
+            assertEquals(DiPlayHomeState.IDLE, homeModel().state)
+            assertEquals(listOf(false), results) // Old failed continuation is never resurrected.
+        } finally { release.countDown() }
+    }
+
+    @Test fun duplicateStopsFinishOnceEachAndDoNotStartConcurrentTeardown() {
+        installSession(failClose = true)
+        val results = mutableListOf<Boolean>()
+        CarPlayBackgroundSession.stop { results += it }
+        CarPlayBackgroundSession.stop { results += it }
+        drain()
+        assertEquals(listOf(false, false), results)
+        assertTrue(CarPlayBackgroundSession.isStopping())
+    }
+
+    @Test fun exitFromPausedHomeDoesNotWaitBehindTheTeardownExecutor() {
+        installSession(failClose = true)
+        CarPlayBackgroundSession.stop()
+        drain()
+        org.robolectric.shadows.ShadowProcess.clearKilledProcesses()
+        var queuedWorkerRan = false
+        teardown.execute { queuedWorkerRan = true }
+        val exit = homeModel().actions.last()
+        exit.click()
+        exit.click() // Repeated requests share the same exit gate.
+        val pid = android.os.Process.myPid()
+        val deadline = System.nanoTime() + 2_000_000_000L
+        while (!org.robolectric.shadows.ShadowProcess.wasKilled(pid) && System.nanoTime() < deadline)
+            Thread.yield()
+        assertTrue("the real exit path requested process termination", org.robolectric.shadows.ShadowProcess.wasKilled(pid))
+        assertTrue(activity.isFinishing)
+        assertFalse("exit must not queue behind teardown", queuedWorkerRan)
+        assertTrue("exit does not claim the old USB owner was released", CarPlayBackgroundSession.isStopping())
+    }
+
+    @Test fun usbAndBootIntentsCannotReplaceThePausedOwnerOrFinishTheHome() {
+        installSession(failClose = true)
+        CarPlayBackgroundSession.stop()
+        drain()
+        call("onNewIntent", Intent::class.java to Intent("android.hardware.usb.action.USB_DEVICE_ATTACHED")
+            .putExtra(EXTRA_TRANSPORT_WIRELESS, true).putExtra(EXTRA_BOOT_AUTO_CONNECT, true))
+        assertFalse(activity.isFinishing)
+        assertEquals(false, field("wirelessEnabled"))
+        assertEquals(DiPlayHomeState.FAILED, homeModel().state)
+        assertTrue(CarPlayBackgroundSession.isOwner(activity))
+        assertTrue(CarPlayBackgroundSession.isStopping())
     }
 
     /** Control: the same paths with a clean teardown complete and return to the idle home. */
@@ -179,10 +228,10 @@ class UncleanTeardownDeadEndReproTest {
     private val stopped = mutableListOf<String>()
 
     /** Registers the session the way startCarPlay does: stop -> runOnUiThread { stopSessionInPlace }. */
-    private fun installSession(failClose: Boolean) {
+    private fun installSession(failClose: Boolean, closeWait: java.util.concurrent.CountDownLatch? = null) {
         val provider = object : Iap2LocationProvider {
             override fun start() = false
-            override fun stop() { if (failClose) throw IOException("test resource remains open") }
+            override fun stop() { closeWait?.await(); if (failClose) throw IOException("test resource remains open") }
             override fun latestNmea(): String? = null
         }
         val current = CarPlayController(activity,
@@ -198,7 +247,7 @@ class UncleanTeardownDeadEndReproTest {
         setField("controller", current)
         setField("sink", sink)
         val stopInPlace = activity.javaClass.getDeclaredMethod("stopSessionInPlace",
-            kotlin.jvm.functions.Function0::class.java).apply { isAccessible = true }
+            kotlin.jvm.functions.Function1::class.java).apply { isAccessible = true }
         CarPlayBackgroundSession.store(current, sink, 1920, 990, activity,
             CarPlaySessionDisplay(1920, 990, Surface.ROTATION_0, true, true, 1920, 990),
             CarPlayBackgroundSession.Target(false, null, null)) { completion ->

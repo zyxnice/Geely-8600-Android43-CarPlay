@@ -285,9 +285,9 @@ class CarPlayController(
     private var ch341PermissionCloseable: Closeable? = null
     private var vpnLatch = CountDownLatch(1)
     private val teardownComplete = CountDownLatch(1)
-    // Resource failures are permanent for this close attempt. Executor termination is observed
-    // separately: a worker may finish after the bounded close wait, without recreating any owner.
-    @Volatile private var teardownResourcesClosed = false
+    // A completed teardown proves both resource closure and bounded executor termination together.
+    // A later isTerminated observation alone cannot validate an earlier resource snapshot.
+    @Volatile private var teardownSucceeded = false
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -557,8 +557,7 @@ class CarPlayController(
                     } catch (_: InterruptedException) {
                         Thread.currentThread().interrupt()
                     }
-                    teardownResourcesClosed = resourcesClosed
-                    val teardownSucceeded = resourcesClosed && executorTerminated
+                    teardownSucceeded = resourcesClosed && executorTerminated
                     connectionDiagnostic(
                         "teardown end elapsedMs=${elapsedMillis(teardownStarted)} " +
                             "executorTerminated=$executorTerminated clean=$teardownSucceeded",
@@ -588,11 +587,14 @@ class CarPlayController(
         }
     }
 
+    /** Non-blocking observation for a paused home; false is not permission to reclaim an owner. */
+    fun teardownFinished(): Boolean = teardownComplete.count == 0L
+
     /** Waits for USB, iAP2, MFi and VPN teardown; intended for a non-main lifecycle thread. */
     fun awaitClosed(timeoutMillis: Long): Boolean {
         require(timeoutMillis >= 0) { "timeoutMillis must not be negative" }
         return try {
-            teardownComplete.await(timeoutMillis, TimeUnit.MILLISECONDS) && teardownResourcesClosed && executor.isTerminated
+            teardownComplete.await(timeoutMillis, TimeUnit.MILLISECONDS) && teardownSucceeded
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false

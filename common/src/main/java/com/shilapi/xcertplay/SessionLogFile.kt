@@ -4,7 +4,11 @@ import java.io.Closeable
 import java.io.File
 
 /** Bounded, private diagnostics. Each write is redacted before touching storage. */
-internal class SessionLogFile(val file: File) : Closeable {
+internal class SessionLogFile(
+    val file: File,
+    /** Test seam for a storage that refuses to rename; production always uses [File.renameTo]. */
+    private val rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
+) : Closeable {
     private val lock = Any()
     private var closed = false
     fun reset(header: String) = synchronized(lock) {
@@ -29,15 +33,30 @@ internal class SessionLogFile(val file: File) : Closeable {
         }
         Unit
     }
+
+    /**
+     * Shifts the archives by renaming, so a rotation moves no log bytes on the caller's thread. Only the
+     * slots below the first free one move; with all seven in use the oldest is the one given up, as before.
+     * A refused rename falls back to the earlier whole-file copy for that step, and a failed copy throws
+     * before the caller truncates the active file, so no step can lose the only copy of a log.
+     */
     private fun rotate() {
         if (!file.exists() || file.length() == 0L) return
-        for (index in ARCHIVE_NAMES.lastIndex downTo 1) {
-            val source = File(file.parentFile, ARCHIVE_NAMES[index - 1])
-            val destination = File(file.parentFile, ARCHIVE_NAMES[index])
-            if (source.exists()) source.copyTo(destination, overwrite = true)
+        val archives = ARCHIVE_NAMES.map { File(file.parentFile, it) }
+        var free = archives.indexOfFirst { !it.exists() }
+        if (free < 0) {
+            free = archives.lastIndex
+            archives[free].delete()
         }
-        file.copyTo(File(file.parentFile, ARCHIVE_NAMES.first()), overwrite = true)
+        for (index in free downTo 1) move(archives[index - 1], archives[index])
+        move(file, archives.first())
     }
+
+    private fun move(source: File, destination: File) {
+        if (rename(source, destination)) return
+        source.copyTo(destination, overwrite = true)
+    }
+
     override fun close() = synchronized(lock) { closed = true }
     companion object {
         const val MAX_BYTES = 512 * 1024L

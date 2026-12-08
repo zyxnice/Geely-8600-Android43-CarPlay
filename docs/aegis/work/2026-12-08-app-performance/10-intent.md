@@ -26,7 +26,7 @@
 | P3 体积 | `mobile/build.gradle.kts` 的 geelyUsb 变体、变体清单 | 构建定义变更；收益由 Windows 实际 APK 确认。 |
 | P4 玻璃 | `DiPlayGlassKit.blur`、`DiPlayGlassDiskCache` | 先做等价的内存削减；缓存键只在指纹覆盖全部决定因素时才改。 |
 
-没有改变关键公共契约的项，本轮暂不需要新 ADR。D1 若最终改变 `CarPlayBackgroundSession.stop` 的完成语义（带结果回调），已在S8补 ADR-0015 修订。
+D1停止完成语义已在S8更新ADR-0015；S9新增shared输出provider与common唯一Store归属契约，已更新ADR-0016。其余局部优化沿用现有边界。
 
 ## Change Necessity（逐项）
 
@@ -68,7 +68,7 @@
 
 ## 四项新增：当前状态
 
-调查尚未完成，结论写入 `90-evidence.md` 对应小节后在此更新。已有的初步事实只作为调查入口，不是结论：
+四项定向调查已完成，实际改动、保留原因和实车待验项分别见`90-evidence.md`对应四节。以下为调查入口历史事实：
 
 - 宣告帧率来自 `AirPlayInfoPlist` 的 `maxFPS`（`AirPlayDisplaySettings.sanitizeFps`）；视频线程 `queue.poll(5)`。
 - USB 运行时 helper（`GeelyUsbRuntimeHelper.java`）内有 500 ms / 250 ms 固定等待和 50 ms 轮询，需核对已就绪路径是否会进入。
@@ -110,3 +110,13 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 最小责任边界：CarPlayBackgroundSession继续唯一进程级owner与停止门，增加同一pending-close记录（原controller、只读阶段与一次recheck动作、单一当前Host观察者）；失败回调显式Boolean，调用者仅成功才启动/切换。Host负责四秒初始等待、阻断呈现及一次非阻塞确认；确认晚结束后回空闲而不自动连接。退出使用独立有界进程结束路径，不排队在teardownExecutor后，不承诺资源已释放或自动拉起。
 
 正常首页和投屏揭示策略保留；配置变化只重绘同一全局状态，后台/旧代次回调不能开新owner。诊断在模型中带D1上下文，保留打开pane与返回焦点；六语言随字符串资源接入。
+
+## S9 统一预算实施（2026-12-09，Codex SSH）
+
+根因假设：报告和音频直接打开外部文件绕过唯一 Store，且 writer 生命周期未纳入 generation 退出，故逐文件上限不能限制跨 setup/session 的累计增长。
+
+需求：保留全部旧报告/audio，只读动态计费；所有新增 API18 已知报告和音频由当前已就绪 runtime 的同一个 Store 原子预留，默认256MiB、硬3GB、至少512MiB free。未知扫描/空间/只读路径拒绝；非 API18 provider 路径不宣称同样保证。
+
+架构/Change Necessity：Decision: code-change。Store仍是唯一额度 owner；common 外部输出 adapter 不扩大 ownedPaths 删除边界，shared 只消费 java.io provider。最低充分修改是重绑两个直接 writer 到该 owner，移除旧三流占位，新增 runtime diskworker 准入及 teardown 撤销；不能仅改文档或给目录独立 cap。PatchShape=owner adapter；CanonicalOwner=ForensicsRuntime/ForensicsStore；Minimality=sufficient repair。不改变媒体输出、XCAUDIO1格式、packet/maxBytes、marker消费与USB/HUD/热点。
+
+计划：先真实旧入口同名覆盖 RED；随后 adapter/producer/生命周期与小契约ADR；新增真实文件Store反例覆盖预算并发、完整promise、历史累计、关闭失败/代次、同名/UTF8块目录/路径/未知扫描/外部分区；重跑受影响 common/shared 与 lint。独立review由协调者另派，不在此复制实施。Windows负责最终APK构建及OSS，实车指标仍未验收。

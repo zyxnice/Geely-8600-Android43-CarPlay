@@ -57,6 +57,7 @@ class CarPlayMediaEngine(
     private val sink: MediaSink,
     private val microphoneEnabled: Boolean = false,
     private val audioCaptureDirectory: File? = null,
+    private val audioCaptureOutputProvider: AudioCaptureOutputProvider? = null,
 ) : AirPlayMediaHandler {
     internal data class StreamKey(
         val session: AirPlaySession,
@@ -196,7 +197,7 @@ class CarPlayMediaEngine(
         val microphone = microphoneConfig(session, type, stream, format)
         if (microphone != null) pendingMicrophone[streamKey] = microphone
 
-        val capture = audioCaptureDirectory?.let { AudioPacketCapture(it, type) }
+        val capture = audioCaptureDirectory?.let { AudioPacketCapture(it, type, provider = audioCaptureOutputProvider, audioType = audioType) }
         if (capture != null) audioCaptures[streamKey] = capture
         val audio = AudioStream(key, type, session::logDebug, session.mediaPerformance)
         val (dataPort, controlPort) = audio.listen(

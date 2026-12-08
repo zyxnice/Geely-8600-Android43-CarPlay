@@ -83,8 +83,9 @@ class ExternalProducer(
     /** Normal upper bound for the given physical block size, in bytes. */
     val bound: (blockBytes: Long) -> Long,
     val note: String,
+    private val actualScan: ((Long) -> Long)? = null,
 ) {
-    fun actual(blockBytes: Long): Long = paths.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) }
+    fun actual(blockBytes: Long): Long = actualScan?.invoke(blockBytes) ?: paths.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) }
 }
 
 /**
@@ -296,10 +297,16 @@ class ForensicsStore(
         ownedPaths.forEach { if (!isInside(it)) return refuse(RefusalReason.INVALID_REQUEST, "path_outside:${it.name}") }
         synchronized(lock) {
             if (!root.isDirectory) return refuse(RefusalReason.STORE_UNAVAILABLE, "root_missing")
-            var attempt = check(bytes)
+            var attempt = try { check(bytes) } catch (error: Exception) {
+                return refuse(RefusalReason.STORE_UNAVAILABLE, "SCAN_UNKNOWN:${error.javaClass.simpleName}:${error.message}")
+            }
             if (attempt != null && evictable) {
-                evictLocked(bytes, ownedPaths)
-                attempt = check(bytes)
+                try {
+                    evictLocked(bytes, ownedPaths)
+                    attempt = check(bytes)
+                } catch (error: Exception) {
+                    return refuse(RefusalReason.STORE_UNAVAILABLE, "SCAN_UNKNOWN:${error.javaClass.simpleName}:${error.message}")
+                }
             }
             if (attempt != null) return refuse(attempt.first, attempt.second)
             val reservation = Reservation(

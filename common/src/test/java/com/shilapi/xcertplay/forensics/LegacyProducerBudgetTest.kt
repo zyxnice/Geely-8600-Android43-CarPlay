@@ -200,8 +200,9 @@ class LegacyProducerBudgetTest {
         assertTrue(on.none { it.name == "audio_captures_session" })
         File(files, LegacyProducers.AUDIO_CAPTURE_MARKER).writeText("")
         val audio = LegacyProducers.of(files, external, frameTraceEnabled = true)
-        assertTrue(audio.single { it.name == "audio_captures" }.note.startsWith("ENABLED_UNBOUNDED"))
-        assertEquals(3 * (16L * 1024 * 1024 + block), audio.single { it.name == "audio_captures_session" }.bound(block))
+        assertEquals("actual_plus_per_setup_store_reservation", audio.single { it.name == "audio_captures" }.note)
+        assertTrue(audio.none { it.name == "audio_captures_session" })
+        assertEquals(0L, audio.single { it.name == "audio_captures" }.bound(block))
     }
 
     /** Worst-case wifi-disconnects record (all strings at their limits) stays within the 4 KiB per-record bound. */

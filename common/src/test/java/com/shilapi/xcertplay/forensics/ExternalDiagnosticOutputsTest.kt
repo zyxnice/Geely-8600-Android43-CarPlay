@@ -1,0 +1,253 @@
+package com.shilapi.xcertplay.forensics
+
+import com.shilapi.xcertplay.airplay.AudioPacketCapture
+import com.shilapi.xcertplay.airplay.AudioCaptureOutputProvider
+import java.io.File
+import java.io.IOException
+import java.io.OutputStream
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [29], manifest = Config.NONE)
+class ExternalDiagnosticOutputsTest {
+    private class Fixture : java.io.Closeable {
+        val root = Files.createTempDirectory("diagnostic-budget").toFile().canonicalFile
+        val files = File(root, "files").apply { mkdir() }
+        val external = File(root, "external").apply { mkdir() }
+        val audio = File(external, "audio-captures")
+        var targetAvailable = Long.MAX_VALUE / 4
+        val target = FreeSpace { targetAvailable }
+        val store = ForensicsStore(File(files, "forensics"), ForensicsBudget.of(8L * 1024 * 1024), FreeSpace { Long.MAX_VALUE / 4 },
+            producers = listOf(
+                ExternalProducer("audio", listOf(audio), { 0L }, "actual", { LegacyProducers.strictSize(audio, it) }),
+                ExternalProducer("reports", emptyList(), { 0L }, "actual", { LegacyProducers.reportBytes(external, it) })))
+            .also { it.initialize() }
+        fun outputs(writable: (File) -> Boolean = { it.canWrite() }, opener: (File) -> OutputStream = { java.io.FileOutputStream(it) }) =
+            ExternalDiagnosticOutputs(store, listOf(audio), external, { target }, writable, opener)
+        override fun close() { root.deleteRecursively() }
+    }
+    private fun report(id: String) = "${LegacyProducers.REPORT_PREFIX}$id.txt"
+
+    @Test fun oversizedHistoryBlocksAllNewGrowthWithoutEvictionOrTruncation(): Unit = Fixture().use { f ->
+        val old = File(f.external, report("old"))
+        java.io.RandomAccessFile(old, "rw").use { it.setLength(9L * 1024 * 1024) }
+        val incident = File(f.store.incidents, "incident-1234567890123-1").apply { mkdir(); File(this, "evidence").writeText("keep") }
+        val outputs = f.outputs()
+        assertThrows(IOException::class.java) { outputs.openReport(old.name, 1) }
+        assertThrows(IOException::class.java) { outputs.openAudio(f.audio, 100, "media", 1024) }
+        assertEquals(9L * 1024 * 1024, old.length())
+        assertTrue(incident.exists())
+        assertTrue(f.store.overLimitBytes() > 0)
+    }
+
+    @Test fun concurrentReportAndSameTypeDifferentAudioWritersShareOneStore(): Unit = Fixture().use { f ->
+        val outputs = f.outputs()
+        val pool = Executors.newFixedThreadPool(6)
+        val start = CountDownLatch(1)
+        try {
+            val tasks = (0..5).map { index -> pool.submit<com.shilapi.xcertplay.airplay.AudioCaptureOutput?> {
+                start.await()
+                runCatching { if (index % 2 == 0) outputs.openReport(report("same"), 2L*1024*1024)
+                    else outputs.openAudio(f.audio, 100, "type-$index", 2L*1024*1024) }.getOrNull()
+            } }
+            start.countDown()
+            val admitted = tasks.mapNotNull { it.get(5, TimeUnit.SECONDS) }
+            assertEquals(3, admitted.size)
+            assertTrue(f.store.chargedBytes() <= f.store.limitBytes)
+            admitted.forEach { it.stream.close() }
+            assertTrue(outputs.revokeAll())
+        } finally { pool.shutdownNow() }
+    }
+
+    @Test fun closedHistoryIsStillChargedAcrossRepeatedSetupsAndSessions(): Unit = Fixture().use { f ->
+        val outputs = f.outputs()
+        repeat(3) { index ->
+            val out = outputs.openAudio(f.audio, 100, "stream-$index", 2L*1024*1024)
+            out.stream.write(ByteArray(2*1024*1024)); out.stream.close()
+        }
+        val before = f.store.chargedBytes()
+        assertTrue(before > 6L*1024*1024)
+        assertThrows(IOException::class.java) { outputs.openAudio(f.audio, 100, "new-session", 2L*1024*1024) }
+        assertEquals(3, f.audio.listFiles()!!.size)
+    }
+
+    @Test fun targetPartitionDeductsCompleteOutstandingPromiseWithAStaleSnapshot(): Unit = Fixture().use { f ->
+        val outputs = f.outputs()
+        f.targetAvailable = f.store.freeReserveBytes + 3L*1024*1024
+        val a = outputs.openAudio(f.audio, 100, "a", 2L*1024*1024)
+        a.stream.write(ByteArray(1024*1024))
+        // Same stale snapshot still says 3MiB above floor. B must deduct A's whole 2MiB promise.
+        assertThrows(IOException::class.java) { outputs.openReport(report("b"), 2L*1024*1024) }
+        a.stream.close()
+    }
+
+    @Test fun identicalNamesNeverOverwriteAndUtf8UsesRoundedBlockAndDirectoryCharge(): Unit = Fixture().use { f ->
+        val outputs = f.outputs()
+        val old = File(f.external, report("same")).apply { writeText("old") }
+        val bytes = "中文😀".toByteArray(Charsets.UTF_8)
+        val a = outputs.openReport(old.name, bytes.size.toLong())
+        val promised = f.store.chargedBytes()
+        assertTrue(promised >= 2 * f.store.blockBytes)
+        assertNotEquals(old, a.file)
+        a.stream.write(bytes); a.stream.close()
+        assertEquals("中文😀", a.file.readText())
+        assertEquals("old", old.readText())
+        val empty = outputs.openAudio(f.audio, 100, "empty", 0)
+        assertThrows(IOException::class.java) { empty.stream.write(1) }
+        empty.stream.close()
+        assertTrue(f.audio.isDirectory)
+    }
+
+    @Test fun payloadLimitAndRevocationFenceLateBufferedWrites(): Unit = Fixture().use { f ->
+        val outputs = f.outputs()
+        val out = outputs.openReport(report("max"), 3)
+        out.stream.write(byteArrayOf(1,2,3))
+        assertThrows(IOException::class.java) { out.stream.write(4) }
+        assertTrue(outputs.revokeAll())
+        assertEquals(3, out.file.length())
+        assertThrows(IOException::class.java) { out.stream.write(5) }
+        assertThrows(IOException::class.java) { out.stream.flush() }
+        out.stream.close()
+        assertThrows(IOException::class.java) { outputs.openReport(report("late"), 1) }
+    }
+
+    @Test fun closeFailureRetainsDebtAndBlocksGenerationHandover(): Unit = Fixture().use { f ->
+        val outputs = f.outputs(opener = { file ->
+            val real = java.io.FileOutputStream(file)
+            object : OutputStream() {
+                override fun write(b: Int) = real.write(b)
+                override fun write(b: ByteArray, off: Int, len: Int) = real.write(b,off,len)
+                override fun close() { real.close(); throw IOException("close unconfirmed") }
+            }
+        })
+        val out = outputs.openReport(report("fail"), 1024)
+        out.stream.write(1)
+        val charged = f.store.chargedBytes()
+        assertThrows(IOException::class.java) { out.stream.close() }
+        assertFalse(outputs.revokeAll())
+        assertTrue(f.store.chargedBytes() >= charged)
+        assertTrue(outputs.describe().contains("writers=1"))
+        assertThrows(IOException::class.java) { out.stream.write(1) }
+    }
+
+    @Test fun openWriteAndFlushFailuresKeepPartialsCounted(): Unit = Fixture().use { f ->
+        val openFail = f.outputs(opener = { throw IOException("open failed") })
+        assertThrows(IOException::class.java) { openFail.openReport(report("open"), 2) }
+        assertEquals(1, f.external.listFiles()!!.size)
+        val outputs = f.outputs(opener = { object : OutputStream() {
+            override fun write(b: Int) { throw IOException("write failed") }
+            override fun flush() { throw IOException("flush failed") }
+        } })
+        val out = outputs.openReport(report("write"), 9000)
+        assertThrows(IOException::class.java) { out.stream.write(ByteArray(9000)) }
+        assertThrows(IOException::class.java) { out.stream.flush() }
+        assertFalse(outputs.revokeAll())
+        assertTrue(outputs.describe().contains("writers=1"))
+    }
+
+    @Test fun invalidPathsSymlinksAndUnknownScansFailClosed(): Unit = Fixture().use { f ->
+        val outputs = f.outputs()
+        assertThrows(IOException::class.java) { outputs.openReport("../escape.txt", 1) }
+        assertThrows(IOException::class.java) { outputs.openAudio(File(f.root, "alias"), 1, "x", 1) }
+        Files.createSymbolicLink(File(f.external, report("link")).toPath(), File(f.root,"target").toPath())
+        assertThrows(IOException::class.java) { outputs.openReport(report("link"), 1) }
+        f.audio.writeText("not a directory")
+        assertThrows(IOException::class.java) { outputs.openAudio(f.audio, 1, "x", 1) }
+        assertEquals("not a directory", f.audio.readText())
+        val bad = File(f.root,"bad-root").apply { writeText("bad") }
+        assertThrows(IOException::class.java) { LegacyProducers.reportBytes(bad,4096) }
+    }
+
+    @Test fun separateReadonlyAndUnknownSpaceTargetsCannotBorrowInternalSpace(): Unit = Fixture().use { f ->
+        assertThrows(IOException::class.java) { f.outputs(writable = { false }).openReport(report("ro"),1) }
+        f.targetAvailable = -1
+        assertThrows(IOException::class.java) { f.outputs().openReport(report("unknown"),1) }
+        f.targetAvailable = f.store.freeReserveBytes
+        assertThrows(IOException::class.java) { f.outputs().openReport(report("low"),1) }
+        assertTrue(f.external.listFiles()!!.isEmpty())
+    }
+
+    @Test fun blockedCloseAndConcurrentOpenCannotEscapeRevocation(): Unit = Fixture().use { f ->
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val outputs = f.outputs(opener = { file ->
+            val real = java.io.FileOutputStream(file)
+            object : OutputStream() {
+                override fun write(b: Int) = real.write(b)
+                override fun close() { entered.countDown(); release.await(5,TimeUnit.SECONDS); real.close() }
+            }
+        })
+        val out = outputs.openReport(report("blocked"),32)
+        out.stream.write(1)
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val revoked = pool.submit<Boolean> { outputs.revokeAll() }
+            assertTrue(entered.await(5,TimeUnit.SECONDS))
+            assertFalse(revoked.isDone)
+            assertTrue(outputs.describe().contains("writers=1"))
+            assertThrows(IOException::class.java) { outputs.openReport(report("late"),1) }
+            release.countDown()
+            assertTrue(revoked.get(5,TimeUnit.SECONDS))
+            assertTrue(outputs.describe().contains("writers=0"))
+        } finally { release.countDown(); pool.shutdownNow() }
+    }
+
+    @Test fun stopDuringAdmissionCannotLeaveAnUnregisteredWriter(): Unit = Fixture().use { f ->
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val outputs = ExternalDiagnosticOutputs(f.store,listOf(f.audio),f.external,{ object : FreeSpace {
+            override fun availableBytes(): Long { entered.countDown(); release.await(5,TimeUnit.SECONDS); return Long.MAX_VALUE/4 }
+        } })
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            val opening = pool.submit<Boolean> { runCatching { outputs.openReport(report("race"),1024) }.isSuccess }
+            assertTrue(entered.await(5,TimeUnit.SECONDS))
+            outputs.stopAdmissions() // never takes the admission/IO monitor
+            release.countDown()
+            assertFalse(opening.get(5,TimeUnit.SECONDS))
+            assertTrue(outputs.revokeAll())
+            assertTrue(f.external.listFiles()!!.isEmpty())
+        } finally { release.countDown();pool.shutdownNow() }
+    }
+
+    @Test fun externalLargerBlocksAndUnknownEnumerationAreAccounted(): Unit = Fixture().use { f ->
+        val large = LegacyProducers.of(f.files,f.external,false,f.external) { 65536L }
+        f.audio.mkdir()
+        File(f.audio,"tiny.xcap").writeBytes(byteArrayOf(1))
+        assertEquals(2*65536L,large.single { it.name=="audio_captures" }.actual(4096))
+        val unknown = object : File(f.root,"unlistable") {
+            override fun isDirectory() = true
+            override fun canRead() = true
+            override fun listFiles(): Array<File>? = null
+        }
+        assertThrows(IOException::class.java) { LegacyProducers.reportBytes(unknown,4096) }
+        val provider = ExternalProducer("unknown",emptyList(),{0},"unknown",{ throw IOException("SCAN_UNKNOWN") })
+        val store = ForensicsStore(File(f.files,"another-store"),ForensicsBudget.of(null),FreeSpace { Long.MAX_VALUE/4 },producers=listOf(provider)).also { it.initialize() }
+        val refusal = store.reserve(4096,emptyList(),"unknown",evictable=false)
+        assertEquals(RefusalReason.STORE_UNAVAILABLE,refusal.refusal)
+        assertTrue(refusal.detail.contains("SCAN_UNKNOWN"))
+    }
+
+    @Test fun realAudioProducerKeepsXcaudioFormatAndHasNoUnboundedFallback(): Unit = Fixture().use { f ->
+        val outputs = f.outputs()
+        val absent = AudioPacketCapture(f.audio, 100)
+        absent.record(byteArrayOf(1), null, null, null); absent.close()
+        assertFalse(f.audio.exists())
+        val capture = AudioPacketCapture(f.audio, 100, maxPackets = 1, maxBytes = 64,
+            provider = AudioCaptureOutputProvider { dir, type, audioType, bytes -> outputs.openAudio(dir,type,audioType,bytes) }, audioType = "media")
+        capture.record(byteArrayOf(1,2), byteArrayOf(3), 4, null)
+        capture.close()
+        val bytes = capture.file.readBytes()
+        assertEquals("XCAUDIO1", String(bytes.copyOfRange(0,8), Charsets.US_ASCII))
+        assertEquals(24+24+3,bytes.size)
+        assertTrue(outputs.revokeAll())
+    }
+}

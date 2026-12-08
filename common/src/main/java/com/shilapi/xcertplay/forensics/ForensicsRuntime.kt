@@ -5,6 +5,14 @@ import android.os.StatFs
 import android.util.Log
 import com.shilapi.xcertplay.SessionLogFile
 import com.shilapi.xcertplay.compat.RuntimeDiagnostics
+import com.shilapi.xcertplay.airplay.AudioCaptureOutput
+import com.shilapi.xcertplay.airplay.AudioCaptureOutputProvider
+import android.os.Environment
+import android.os.Looper
+import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.io.File
 import java.util.concurrent.locks.LockSupport
 import org.json.JSONObject
@@ -66,6 +74,67 @@ class ForensicsRuntime private constructor(
     private var blackBox: BlackBox? = null
     private var heartbeat: CaptureHeartbeat? = null
     private var capabilityReport = JSONObject()
+    @Volatile private var externalOutputs: ExternalDiagnosticOutputs? = null
+    private val diskRequests = ConcurrentLinkedQueue<() -> Unit>()
+    @Volatile private var budgetState = "NOT_READY"
+    private var nextBudgetSampleNs = 0L
+    @Volatile private var budgetSampleNs = 0L
+
+    /** A generation-bound provider; a late setup can never borrow a newer generation's Store. */
+    fun audioCaptureProvider(): AudioCaptureOutputProvider = AudioCaptureOutputProvider { directory, type, audioType, bytes ->
+        runCatching { diskOutput { it.openAudio(directory, type, audioType, bytes) } }
+            .onFailure { Log.w(TAG, "audio diagnostic refused generation=$generation reason=${it.message}") }.getOrNull()
+    }
+
+    internal fun openReport(name: String, bytes: Long): AudioCaptureOutput = diskOutput { it.openReport(name, bytes) }
+
+    /** No scans or close IO on UI. Timed-out requests remain owned and are closed on the disk worker. */
+    private fun diskOutput(open: (ExternalDiagnosticOutputs) -> AudioCaptureOutput): AudioCaptureOutput {
+        if (Looper.myLooper() == Looper.getMainLooper()) throw IOException("diagnostic_admission_requires_background_thread")
+        if (!running || startupStatus != "RUNNING") throw IOException("diagnostic_generation_not_ready:$startupStatus")
+        val gate = Any()
+        val done = CountDownLatch(1)
+        var abandoned = false
+        var result: AudioCaptureOutput? = null
+        var failure: Throwable? = null
+        diskRequests.add {
+            var opened: AudioCaptureOutput? = null
+            try {
+                if (!running || startupStatus != "RUNNING") throw IOException("diagnostic_generation_stopping")
+                synchronized(gate) { if (abandoned) throw IOException("diagnostic_request_expired") }
+                opened = open(externalOutputs ?: throw IOException("diagnostic_provider_unavailable"))
+                val discard = synchronized(gate) { if (abandoned) true else { result = opened; false } }
+                if (discard) opened.stream.close()
+            } catch (error: Throwable) { synchronized(gate) { failure = error } }
+            finally { refreshBudgetState(); done.countDown() }
+        }
+        worker?.let(LockSupport::unpark)
+        try { done.await(2, TimeUnit.SECONDS) }
+        catch (error: InterruptedException) {
+            synchronized(gate) { abandoned = true }
+            // A delivered result also remains registered until the disk worker revokes it.
+            result?.let { output -> diskRequests.add { runCatching { output.stream.close() } }; worker?.let(LockSupport::unpark) }
+            Thread.currentThread().interrupt()
+            throw IOException("diagnostic_admission_interrupted", error)
+        }
+        synchronized(gate) {
+            result?.let { return it }
+            abandoned = true
+            throw IOException("diagnostic_admission_refused:${failure?.message ?: "worker_timeout"}", failure)
+        }
+    }
+
+    private fun drainDiskRequests() { while (true) (diskRequests.poll() ?: return).invoke() }
+
+    private fun refreshBudgetState() {
+        val store = storeRef ?: return
+        budgetSampleNs = System.nanoTime()
+        budgetState = try {
+            val charged = store.chargedBytes()
+            "${if (charged > store.limitBytes) "EXISTING_OVER_LIMIT_NEW_GROWTH_BLOCKED" else "KNOWN_PATHS_BUDGETED"}:charged=$charged limit=${store.limitBytes} overLimit=${(charged-store.limitBytes).coerceAtLeast(0)} lastRefusal=${store.lastRefusal} producers=${store.producerReport()}"
+        } catch (error: Exception) { "SCAN_UNKNOWN_NEW_GROWTH_BLOCKED:${error.message}" }
+    }
+
     /** Memory-only front half, published synchronously at launch (see [prepareMemory]). */
     private val front = ForensicsFront()
     @Volatile private var frontDiscarded = false
@@ -125,6 +194,11 @@ class ForensicsRuntime private constructor(
             val consumer = recorder!!
             while (running && worker === self) {
                 try {
+                    drainDiskRequests()
+                    if (System.nanoTime() >= nextBudgetSampleNs) {
+                        refreshBudgetState()
+                        nextBudgetSampleNs = System.nanoTime() + 5_000_000_000L
+                    }
                     front.drainTo(consumer::record, 4096)
                     recorder?.tick()
                 } catch (error: Throwable) {
@@ -136,8 +210,15 @@ class ForensicsRuntime private constructor(
             runCatching { recorder?.shutdown("runtime_stopped") }
         } finally {
             tearDown()
-            exited = true
-            onGenerationExited(this)
+            drainDiskRequests() // stopped requests are refused, not orphaned
+            if (externalOutputs?.revokeAll() != false) {
+                exited = true
+                onGenerationExited(this)
+            } else {
+                running = false
+                startupStatus = "STOPPING_EXTERNAL_CLOSE_UNCONFIRMED"
+                // Keep active owner and reservations; no next generation may recover/borrow this root.
+            }
         }
     }
 
@@ -156,9 +237,11 @@ class ForensicsRuntime private constructor(
             com.shilapi.xcertplay.compat.RuntimeDiagnostics.enabled() &&
                 com.shilapi.xcertplay.compat.GeelyMediaPerformance.load(appContext).stage == "B"
         }.getOrDefault(true) // unknown -> assume the producer may run (charge its bound)
-        val store = ForensicsStore(root, budget, freeSpace, producers = LegacyProducers.of(filesDir, external, frameTrace))
-        storeRef = store
+        val store = ForensicsStore(root, budget, freeSpace, producers = LegacyProducers.of(filesDir, external, frameTrace, Environment.getExternalStorageDirectory(), { path ->
+            StatFsFreeSpace(if (path.exists()) path else path.parentFile ?: path, strictBlock = true).blockSize()
+        }))
         store.initialize()
+        storeRef = store
         checkRunning()
         val recovery = store.recoverAfterRestart()
         // Existing obligations FIRST (before the emergency log, black box, capture or any incident allocates):
@@ -225,10 +308,7 @@ class ForensicsRuntime private constructor(
             .put("legacyProducers", store.producerReport())
             .put("restoredDebts", debtLog.joinToString(";"))
             .put("overLimitBytesAtStart", store.overLimitBytes())
-            // The total cap holds only while no legacy producer is unbounded (persistent private audio marker).
-            .put("hardCapGuarantee", if (store.producerReport().contains("ENABLED_UNBOUNDED"))
-                "NOT_GUARANTEED:private_audio_capture_marker_present (legacy producer without a cross-session cap; precondition: marker absent)"
-            else "OK:all_known_producers_bounded")
+            .put("hardCapGuarantee", "API18_KNOWN_PATHS_ADMISSION_BUDGET;historical_excess_retained;MediaStore_SAF_outside_guarantee")
             .put("programAreaBytes", "${FileSafety.sizeOf(GeelyForensicsBackends.privateDirectory(filesDir), blockBytes = store.blockBytes)} (code; outside the diagnostic cap, floor-checked)")
             .put("recovery", recovery.joinToString(";"))
             .put("emergencyLog", emergency.status)
@@ -244,6 +324,11 @@ class ForensicsRuntime private constructor(
                 captureStart != null -> "START_FAILED:${captureStart.javaClass.simpleName}"
                 else -> capture!!.status()
             })
+        externalOutputs = ExternalDiagnosticOutputs(store,
+            listOfNotNull(File(filesDir, LegacyProducers.AUDIO_CAPTURE_DIRECTORY), external?.let { File(it, LegacyProducers.AUDIO_CAPTURE_DIRECTORY) }),
+            Environment.getExternalStorageDirectory(), { target -> StatFsFreeSpace(target, strictBlock = true) },
+            { target -> target.canWrite() && (target.absolutePath.startsWith(filesDir.absolutePath + File.separator) || target == filesDir || Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) })
+        refreshBudgetState()
         startupStatus = "RUNNING"
     }
 
@@ -262,6 +347,10 @@ class ForensicsRuntime private constructor(
 
     /** Snapshot of capability states for diagnostics export (worker-written, read anywhere). */
     fun capabilities(): JSONObject = JSONObject(capabilityReport.toString()).put("startup", startupStatus)
+        .put("budgetState", budgetState)
+        .put("budgetSampleAgeMs", if (budgetSampleNs == 0L) -1L else (System.nanoTime() - budgetSampleNs) / 1_000_000L)
+        .put("hardCapGuarantee", "API18_KNOWN_PATHS_CONTROLLED_NEW_GROWTH:$budgetState;MediaStore_SAF_outside_guarantee")
+        .put("externalOutputs", externalOutputs?.describe() ?: "UNAVAILABLE")
         .put("earlySignalsPending", front.pending)
         .put("earlySignalsReplayed", front.drained)
         .put("earlySignalsDropped", front.dropped)
@@ -309,7 +398,7 @@ class ForensicsRuntime private constructor(
             val stopping = synchronized(OWNER_LOCK) {
                 pending?.let { it.running = false; it.discardFront() }
                 pending = null
-                active?.also { it.running = false }
+                active?.also { it.running = false; it.externalOutputs?.stopAdmissions() }
             } ?: return
             stopping.worker?.let(LockSupport::unpark)
         }
@@ -396,7 +485,7 @@ class CaptureHeartbeat(private val capture: ManagedCapture, generation: Int, pri
 }
 
 /** StatFs-backed free space; API 18 provides availableBytes/blockSizeLong. */
-class StatFsFreeSpace(private val directory: File) : FreeSpace {
+class StatFsFreeSpace(private val directory: File, private val strictBlock: Boolean = false) : FreeSpace {
     override fun availableBytes(): Long = try {
         StatFs(directory.path).availableBytes
     } catch (_: Throwable) {
@@ -406,6 +495,6 @@ class StatFsFreeSpace(private val directory: File) : FreeSpace {
     override fun blockSize(): Long = try {
         StatFs(directory.path).blockSizeLong
     } catch (_: Throwable) {
-        FreeSpace.DEFAULT_BLOCK_BYTES
+        if (strictBlock) -1L else FreeSpace.DEFAULT_BLOCK_BYTES
     }
 }

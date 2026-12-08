@@ -1,11 +1,9 @@
 package com.shilapi.xcertplay.airplay
 
 import android.util.Log
-import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.DataOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -32,6 +30,8 @@ class AudioPacketCapture(
     private val streamType: Int,
     private val maxPackets: Int = 512,
     private val maxBytes: Long = 16L * 1024L * 1024L,
+    provider: AudioCaptureOutputProvider? = null,
+    audioType: String = "",
 ) : Closeable {
     private val closed = AtomicBoolean(false)
     private var packets = 0
@@ -41,36 +41,29 @@ class AudioPacketCapture(
     val file: File
 
     init {
-        val captureDirectory = if (directory.isDirectory || directory.mkdirs()) {
-            directory
-        } else {
-            null
-        }
-        file = if (captureDirectory == null) {
-            File(directory, "audio-capture-unavailable-type-$streamType.xcap")
-        } else {
-            File(
-                captureDirectory,
-                "audio-${System.currentTimeMillis()}-type-$streamType.xcap",
-            )
-        }
-        output = if (captureDirectory == null) {
-            null
-        } else {
-            try {
-                DataOutputStream(BufferedOutputStream(FileOutputStream(file, false))).also {
+        var opened: AudioCaptureOutput? = null
+        output = try {
+            require(maxBytes >= MAGIC.size + HEADER_BYTES)
+            opened = provider?.open(directory, streamType, audioType, maxBytes)
+            if (opened == null) {
+                Log.w(TAG, "audio capture refused type=$streamType reason=budget_provider_unavailable_or_refused")
+                null
+            } else {
+                DataOutputStream(opened.stream).also {
                     it.write(MAGIC)
                     it.writeInt(VERSION)
                     it.writeInt(streamType)
                     it.writeLong(System.currentTimeMillis())
                     it.flush()
-                    Log.i(TAG, "audio capture started type=$streamType file=${file.absolutePath}")
+                    Log.i(TAG, "audio capture started type=$streamType file=${opened.file.absolutePath}")
                 }
-            } catch (error: Exception) {
-                Log.w(TAG, "audio capture could not open type=$streamType", error)
-                null
             }
+        } catch (error: Exception) {
+            runCatching { opened?.stream?.close() }
+            Log.w(TAG, "audio capture could not open type=$streamType", error)
+            null
         }
+        file = opened?.file ?: File(directory, "audio-capture-unavailable-type-$streamType.xcap")
     }
 
     fun record(
@@ -108,7 +101,7 @@ class AudioPacketCapture(
         }
     }
 
-    override fun close() {
+    @Synchronized override fun close() {
         if (!closed.compareAndSet(false, true)) return
         try {
             output?.flush()

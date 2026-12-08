@@ -3728,6 +3728,7 @@ class CarPlayHostActivity : ComponentActivity() {
             sink = sink,
             microphoneEnabled = microphoneAvailable,
             audioCaptureDirectory = audioCaptureDirectory(),
+            audioCaptureOutputProvider = com.shilapi.xcertplay.forensics.ForensicsRuntime.current()?.audioCaptureProvider(),
         )
 
     private fun createSessionListener(controllerGeneration: Int): AirPlaySessionListener =

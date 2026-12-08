@@ -10,6 +10,7 @@ import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -33,6 +34,60 @@ class ForensicsRuntimeGenerationTest {
     @After fun tearDown() {
         ForensicsRuntime.stop()
         await { !ForensicsRuntime.ownerPresent() }
+    }
+
+    @Test fun externalBufferedWriterMustConfirmCloseBeforePendingGenerationStarts() {
+        val a = ForensicsRuntime.start(app)!!
+        await { a.startupStatus == "RUNNING" }
+        val store = a.storeForTest!!
+        val directory = java.nio.file.Files.createTempDirectory("runtime-external").toFile().canonicalFile
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val outputs = ExternalDiagnosticOutputs(store, listOf(File(directory,"audio")), directory,
+            { FreeSpace { Long.MAX_VALUE/4 } }, openFile = { file ->
+                val raw = java.io.FileOutputStream(file)
+                object : java.io.OutputStream() {
+                    override fun write(value: Int) = raw.write(value)
+                    override fun close() { entered.countDown(); release.await(10,TimeUnit.SECONDS); raw.close() }
+                }
+            })
+        ForensicsRuntime::class.java.getDeclaredField("externalOutputs").apply { isAccessible = true }.set(a,outputs)
+        val writer = outputs.openReport("${LegacyProducers.REPORT_PREFIX}generation.txt",32)
+        writer.stream.write(byteArrayOf(1,2,3))
+        val oldProvider = a.audioCaptureProvider()
+        try {
+            ForensicsRuntime.stop()
+            assertTrue(entered.await(5,TimeUnit.SECONDS))
+            val b = ForensicsRuntime.start(app)!!
+            assertEquals("QUEUED_FRONT_READY",b.startupStatus)
+            assertNull(b.storeForTest)
+            assertTrue(ForensicsRuntime.ownerPresent())
+            assertTrue(!a.exited)
+            assertNull(oldProvider.open(File(directory,"audio"),100,"late",1024))
+            release.countDown()
+            await { b.startupStatus == "RUNNING" }
+            assertTrue(a.exited)
+            assertEquals(3,writer.file.length())
+            assertThrows(java.io.IOException::class.java) { writer.stream.write(4) }
+        } finally { release.countDown(); directory.deleteRecursively() }
+    }
+
+    @Test fun productionReportEntryUsesCurrentWorkerBudgetAndPreservesSameName() {
+        val runtime = ForensicsRuntime.start(app)!!
+        await { runtime.startupStatus == "RUNNING" }
+        val directory = java.nio.file.Files.createTempDirectory("runtime-report").toFile().canonicalFile
+        val adapter = ExternalDiagnosticOutputs(runtime.storeForTest!!,emptyList(),directory,{ FreeSpace { Long.MAX_VALUE/4 } })
+        ForensicsRuntime::class.java.getDeclaredField("externalOutputs").apply { isAccessible=true }.set(runtime,adapter)
+        val old = File(directory,"${LegacyProducers.REPORT_PREFIX}same.txt").apply { writeText("old evidence") }
+        val method = com.shilapi.xcertplay.DiagnosticExportStore.javaClass.getDeclaredMethod("writeLegacyFile",File::class.java,String::class.java,String::class.java).apply { isAccessible=true }
+        val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        try {
+            val content = "中文😀 malformed:" + '\uD800'
+            val file = pool.submit<File> { method.invoke(com.shilapi.xcertplay.DiagnosticExportStore,directory,old.name,content) as File }.get(5,TimeUnit.SECONDS)
+            assertEquals("old evidence",old.readText())
+            org.junit.Assert.assertNotEquals(old,file)
+            org.junit.Assert.assertArrayEquals(content.toByteArray(Charsets.UTF_8),file.readBytes())
+        } finally { pool.shutdownNow(); ForensicsRuntime.stop();await { !ForensicsRuntime.ownerPresent() };directory.deleteRecursively() }
     }
 
     @Test fun startDuringAStoppingSetupPublishesTheNextFrontAtOnceAndQueuesOnlyItsDiskWork() {

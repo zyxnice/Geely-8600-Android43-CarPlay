@@ -12,11 +12,10 @@ import java.io.File
  * | session logs      | files/logs (diplay.log + 7 arch.) | sum_i max(a_i, slot) + one rotation copy (see logsBound)   |
  * | Wi-Fi disconnects | files/logs/wifi-disconnects.jsonl | AtomicFile backup + new: 2 x max(actual, 500 x 4 KiB)      |
  * | frame trace (B)   | <external or files>/frame-trace   | 64 MiB directory cap + 9 B (stage B + diagnostics only)   |
- * | audio captures    | files/ and external/audio-captures| actual; + 3 x 16 MiB when a marker enables a session     |
+ * | audio captures    | files/ and external/audio-captures| actual + each active Store reservation                  |
  *
- * audio-captures has no cross-session cap in its producer (a new file per stream setup, never deleted),
- * so with the persistent private marker the total can grow past the cap without forensics writing
- * anything: that state is reported as `ENABLED_UNBOUNDED`, not hidden.
+ * Report/audio history is read-only and scanned on every admission. New writers are bounded by the
+ * same Store, including repeated setups and persistent markers; no independent session cap exists.
  */
 object LegacyProducers {
     /** SessionLogFile.MAX_BYTES; rotation is checked BEFORE an append (`length > MAX_BYTES`). */
@@ -40,9 +39,8 @@ object LegacyProducers {
     /** VideoFrameTrace: every file reserves 8 MiB, the directory is refused beyond 64 MiB. */
     const val FRAME_TRACE_DIRECTORY_BYTES = 64L * 1024 * 1024
     const val FRAME_TRACE_FILES = 8
-    /** AudioPacketCapture: maxBytes per stream file; up to 3 audio streams (main, alt, media) per session. */
+    /** AudioPacketCapture payload bound per setup; concurrent stream count is NOT assumed. */
     const val AUDIO_CAPTURE_FILE_BYTES = 16L * 1024 * 1024
-    const val AUDIO_CAPTURE_STREAMS = 3
     const val AUDIO_CAPTURE_MARKER = "audio-capture.enabled"
     const val AUDIO_CAPTURE_DIRECTORY = "audio-captures"
 
@@ -83,7 +81,12 @@ object LegacyProducers {
      * @param filesDir app files directory; @param externalDir getExternalFilesDir(null) (may be null)
      * @param frameTraceEnabled stage B media performance with runtime diagnostics (the B+LOG candidate)
      */
-    fun of(filesDir: File, externalDir: File?, frameTraceEnabled: Boolean): List<ExternalProducer> {
+    fun of(filesDir: File, externalDir: File?, frameTraceEnabled: Boolean, reportRoot: File? = null, blockSizeForPath: ((File) -> Long)? = null): List<ExternalProducer> {
+        fun chargeBlock(path: File, storeBlock: Long): Long {
+            val target = blockSizeForPath?.invoke(path) ?: storeBlock
+            if (target !in 512L..65536L) throw java.io.IOException("SCAN_UNKNOWN:block_size:${path.name}")
+            return maxOf(storeBlock, target)
+        }
         val logs = File(filesDir, "logs")
         val producers = ArrayList<ExternalProducer>()
         producers += ExternalProducer("logs", listOf(logs), { block -> logsBound(logs, block) },
@@ -92,28 +95,40 @@ object LegacyProducers {
         val activeTrace = File(externalDir ?: filesDir, "frame-trace")
         val inactiveTrace = if (externalDir != null) File(filesDir, "frame-trace") else null
         producers += ExternalProducer("frame_trace", listOf(activeTrace),
-            { block -> if (frameTraceEnabled) FRAME_TRACE_DIRECTORY_BYTES + (FRAME_TRACE_FILES + 1) * block else 0L },
-            if (frameTraceEnabled) "stage_b_enabled" else "disabled_actual_only")
-        if (inactiveTrace != null) producers += ExternalProducer("frame_trace_fallback", listOf(inactiveTrace), { 0L }, "actual_only")
-        val privateMarker = File(filesDir, AUDIO_CAPTURE_MARKER).isFile
-        val externalMarker = externalDir?.let { File(it, AUDIO_CAPTURE_MARKER).isFile } == true
-        val audioEnabled = privateMarker || externalMarker
-        producers += ExternalProducer("audio_captures",
-            listOfNotNull(File(filesDir, AUDIO_CAPTURE_DIRECTORY), externalDir?.let { File(it, AUDIO_CAPTURE_DIRECTORY) }),
-            { 0L }, // actual; an enabled session's growth is the separate headroom entry below
-            when {
-                privateMarker -> "ENABLED_UNBOUNDED:private_marker"
-                externalMarker -> "ENABLED_ONE_SESSION:external_marker"
-                else -> "disabled_actual_only"
-            })
-        if (audioEnabled) {
-            // One session's normal growth on top of whatever exists (files are never deleted by the producer).
-            // Conservative: this headroom is not reduced while the session writes (over-count <= 48 MiB).
-            val audioDirectories = listOfNotNull(File(filesDir, AUDIO_CAPTURE_DIRECTORY), externalDir?.let { File(it, AUDIO_CAPTURE_DIRECTORY) })
-            producers += ExternalProducer("audio_captures_session", emptyList(),
-                { block -> AUDIO_CAPTURE_STREAMS * (ceil(AUDIO_CAPTURE_FILE_BYTES, block) + block) },
-                "session_headroom dirs=${audioDirectories.size}")
-        }
+            { block -> if (frameTraceEnabled) FRAME_TRACE_DIRECTORY_BYTES + (FRAME_TRACE_FILES + 1) * chargeBlock(activeTrace, block) else 0L },
+            if (frameTraceEnabled) "stage_b_enabled" else "disabled_actual_only",
+            { block -> strictSize(activeTrace, chargeBlock(activeTrace, block)) })
+        if (inactiveTrace != null) producers += ExternalProducer("frame_trace_fallback", listOf(inactiveTrace), { 0L }, "actual_only", { block -> strictSize(inactiveTrace, chargeBlock(inactiveTrace, block)) })
+        val audioDirectories = listOfNotNull(File(filesDir, AUDIO_CAPTURE_DIRECTORY), externalDir?.let { File(it, AUDIO_CAPTURE_DIRECTORY) })
+        producers += ExternalProducer("audio_captures", audioDirectories, { 0L }, "actual_plus_per_setup_store_reservation",
+            { block -> audioDirectories.sumOf { strictSize(it, chargeBlock(it, block)) } })
+        if (reportRoot != null) producers += ExternalProducer("legacy_reports", emptyList(), { 0L }, "actual_plus_per_export_store_reservation",
+            { block -> reportBytes(reportRoot, chargeBlock(reportRoot, block)) })
         return producers
+    }
+
+    const val REPORT_PREFIX = "DiPlay-诊断报告-"
+
+    /** Dynamic known-name scan, never follows links, never counts unrelated user documents. */
+    internal fun reportBytes(directory: File, block: Long): Long {
+        if (!directory.isDirectory || !directory.canRead() || FileSafety.isSymlink(directory))
+            throw java.io.IOException("SCAN_UNKNOWN:report_root")
+        val files = directory.listFiles() ?: throw java.io.IOException("SCAN_UNKNOWN:report_listing")
+        return files.filter { it.name.startsWith(REPORT_PREFIX) }.sumOf { strictSize(it, block) }
+    }
+
+    internal fun strictSize(file: File, block: Long): Long {
+        if (FileSafety.isSymlink(file)) throw java.io.IOException("SCAN_UNKNOWN:symlink:${file.name}")
+        if (!file.exists()) {
+            val parent = file.parentFile
+            if (parent == null || !parent.isDirectory || !parent.canRead() || parent.listFiles() == null)
+                throw java.io.IOException("SCAN_UNKNOWN:missing_parent:${file.name}")
+            return 0
+        }
+        if (!file.canRead()) throw java.io.IOException("SCAN_UNKNOWN:unreadable:${file.name}")
+        if (file.isFile) return maxOf(block, ceil(file.length(), block))
+        if (!file.isDirectory) throw java.io.IOException("SCAN_UNKNOWN:nonregular:${file.name}")
+        val children = file.listFiles() ?: throw java.io.IOException("SCAN_UNKNOWN:listing:${file.name}")
+        return block + children.sumOf { strictSize(it, block) }
     }
 }

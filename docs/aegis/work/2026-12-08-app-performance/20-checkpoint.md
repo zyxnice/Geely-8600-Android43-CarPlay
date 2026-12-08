@@ -1,3 +1,7 @@
+# 当前续接摘要（2026-12-09，S9实现已落盘，D1补测/最终门待完成）
+
+S9报告/audio唯一Store预算、shared provider及外部分区/代次门已实现，邻近测试通过；完整common仍有与7940684相同的56个D1跨fixture失败，协调者正定位。另有两个独立D1规格缺口（shutdown混合stopWaiters、Activity重建接续晚完成观察）待最小修复与新回归。当前不存在已通过全量/独立审查/Windows最终包/实车的结论。下方首批/第二批段落保留为历史，最新结果以本摘要与文末为准。
+
 # 进度与续接
 
 更新时间：2026-12-08（第一批）。分支 `codex/app-performance-20261208`，基线 `166e9b3`。未 push，未联系车机，未构建 APK。
@@ -83,3 +87,10 @@
 5. 完整common/shared测试、lint及shared两个/var基线问题尚未在本批跑；下一批一次运行，按事实区分失败/跳过，不放宽路径安全。
 
 执行入口仍为当前Codex SSH，不声称Fable或Mac Codex CLI在运行；只在指定Mac工作树继续。Windows辅助脚本D:/temp/carplay-disconnect-20261204/codex-mac-perf-remote.py使用规范DPAPI/known_hosts/指纹与身份核验；所有产品编辑只在Mac。无AI凭据复制或新登录。
+
+## S9安全续接点（2026-12-09）
+
+- 唯一产品写入者：当前Codex SSH预算实施agent；固定起点7940684。不另开AI客户端、不push、不碰Windows产品目录、车辆或OSS。
+- 已做：ExternalDiagnosticOutputs/共享provider/报告与音频重绑；历史动态只读扫描、完整reservation、外部分区floor/块、失败close保owner、diskworker准入。shared/common方向保持。ADR-0016已补小契约；README/BUILD/12-09变更说明按实际候选与限制收尾。
+- 已测：预算新用例及邻近7类全过；完整common538含56既有跨fixture失败36skip，shared962含2个已知Mac别名失败4skip。库级lint未过（如90-evidence），宿主Geely门待跑。XML/log保全task/output/budget-full-modules*。
+- 继续：先本地提交S9，协调者可独立审查固定diff；再复现并修复shutdown成功stopWaiters、重建观察接续两项D1规格。跨fixture根因等只读顾问证据，不改生产clear求绿。最终完整common、Geely lint、WindowsAPK/API18门和实车仍待完成。

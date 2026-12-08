@@ -2,6 +2,18 @@
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
+## 51 / 1.2.18-PERF 源码候选（未装车）
+
+版本recipe：`scripts/geely-perf-51.init.gradle`（构建前以文件实际身份为准）。Windows最终构建及验包仍使用原门禁，不在Mac产出分发包：
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-perf-51.init.gradle --console=plain
+```
+
+构建前unset `DIPLAY_AUTH_ASSETS_DIR`，保留同包名/同签名/API18/单DEX035/三helper和既有native边界。除常规验包外核对六语言与fallback、Media3不可达入口裁剪、诊断预算异常路径、D1阻断/成功恢复。Mac主机测试不能替代H53音画、触控、USB长测或实际存储能力。最终APK大小、SHA和上传结果由Windows交付记录提供。
+
+预算配置仍是`files/forensics/config.properties`（default256MiB，hard3,000,000,000B，free floor>=512MiB）。API18报告/audio新增长使用同一Store且不驱逐旧证据；旧超限/未知扫描如实拒绝，关闭不确认保留旧代。API29 MediaStore/SAF不在本次硬保证内，详见[ADR-0016](adr/ADR-0016-unattended-forensics.md)。
+
 ## 当前测试版 49 / 1.2.16-STOCK5G（2026-12-08）
 
 49 的版本身份由 `scripts/geely-stock-hotspot-49.init.gradle` 固定。不带这个脚本的默认变体，或者用下文 43/45 的脚本，构建出来的都不是 49。在 Windows 仓库根目录执行：

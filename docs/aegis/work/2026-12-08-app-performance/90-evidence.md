@@ -141,3 +141,13 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 - 六语言资源已接入；D1模型携带对应诊断上下文，pane保留打开/返回，不把重启iPhone作为该状态唯一建议。
 - Gate2主机渲染直接由真实stopSessionInPlace/homeModel产生（生产Views），无手改按钮标签；两transport/状态/高度/模式/1.3字级/诊断，另补五种非中文大字代表图。第一次渲染失败是fixture在finally没idle停止回调，已定位并只修fixture；不是改产品来遮蔽状态。
 - 自测正在最终扩大回归；没有H53/API18实际屏幕、资源释放、退出重开或实车连接验收。
+
+## S9 统一诊断预算：真实文件回归（2026-12-09，Mac）
+
+- 旧源码复现：DiagnosticLegacyBudgetReproTest以真实旧私有writeLegacyFile入口写同名报告，原证据被覆盖，1/1 RED（task/output/budget-red.log）；修复后无owner拒绝且原文件保留，GREEN。新runtime生产报告入口覆盖UTF-8中文/代理对/不完整代理项及同名新建，完整编码不截断。
+- 唯一Store非驱逐reservation接管报告和逐setup音频；common拥有外层buffer及写/flush/close/revoke门。历史report/audio每次准入只读扫描（active actual+完整reservation保守双计），旧超限拒绝增长；外部分区完整promise与块大小、路径/只读/扫描未知均fail-closed。关闭失败保留债务/旧代，不释放后继续flush，不从旧writer借新代额度。
+- ExternalDiagnosticOutputsTest 15项全部通过：历史超限不删除、6个并发报告/同type不同audioType原子准入、跨setup/session累计、stale外部空间快照、同名保护/UTF8/微小空文件和目录计费、payload边界/撤销晚写、关闭失败债务、open/write/flush失败partial、路径/链接/非目录/未知枚举、只读/未知/独立外分区、阻塞close、open与stop交错、目标较大block、真实AudioPacketCapture XCAUDIO1/512包原边界与provider缺失无回退。
+- ForensicsRuntimeGenerationTest新增真实输出阻塞close用例：旧writer未确认时后继仅front ready、store未启动；释放后同一queued对象启动，旧provider拒绝，迟到写无权。新增真实生产报告入口后台经diskworker准入；UI线程拒绝准入，不递归扫描。
+- 完整common 538项：56失败、36跳过。失败集中D1跨fixture残留，Windows固定7940684同样56失败，协调者正组织只读定位；S9所有7类邻近预算/导出/代次测试在本次完整运行均零失败。完整shared 962项：2失败4跳过，均GeelyStockHotspotBridgeTest的Mac /var→/private/var dalvik_cache_alias；未放宽路径安全。
+- 库级lintDebug实际运行：common235错误191警告、shared18错误79警告，多为库缺宿主权限等；不宣称通过，也未改baseline或关闭检查。Geely宿主lint与Windows最终门另跑。完整日志和XML已保全task/output/budget-full-modules.log、budget-full-modules-results.zip。第一组邻近55项已在budget-regression.log通过；新增边界后在完整模块运行确认本片通过。
+- 此轮没有车辆、安装、云或推送操作。预算是已知路径的计费准入上限；既有超限保留、其他App/系统写盘不保证；API29 MediaStore/任意SAF沿用原行为且不在API18保证内。计费为块/目录模型，非st_blocks实测。Java文件检查不声称能原子抵抗外部恶意父目录替换。

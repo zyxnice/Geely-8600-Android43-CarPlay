@@ -10,6 +10,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.annotation.RequiresApi
 import java.io.IOException
+import java.io.OutputStream
+import java.io.OutputStreamWriter
+import com.shilapi.xcertplay.forensics.ForensicsRuntime
 
 /** Saves an app-owned report without depending on an OEM's document-picker activity. */
 internal object DiagnosticExportStore {
@@ -23,11 +26,24 @@ internal object DiagnosticExportStore {
     }
 
     private fun writeLegacyFile(directory: File, fileName: String, report: String): File {
-        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Report directory unavailable")
-        val file = File(directory, fileName)
-        try { file.outputStream().bufferedWriter(Charsets.UTF_8).use { it.write(report) } }
-        catch (error: Exception) { file.delete(); throw error }
-        return file
+        // Count using the same UTF-8 encoder without allocating another entire report byte array.
+        var bytes = 0L
+        OutputStreamWriter(object : OutputStream() {
+            override fun write(value: Int) { bytes++ }
+            override fun write(data: ByteArray, off: Int, len: Int) { bytes += len }
+        }, Charsets.UTF_8).use { it.write(report) }
+        val runtime = ForensicsRuntime.current() ?: throw IOException("Diagnostic storage owner unavailable")
+        val opened = runtime.openReport(fileName, bytes)
+        // The only production root is Environment's shared root; never accept arbitrary alternate roots.
+        if (opened.file.parentFile?.absoluteFile != directory.absoluteFile) {
+            opened.stream.close()
+            throw IOException("Diagnostic report destination changed")
+        }
+        // No outer buffer can flush after provider release. Partial new files stay counted on failure.
+        opened.stream.use { output ->
+            OutputStreamWriter(output, Charsets.UTF_8).use { it.write(report) }
+        }
+        return opened.file
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)

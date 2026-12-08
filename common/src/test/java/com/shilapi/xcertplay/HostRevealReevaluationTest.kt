@@ -3,15 +3,30 @@ package com.shilapi.xcertplay
 
 import android.content.ComponentName
 import android.content.Intent
+import android.bluetooth.BluetoothManager
 import android.content.res.Configuration
 import android.os.Looper
+import android.view.Surface
 import android.view.View
+import android.view.ViewGroup
+import com.shilapi.xcertplay.airplay.AirPlayConfig
+import com.shilapi.xcertplay.airplay.AirPlayDisplayConfig
+import com.shilapi.xcertplay.airplay.AirPlayIdentity
+import com.shilapi.xcertplay.airplay.AirPlayMediaHandler
+import com.shilapi.xcertplay.airplay.AirPlaySessionListener
+import com.shilapi.xcertplay.airplay.PairingStore
 import com.shilapi.xcertplay.media.AndroidMediaSink
+import com.shilapi.xcertplay.orchestration.CarPlayController
+import com.shilapi.xcertplay.orchestration.CarPlayRuntimeConfig
 import com.shilapi.xcertplay.orchestration.CarPlayStatus
+import com.shilapi.xcertplay.orchestration.MfiTarget
+import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -22,6 +37,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.LooperMode
 import org.robolectric.shadows.ShadowLog
 import java.time.Duration
@@ -44,6 +60,7 @@ class HostRevealReevaluationTest {
     private val app get() = RuntimeEnvironment.getApplication()
     private val sinks = mutableListOf<AndroidMediaSink>()
     private val activities = mutableListOf<ActivityController<*>>()
+    private val controllers = mutableListOf<CarPlayController>()
 
     @Before fun setUp() {
         app.getSharedPreferences("diplay", 0).edit().clear().commit()
@@ -60,6 +77,7 @@ class HostRevealReevaluationTest {
         CarPlayBackgroundSession.active = false
         CarPlayBackgroundSession.clear()
         sinks.forEach { it.close() }
+        controllers.forEach { it.close(); it.awaitClosed(2000) }
         setBootstrapReady(false)
     }
 
@@ -101,6 +119,49 @@ class HostRevealReevaluationTest {
             assertTrue("connecting, before any MAIN frame: the home is shown", homeShown)
         }
 
+        /**
+         * The connected Wi-Fi session to [address] the Host serves (as DiagnosticsProjectionHoldTest: a
+         * never-started controller and this Host's sink stored as the adoptable background session).
+         */
+        fun installSession(address: String, name: String) {
+            val current = CarPlayController(activity,
+                CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL, identification = Iap2IdentificationConfig(
+                    name = "test", modelIdentifier = "test", manufacturer = "test", serialNumber = "test",
+                    firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3)),
+                AirPlayConfig(deviceName = "test", deviceId = "02:00:00:00:00:02", btMac = "02:00:00:00:00:01",
+                    sourceVersion = "1", main = AirPlayDisplayConfig(widthPixels = 1920, heightPixels = 720)),
+                AirPlayIdentity.generate(), PairingStore(), object : AirPlaySessionListener {},
+                object : AirPlayMediaHandler {}, {})
+            controllers += current
+            CarPlayBackgroundSession.store(current, sink, 1920, 720, Any(),
+                CarPlaySessionDisplay(1920, 720, Surface.ROTATION_0, true, true, 1920, 720),
+                CarPlayBackgroundSession.Target(true, address, name)) {}
+            CarPlayBackgroundSession.active = true
+        }
+
+        /** The picker's real row for [name] (its name button is what a tap on the row selects). */
+        fun row(name: String): DiPlayPickRow = generateSequence(listOf<View>(activity.window.decorView)) { level ->
+            level.flatMap { v -> (v as? ViewGroup)?.let { g -> (0 until g.childCount).map(g::getChildAt) }.orEmpty() }
+                .takeIf { it.isNotEmpty() }
+        }.flatten().filterIsInstance<DiPlayPickRow>().single { it.nameButton.text.toString() == name }
+
+        /**
+         * The modal state the picker sheet sets on the card and the screen shell is gone; focus is not left in
+         * the closed sheet. With [homeStays] (no reveal) focus must be back in the card (D-pad mode).
+         */
+        fun assertNoModalLeft(homeStays: Boolean = false) {
+            val shell = DiPlayGlassShell.find(view) as DiPlayScreenShell
+            assertNull("the shell has no modal layer left", get(shell, "modalLayer"))
+            for (name in listOf("rail", "panel")) {
+                val g = get(view, name) as ViewGroup
+                assertEquals("$name is interactive again", ViewGroup.FOCUS_AFTER_DESCENDANTS, g.descendantFocusability)
+            }
+            assertEquals("the sheet is gone", View.GONE, (get(view, "sheet") as View).visibility)
+            assertFalse("premise: D-pad (non-touch) mode, where focus is moved", view.isInTouchMode)
+            assertNull("no focus left inside the closed sheet", (get(view, "sheet") as ViewGroup).findFocus())
+            if (homeStays) assertNotNull("the home stays: focus returned into the card", view.findFocus())
+        }
+
         /** What the sink's MAIN-ready listener posts for the current controller. */
         fun refresh() { call(activity, "updateDebugOverlays"); idle() }
 
@@ -137,6 +198,7 @@ class HostRevealReevaluationTest {
         idle()
         assertFalse("picker closed", host.picker.visible)
         assertFalse("its sheet closed in the same step", host.view.phonePickerVisible)
+        host.assertNoModalLeft()
         assertFalse("the ready projection is revealed by the cancel itself", host.homeShown)
         assertEquals("revealed exactly once", 1, reveals())
 
@@ -152,6 +214,7 @@ class HostRevealReevaluationTest {
         host.activity.onBackPressedDispatcher.onBackPressed()
         idle()
         assertFalse(host.view.phonePickerVisible)
+        host.assertNoModalLeft(homeStays = true)
         assertTrue("no picture yet: the home stays", host.homeShown)
         host.renderMain()
         host.refresh()
@@ -159,6 +222,7 @@ class HostRevealReevaluationTest {
         assertEquals(1, reveals())
     }
 
+    /** Empty-text control: Chinese, default font, the description fits, so the pane has no full text. */
     @Test fun aConfigurationChangeKeepsTheOpenDiagnosticsAndItsCloseRevealsOnce() {
         val host = Host(wireless = false)
         val before = host.view
@@ -166,6 +230,7 @@ class HostRevealReevaluationTest {
         idle()
         assertTrue(before.diagnosticsVisible)
         val fullText = before.diagnosticsFullText
+        assertNull("control premise: the description fit, no full text", fullText)
         host.renderMain()
         host.refresh()
         assertTrue("the open pane holds the home", host.homeShown)
@@ -189,5 +254,153 @@ class HostRevealReevaluationTest {
         assertEquals("exactly once", 1, reveals())
         host.refresh()
         assertEquals(1, reveals())
+    }
+
+    /**
+     * Positive premise for S2: English guidance at font 1.3 is really cut at 590 (measured with the host's
+     * native text layout), so the pane carries a non-empty full text. It survives the rebuild verbatim, the
+     * rebuilt pane is closable, and its close reveals the ready projection once.
+     */
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Config(qualifiers = "en-w1920dp-h590dp-mdpi")
+    fun aRebuiltPaneKeepsItsRealFullTextAndItsCloseRevealsOnce() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        try {
+            AirPlayPersistence.saveGeelyBluetoothConnectionEnabled(app, true)
+            val host = Host(wireless = false)
+            set(host.activity, "geelyBluetoothEnabled", true)
+            // the Host's real English recovery advice for an unconfirmed car-Bluetooth data path
+            set(host.activity, "currentConnectionStatus",
+                CarPlayStatus.Failed("H52 ANW connection not confirmed before timeout or cancellation"))
+            host.refresh()
+            val before = host.view
+            val full = before.model!!.body!!
+            assertTrue("positive premise: the description is cut at 590 / font 1.3: ${before.statusPane.lede.text}",
+                before.statusPane.ledeTruncated)
+            leaveTouchMode(host)
+            assertFalse("premise: D-pad (non-touch) mode", before.isInTouchMode)
+            before.openDiagnostics()          // what Enter on the focused 更多 description runs (its click listener)
+            idle()
+            val shown = before.diagnosticsFullText
+            assertNotNull("the open pane carries the full text", shown)
+            assertEquals(full, shown)
+            assertTrue(shown!!.isNotBlank())
+            host.renderMain()
+            host.refresh()
+            assertTrue(host.homeShown)
+
+            val night = Configuration(host.activity.resources.configuration).apply {
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or Configuration.UI_MODE_NIGHT_YES
+            }
+            host.activity.onConfigurationChanged(night)
+            idle()
+            val after = host.view
+            assertNotSame(before, after)
+            assertFalse("the old view left the window (only its discarded shell holds it)", before.isAttachedToWindow)
+            assertTrue(after.diagnosticsVisible)
+            assertEquals("the same full text, verbatim", full, after.diagnosticsFullText)
+            val back = (get(after, "diagPane") as DiPlayDiagPane).back
+            assertTrue("the rebuilt pane is closable", back.isShown && back.isEnabled)
+            assertFalse("premise: still D-pad (non-touch) mode", after.isInTouchMode)
+            assertTrue("focus is on the rebuilt pane's close control", back.isFocused)
+            assertTrue(host.homeShown)
+            assertEquals(0, reveals())
+
+            // the user's close with the keyboard / D-pad Esc (the pane's own key handling)
+            assertTrue(after.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,
+                android.view.KeyEvent.KEYCODE_ESCAPE)))
+            idle()
+            assertFalse(after.diagnosticsVisible)
+            assertFalse(host.homeShown)
+            assertEquals(1, reveals())
+        } finally {
+            RuntimeEnvironment.setFontScale(1f)
+        }
+    }
+
+    /** What ViewRootImpl does when a D-pad/keyboard key arrives in touch mode (API 29 hidden ensureTouchMode). */
+    private fun leaveTouchMode(host: Host) {
+        val root = View::class.java.getMethod("getViewRootImpl").invoke(host.activity.window.decorView)!!
+        root.javaClass.getDeclaredMethod("ensureTouchMode", Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(root, false)
+        idle()
+    }
+
+    private fun pairedPhones(host: Host) {
+        val adapter = (host.activity.getSystemService(android.content.Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
+        adapter.enable()
+        val old = adapter.getRemoteDevice(OLD).also { shadowOf(it).setName("Old iPhone") }
+        val new = adapter.getRemoteDevice(NEW).also { shadowOf(it).setName("New iPhone") }
+        shadowOf(adapter).setBondedDevices(setOf(old, new))
+        DiPlayPreferences.savePhone(host.activity, OLD, "Old iPhone", false)
+    }
+
+    private fun shutdowns(): List<String> = ShadowLog.getLogs().map { it.msg }
+        .filter { it.startsWith("shutdown reason=") }
+
+    /** Index of the first log line (any tag) matching [p], or -1: orders the reveal against the switch. */
+    private fun firstLog(p: (String) -> Boolean) = ShadowLog.getLogs().indexOfFirst { p(it.msg) }
+
+    @Test fun choosingAnotherPhoneWhileTheOldMainIsReadyNeverRevealsTheOldSession() {
+        val host = Host(wireless = true)
+        pairedPhones(host)
+        host.installSession(OLD, "Old iPhone")
+        host.openPicker()
+        host.renderMain()
+        host.refresh()
+        assertTrue("positive premise: the old session's MAIN is ready and the picker holds it", host.homeShown)
+        assertEquals(0, reveals())
+
+        host.row("New iPhone").nameButton.performClick()            // the user's real choice of another phone
+        assertEquals(NEW, DiPlayPreferences.phoneAddress(host.activity))
+        assertFalse(host.view.phonePickerVisible)
+        host.assertNoModalLeft()
+        assertEquals("the switch is the only teardown", listOf("shutdown reason=Switching iPhone terminateProcess=false"),
+            shutdowns())
+        assertNull("the old sink left the Host before any re-evaluation", get(host.activity, "sink"))
+        idle()
+        assertEquals("the old session is never revealed, not even briefly", 0, reveals())
+        assertEquals(-1, firstLog { it.contains("event=main_connection_panel_hidden") })
+    }
+
+    @Test fun cancellingWithASessionKeepsThePhoneDoesNotReconnectAndRevealsOnce() {
+        val host = Host(wireless = true)
+        pairedPhones(host)
+        host.installSession(OLD, "Old iPhone")
+        val controllerBefore = get(host.activity, "controller")
+        host.openPicker()
+        host.renderMain()
+        host.refresh()
+        assertTrue(host.homeShown)
+        host.activity.onBackPressedDispatcher.onBackPressed()
+        idle()
+        assertEquals("nothing chosen", OLD, DiPlayPreferences.phoneAddress(host.activity))
+        assertTrue("no teardown, no reconnect", shutdowns().isEmpty())
+        assertEquals(false, get(host.activity, "switchingTransport"))
+        assertTrue("same controller", controllerBefore === get(host.activity, "controller"))
+        host.assertNoModalLeft()
+        assertFalse(host.homeShown)
+        assertEquals(1, reveals())
+    }
+
+    @Test fun choosingTheCurrentPhoneContinuesItsSessionAndRevealsOnce() {
+        val host = Host(wireless = true)
+        pairedPhones(host)
+        host.installSession(OLD, "Old iPhone")
+        host.openPicker()
+        host.renderMain()
+        host.refresh()
+        assertTrue(host.homeShown)
+        host.row("Old iPhone").nameButton.performClick()
+        idle()
+        assertTrue("same phone: no teardown", shutdowns().isEmpty())
+        host.assertNoModalLeft()
+        assertFalse("the current session continues", host.homeShown)
+        assertEquals(1, reveals())
+    }
+
+    private companion object {
+        const val OLD = "02:00:00:00:00:07"
+        const val NEW = "02:00:00:00:00:08"
     }
 }

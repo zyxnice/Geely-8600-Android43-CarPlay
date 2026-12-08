@@ -74,4 +74,32 @@ class DiPlayGlassCoordinateTest {
         assertTrue(shell.designRectOf(surface, rect))
         assertEquals(Rect(40, 100 + 500 - 200, 440, 100 + 500 - 200 + 200), rect)
     }
+
+    /**
+     * Non-mdpi (hdpi, density 1.5) with BOTH the surface's own scroll and a scrolled ancestor: only the
+     * ancestor's scroll moves the glass, and the px rect is converted to design px once.
+     */
+    @Test @Config(qualifiers = "zh-rCN-w1920dp-h590dp-hdpi")
+    fun ownAndAncestorScrollTogetherAtHdpi() {
+        assertEquals(1.5f, activity.resources.displayMetrics.density)
+        val shell = DiPlayGlassShell(activity)
+        val scroll = ScrollView(activity)
+        val column = FrameLayout(activity)
+        val surface = View(activity).apply { diPlayGlass(DiPlayGlassVariant.PANEL, 32) }
+        column.addView(surface, FrameLayout.LayoutParams(600, 300).apply { topMargin = 750; leftMargin = 60 })
+        scroll.addView(column, FrameLayout.LayoutParams(-1, 1800))
+        shell.addView(scroll, FrameLayout.LayoutParams(-1, -1).apply { topMargin = 150 })
+        activity.setContentView(shell, FrameLayout.LayoutParams(-1, -1))
+        layout(shell, 2880, 885)
+        scroll.scrollTo(0, 300)
+        surface.scrollTo(45, 21)
+        assertTrue("premise: both scrolls are non-zero", scroll.scrollY != 0 && surface.scrollX != 0 && surface.scrollY != 0)
+        val rect = Rect()
+        assertTrue(shell.designRectOf(surface, rect))
+        // px: (60, 150 + 750 - 300) .. (+600, +300) -> design px at 1.5
+        assertEquals(Rect(40, 400, 440, 600), rect)
+        assertEquals("the same as the box helper, in design px", boxIn(shell, surface).let {
+            Rect(Math.round(it.left / 1.5f), Math.round(it.top / 1.5f), Math.round(it.right / 1.5f), Math.round(it.bottom / 1.5f))
+        }, rect)
+    }
 }

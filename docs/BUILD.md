@@ -1,5 +1,25 @@
 # 吉利星越 2019 款 8600 开发与构建
 
+## 当前测试候选49 / 1.2.16-STOCK5G（2026-12-08）
+
+固定身份使用`scripts/geely-stock-hotspot-49.init.gradle`；不带该脚本的默认变体或下方43/45脚本不等同49。
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-stock-hotspot-49.init.gradle --console=plain
+```
+
+输出`mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`，包名`com.shihab.diplay.repair1.geely8600`、versionCode49、versionName1.2.16-STOCK5G、minSdk18。Windows沿用Gradle wrapper及已安装SDK；ANDROID_HOME/ANDROID_SDK_ROOT指向SDK。源码覆盖测试包的DIPLAY_AUTH_ASSETS_DIR须**未设置**，空字符串不是未设置；独立身份输入仍按下方既有授权流程处理，不入Git。
+
+交付时核对同签名/v1、新增维护组件实际D8后API18引用、应用与独立helper DEX035、既有assets/native保护项及三脚本内嵌SHA；运行`python scripts/h53-stock-fiveghz/check_app_payload.py`。平台事务测试在Linux/WSL root执行，非root跳过不算通过：
+
+```sh
+python3 scripts/h53-stock-fiveghz/test_app_transaction.py -v
+python3 scripts/h53-stock-fiveghz/test_app_state_flow.py -v
+python3 scripts/h53-stock-fiveghz/test_app_legacy_platform.py -v
+```
+
+最近交付APK SHA-256为`4d2de0e4767bd21c40bcac43d71c9cea8dcefa516fec582749e83a3a44a47338`，文件6,616,668字节。构建依赖机器、签名输入及工具链，不承诺任意环境重建SHA完全相同。当前49已装、原生5GHz状态读取通过，但CarPlay重连未通过，见[完整版本记录](CHANGES-20261208.md)。以下旧版本章节保留各自历史身份，不能用其“当前”覆盖本节。
+
 ## 43 / 1.2.11-INPLACE 已验收界面版本
 
 从仓库根目录运行以下命令。43的固定版本配置已纳入仓库，不再依赖仓库外的output目录；普通默认构建与旧quiet变体仍有各自历史身份，复现43必须带此init脚本。

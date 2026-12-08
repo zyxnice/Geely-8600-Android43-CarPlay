@@ -1,5 +1,7 @@
 # 吉利 8600 维护仓库
 
+- 2026-12-08最新实装49/1.2.16-STOCK5G，业务源c84ec54、APK4d2de0e4767b。集成75bb最新原生UI、无人值守取证及显式永久5GHz维护；原生状态149/40MHz已读回，但用户反馈49尚未连接CarPlay，未通过连接验收，随后ConnectBot离线。禁止把47音画触控通过或原厂方案旧验证外推49。当前事实入口docs/GEELY-8600-STATUS.md、变更快照docs/CHANGES-20261208.md，构建scripts/geely-stock-hotspot-49.init.gradle。用户要求2026-12-09在车旁恢复通道后补主要功能实机截图，尚未执行；现场就绪前不连接或操作车机，截图不触发热点恢复/重启。下方43/44等“当前”均为历史。
+
 - 2026-12-01 当前实装44/1.2.12-AUTO（业务源3d44ac2，APK767ba58951e4），桌面名diplay、首页DiPlay 1.2.12。Boot/launcher恢复既有auto_connect与已选手机/保存transport；取消、返回及重复启动请求不自动重连。本轮无代理Open点击，已实车自动连接Wi-Fi并提交MAIN首帧，590→720保留会话；用户明确暂不重启，整机冷启动下次验证。scripts/geely-startup-44.init.gradle、docs/AUTO-CONNECT-44-20261201.md；旧43记录仍作为已验收布局基线。
 
 - 2026-11-30 当前实装43/1.2.11-INPLACE（源6afd63a，APK9ecb73adc0e5），用户已确认此次界面验收通过；左侧USB/Wi-Fi总高度与右主卡对齐，标题及占位均移除。复现使用scripts/geely-inplace-43.init.gradle及docs/BUILD.md；发版边界见docs/RELEASE-43-20261130.md。下方旧版本实装状态为历史，不把此次UI验收扩写为USB稳定性通过。

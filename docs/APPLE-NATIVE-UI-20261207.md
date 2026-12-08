@@ -1,4 +1,6 @@
-# Apple-native UI (approved B 精修稿) — development candidate, 2026-12-07
+# Apple-native UI（批准的B精修稿）— 实现与历史验证记录
+
+2026-12-08状态：75bb14d已集成到49并装车，原生设置/5GHz状态已观察；49 CarPlay连接未通过。以下development candidate/not installed等语句保留初始实现时点，最新入口见[当前状态](GEELY-8600-STATUS.md)与[最近调整](CHANGES-20261208.md)。
 
 Branch `feat/apple-native-ui-20261207`, base `a95bf38` (45/1.2.13-FORENSICS). The approved visual is
 `input/approved/mac-b-refined` (DESIGN.md, index.html, styles.css, app.js, glass.js) of the task

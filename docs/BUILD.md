@@ -1,16 +1,18 @@
 # 吉利星越 2019 款 8600 开发与构建
 
-## 当前测试候选49 / 1.2.16-STOCK5G（2026-12-08）
+本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
-固定身份使用`scripts/geely-stock-hotspot-49.init.gradle`；不带该脚本的默认变体或下方43/45脚本不等同49。
+## 当前测试版 49 / 1.2.16-STOCK5G（2026-12-08）
+
+49 的版本身份由 `scripts/geely-stock-hotspot-49.init.gradle` 固定。不带这个脚本的默认变体，或者用下文 43/45 的脚本，构建出来的都不是 49。在 Windows 仓库根目录执行：
 
 ```powershell
 .\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-stock-hotspot-49.init.gradle --console=plain
 ```
 
-输出`mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`，包名`com.shihab.diplay.repair1.geely8600`、versionCode49、versionName1.2.16-STOCK5G、minSdk18。Windows沿用Gradle wrapper及已安装SDK；ANDROID_HOME/ANDROID_SDK_ROOT指向SDK。源码覆盖测试包的DIPLAY_AUTH_ASSETS_DIR须**未设置**，空字符串不是未设置；独立身份输入仍按下方既有授权流程处理，不入Git。
+产物是 `mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`：包名 `com.shihab.diplay.repair1.geely8600`，versionCode 49，versionName 1.2.16-STOCK5G，minSdk 18。使用 Gradle wrapper 和已安装的 SDK，ANDROID_HOME/ANDROID_SDK_ROOT 指向 SDK。构建覆盖安装用的测试包时，`DIPLAY_AUTH_ASSETS_DIR` 必须**未设置**（设成空字符串不算未设置）。需要独立认证身份时，按下文已有的授权流程提供，认证文件不进 Git。
 
-交付时核对同签名/v1、新增维护组件实际D8后API18引用、应用与独立helper DEX035、既有assets/native保护项及三脚本内嵌SHA；运行`python scripts/h53-stock-fiveghz/check_app_payload.py`。平台事务测试在Linux/WSL root执行，非root跳过不算通过：
+交付前要核对：同签名/v1，新增维护组件在 D8 之后的实际 API18 引用，应用和独立 helper 都是 DEX035，既有 assets/native 保护项不变，三份脚本的内嵌 SHA 一致。再运行 `python scripts/h53-stock-fiveghz/check_app_payload.py`。平台事务测试要在 Linux/WSL root 下执行，非 root 时会跳过，跳过不算通过：
 
 ```sh
 python3 scripts/h53-stock-fiveghz/test_app_transaction.py -v
@@ -18,7 +20,9 @@ python3 scripts/h53-stock-fiveghz/test_app_state_flow.py -v
 python3 scripts/h53-stock-fiveghz/test_app_legacy_platform.py -v
 ```
 
-最近交付APK SHA-256为`4d2de0e4767bd21c40bcac43d71c9cea8dcefa516fec582749e83a3a44a47338`，文件6,616,668字节。构建依赖机器、签名输入及工具链，不承诺任意环境重建SHA完全相同。当前49已装、原生5GHz状态读取通过，但CarPlay重连未通过，见[完整版本记录](CHANGES-20261208.md)。以下旧版本章节保留各自历史身份，不能用其“当前”覆盖本节。
+最近交付的 APK SHA-256 为 `4d2de0e4767bd21c40bcac43d71c9cea8dcefa516fec582749e83a3a44a47338`，6,616,668 字节。构建结果取决于机器、签名输入和工具链，不保证在任意环境下重建出相同的 SHA。49 已装车，原生页面读取 5GHz 状态正常，但 CarPlay 重连没有通过，见[完整版本记录](CHANGES-20261208.md)。
+
+下面各节是旧版本的构建记录，保留各自当时的身份；其中的“当前”指的是写成那天，不覆盖本节。
 
 ## 43 / 1.2.11-INPLACE 已验收界面版本
 
@@ -35,11 +39,9 @@ python3 scripts/h53-stock-fiveghz/test_app_legacy_platform.py -v
 
 2026-11-29 原位首页测试候选39使用 LOG、stage B及独立版本init；复现命令和实车待验边界见 [1.2.7-INPLACE](INPLACE-HOME-20261129.md)。下方35/36构建身份为历史记录，不用于生成39候选。
 
-本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。`mobile` 中的 `geelyUsb` 为车测变体，包名 `com.shihab.diplay.repair1.geely8600`；保留的 automotive、samples 及其他车型实现不构成本项目支持承诺。以下构建成功均不等同于实车验收。
+## 历史：36 / 1.2.4 车测变体（2026-11-27）
 
-## 8600 车测变体
-
-本分支当前为 DiPlay 1.2.4 导航共存与SDP测试候选，沿用 H53 CAP520 NOLOG 变体。使用以下命令构建：
+当时分支为 DiPlay 1.2.4 导航共存与SDP测试候选，沿用 H53 CAP520 NOLOG 变体。使用以下命令构建：
 
 ```powershell
 .\gradlew.bat :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=true'
@@ -51,7 +53,7 @@ python3 scripts/h53-stock-fiveghz/test_app_legacy_platform.py -v
 
 应用侧 USB 候选的行为与实车限制见 [USB 修复说明](USB-APP-CHARGE-GUARD-20261126.md)。使用 `scripts/verify-geely-usb-charge-apk.py APK --baseline 已安装1.2.apk --report 校验结果.json` 检查版本、同签名升级、API18、独立 helper DEX035、用户态 NCM、原生媒体库一致、无认证/固件载荷及主 APK 日志裁剪。此前的 1.2 / 32 和 `verify-geely-usb-apk.ps1` 中旧 USB1/USB3 命名规则均按历史产物保留。
 
-省略 `-PgeelyWifiQuiet=true` 时，本分支默认构建 CAP520 LOG 对照包。要复现 [1.1 正式版](RELEASE-1.1-20261118.md)，请检出 `v1.1.0` 并按该标签的构建说明操作。
+当时省略 `-PgeelyWifiQuiet=true` 时，分支默认构建 CAP520 LOG 对照包。要复现 [1.1 正式版](RELEASE-1.1-20261118.md)，请检出 `v1.1.0` 并按该标签的构建说明操作。
 
 以下 2026-11-13 的开关撤回描述属于原始 1.0 发布记录。
 
@@ -100,6 +102,8 @@ main 合入 `milestone/usb-smooth-userspace-ncm-20261108`，保留已归档的�
 原安装包记录及下载保持在[11月8日里程碑](USB-SMOOTHNESS-MILESTONE-20261108.md)，
 新代码的本地证据和未覆盖项见[整合记录](aegis/work/2026-11-08-smooth-usb-integration/20-checkpoint.md)，
 内核UP边界见 [ADR-0012](adr/ADR-0012-kernel-ncm-interface-preparation.md)。首次连接成功率、冷启动及长期稳定性仍需独立验收。
+
+## 普通构建、认证资产与交付核对
 
 使用仓库内 Gradle wrapper；以下命令在 Windows PowerShell 仓库根目录执行：
 

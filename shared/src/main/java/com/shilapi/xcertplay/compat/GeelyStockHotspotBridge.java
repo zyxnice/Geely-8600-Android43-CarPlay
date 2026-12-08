@@ -184,6 +184,9 @@ public final class GeelyStockHotspotBridge {
         runtime.setExecutable(false, false);
         runtime.setExecutable(true, true);
         GeelyStockHotspotHelper.checkPath(runtime, Process.myUid(), true);
+        // Android 4.3 app_process needs this before VM startup, even before main() can validate STATUS.
+        File cache = prepareDalvikCache(runtime);
+        GeelyStockHotspotHelper.checkPath(cache, Process.myUid(), true);
         for (String name : new String[] {"helper.dex", "maintenance.sh", "legacy-shim.sh", "hook-wrapper.sh"}) {
             File destination = new File(directory, name);
             if (!destination.getCanonicalFile().equals(destination.getAbsoluteFile())) throw new IOException("asset_alias");
@@ -219,6 +222,20 @@ public final class GeelyStockHotspotBridge {
             destination.setWritable(false, false);
             destination.setWritable(true, true);
         }
+    }
+
+    /** Private VM cache belongs to the App, just like its runtime parent; never accept a path alias. */
+    static File prepareDalvikCache(File runtime) throws IOException {
+        File cache = new File(runtime, "dalvik-cache");
+        if (!cache.getCanonicalFile().equals(cache.getAbsoluteFile())) throw new IOException("dalvik_cache_alias");
+        if (!cache.isDirectory() && !cache.mkdir()) throw new IOException("dalvik_cache");
+        cache.setReadable(false, false);
+        cache.setReadable(true, true);
+        cache.setWritable(false, false);
+        cache.setWritable(true, true);
+        cache.setExecutable(false, false);
+        cache.setExecutable(true, true);
+        return cache;
     }
 
     private static byte[] readBytes(File file, int limit) throws IOException {

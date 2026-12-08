@@ -17,6 +17,46 @@ public class GeelyStockHotspotBridgeTest {
     public TemporaryFolder temporary = new TemporaryFolder();
 
     @Test
+    public void coldRuntimeCreatesCacheBeforeHelperVmStartsAndReentryPreservesIt() throws Exception {
+        File runtime = temporary.newFolder("runtime");
+        File cache = new File(runtime, "dalvik-cache");
+        assertFalse(cache.exists());
+        assertEquals(cache, GeelyStockHotspotBridge.prepareDalvikCache(runtime));
+        assertTrue(cache.isDirectory());
+        File compiled = new File(cache, "compiled.dex");
+        assertTrue(compiled.createNewFile());
+        assertEquals(cache, GeelyStockHotspotBridge.prepareDalvikCache(runtime));
+        assertTrue(compiled.isFile());
+    }
+
+    @Test
+    public void cacheFileCollisionIsRejectedWithoutRemovingEvidence() throws Exception {
+        File runtime = temporary.newFolder("runtime-collision");
+        File occupied = new File(runtime, "dalvik-cache");
+        assertTrue(occupied.createNewFile());
+        try {
+            GeelyStockHotspotBridge.prepareDalvikCache(runtime);
+            fail("file collision must refuse helper startup");
+        } catch (IOException expected) {
+            assertEquals("dalvik_cache", expected.getMessage());
+        }
+        assertTrue(occupied.isFile());
+    }
+
+    @Test
+    public void runtimeAliasCannotCreateCache() throws Exception {
+        File runtime = temporary.newFolder("runtime-alias");
+        File aliased = new File(runtime, "../runtime-alias");
+        try {
+            GeelyStockHotspotBridge.prepareDalvikCache(aliased);
+            fail("aliased private runtime must be rejected");
+        } catch (IOException expected) {
+            assertEquals("dalvik_cache_alias", expected.getMessage());
+        }
+        assertFalse(new File(runtime, "dalvik-cache").exists());
+    }
+
+    @Test
     public void interruptRevokesLeaseBeforeLateBinderMayArm() throws Exception {
         final File lease = temporary.newFile("request.lease");
         final File wouldWrite = new File(temporary.getRoot(), "late-write");

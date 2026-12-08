@@ -1,0 +1,16 @@
+// Runtime cache initialization fix candidate; existing 47 artifact remains immutable.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(48)
+                        out.versionName.set('1.2.15-STOCK5G')
+                    }
+                }
+            }
+        }
+    }
+}

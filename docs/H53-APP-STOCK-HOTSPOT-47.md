@@ -72,3 +72,11 @@ WSL root最终transaction17项、state-flow13项均通过。真实私有0159原�
 显式维护时只迁移已知旧installer SHA，提供原manual-restore动词。旧独立APK.ready只认committed/manual-restored，不能声称其在所有中断phase可用；新App必须实读恢复数据、writer锁及重启能力。
 
 终态/恢复意图先于撤hook持久化；metadata/rename/只读收尾失败不伪报完成。同boot未确认writer锁保留，可能需要停车后从原车入口重启再刷新。Gate2前不承诺任意掉电无条件恢复。
+
+## 2026-12-08 装车与48缓存修复
+
+用户确认停车、手机与ConnectBot就绪后，47已从OSS下载并核对完整SHA覆盖安装，保留UID10036及数据目录。原厂netd8f3d与恢复hook70c427不变、boot ID不变；用户确认47的CarPlay画面、声音及触控正常。此时最新原生设置可显示，但状态读取失败、写动作保持关闭。
+
+实车两次直接logcat观察到私有runtime/dalvik-cache不存在，app_process在进入helper Java main前中止，OEM返回textBytes=0。新Bridge的prepare只创建runtime，遗漏VM所需子目录；既有ForensicsBridge.prepare已包含该准备。48只在本功能启动前补建App私有cache，检查规范路径、类型、owner和权限，不改root事务/热点/启动流程。新增真实临时目录回归覆盖冷目录创建、重入保留缓存、文件碰撞及路径别名拒绝。
+
+复现48使用同一构建命令，将init改为scripts/geely-stock-hotspot-48.init.gradle：versionCode48、1.2.15-STOCK5G，47原包保留。48实际Dalvik启动/STATUS与原生交互需装车重新验证；不能由宿主回归推定。最新装车记录、精确APK身份及状态以任务唯一handoff-status.json所指现场receipt为准。

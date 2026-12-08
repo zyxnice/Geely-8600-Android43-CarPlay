@@ -748,10 +748,15 @@ internal open class DiPlayGlassShell(context: Context) : FrameLayout(context) {
     val designWidth: Int get() = (width / density).roundToInt()
     val designHeight: Int get() = (height / density).roundToInt()
 
-    /** The surface's rect in design px relative to this shell, or null when it is not laid out. */
+    /**
+     * The surface's rect in design px relative to this shell, or null when it is not laid out. This is where
+     * its background is drawn: scrolled ancestors move it, the view's OWN scroll does not (View.drawBackground
+     * translates by it). offsetDescendantRectToMyCoords subtracts the descendant's own scroll as well, which
+     * for a single-line centred Button (车机主页) is the text layout's centring offset, so it is added back.
+     */
     fun designRectOf(view: View, out: Rect): Boolean {
         if (view.width == 0 || view.height == 0 || !isAncestorOf(view)) return false
-        tmp.set(0, 0, view.width, view.height)
+        tmp.set(view.scrollX, view.scrollY, view.scrollX + view.width, view.scrollY + view.height)
         offsetDescendantRectToMyCoords(view, tmp)
         out.set((tmp.left / density).roundToInt(), (tmp.top / density).roundToInt(),
             (tmp.right / density).roundToInt(), (tmp.bottom / density).roundToInt())

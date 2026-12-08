@@ -645,6 +645,11 @@ internal class DiPlayConnectionView(
         sheet.focusFirst()
     }
 
+    /** The picker's owner closed it (cancel, selection, failed lookup): close the sheet now, not on the next show(). */
+    fun closePhonePicker() {
+        if (phonePickerVisible) closeSheet()
+    }
+
     private fun closeSheet() {
         phonePickerVisible = false
         pickerCancel = null

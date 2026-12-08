@@ -4889,6 +4889,12 @@ class CarPlayHostActivity : ComponentActivity() {
         // Rebuild when first shown OR after a configuration change cleared the panel (removeAllViews),
         // so a rotation / width change never leaves an empty visible home panel.
         if (connectingView == null || panel.childCount == 0) {
+            // A configuration change (day/night, size) rebuilds the view while the user may be reading 诊断说明:
+            // carry the pane and its full text over, so it keeps holding the reveal and its close re-evaluates
+            // once (as DiPlayActivity.render does). Without it the pane vanished and nothing revealed the ready
+            // projection afterwards.
+            val openDiagnostics = connectingView?.takeIf { it.diagnosticsVisible }
+            val openDiagnosticsText = openDiagnostics?.diagnosticsFullText
             connectingView = null
             val header = diPlayPageHeader(
                 connectionSelected = true,
@@ -4908,6 +4914,7 @@ class CarPlayHostActivity : ComponentActivity() {
             homeShell = shell
             panel.removeAllViews()
             panel.addView(shell, FrameLayout.LayoutParams(-1, -1))
+            if (openDiagnostics != null) view.restoreDiagnostics(openDiagnosticsText)
             homePhonePicker.rebind()
         }
         refreshConnectingView()

@@ -146,8 +146,16 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 
 - 旧源码复现：DiagnosticLegacyBudgetReproTest以真实旧私有writeLegacyFile入口写同名报告，原证据被覆盖，1/1 RED（task/output/budget-red.log）；修复后无owner拒绝且原文件保留，GREEN。新runtime生产报告入口覆盖UTF-8中文/代理对/不完整代理项及同名新建，完整编码不截断。
 - 唯一Store非驱逐reservation接管报告和逐setup音频；common拥有外层buffer及写/flush/close/revoke门。历史report/audio每次准入只读扫描（active actual+完整reservation保守双计），旧超限拒绝增长；外部分区完整promise与块大小、路径/只读/扫描未知均fail-closed。关闭失败保留债务/旧代，不释放后继续flush，不从旧writer借新代额度。
-- ExternalDiagnosticOutputsTest 15项全部通过：历史超限不删除、6个并发报告/同type不同audioType原子准入、跨setup/session累计、stale外部空间快照、同名保护/UTF8/微小空文件和目录计费、payload边界/撤销晚写、关闭失败债务、open/write/flush失败partial、路径/链接/非目录/未知枚举、只读/未知/独立外分区、阻塞close、open与stop交错、目标较大block、真实AudioPacketCapture XCAUDIO1/512包原边界与provider缺失无回退。
+- ExternalDiagnosticOutputsTest 14项全部通过：历史超限不删除、6个并发报告/同type不同audioType原子准入、跨setup/session累计、stale外部空间快照、同名保护/UTF8/微小空文件和目录计费、payload边界/撤销晚写、关闭失败债务、open/write/flush失败partial、路径/链接/非目录/未知枚举、只读/未知/独立外分区、阻塞close、open与stop交错、目标较大block、真实AudioPacketCapture XCAUDIO1/512包原边界与provider缺失无回退。
 - ForensicsRuntimeGenerationTest新增真实输出阻塞close用例：旧writer未确认时后继仅front ready、store未启动；释放后同一queued对象启动，旧provider拒绝，迟到写无权。新增真实生产报告入口后台经diskworker准入；UI线程拒绝准入，不递归扫描。
 - 完整common 538项：56失败、36跳过。失败集中D1跨fixture残留，Windows固定7940684同样56失败，协调者正组织只读定位；S9所有7类邻近预算/导出/代次测试在本次完整运行均零失败。完整shared 962项：2失败4跳过，均GeelyStockHotspotBridgeTest的Mac /var→/private/var dalvik_cache_alias；未放宽路径安全。
 - 库级lintDebug实际运行：common235错误191警告、shared18错误79警告，多为库缺宿主权限等；不宣称通过，也未改baseline或关闭检查。Geely宿主lint与Windows最终门另跑。完整日志和XML已保全task/output/budget-full-modules.log、budget-full-modules-results.zip。第一组邻近55项已在budget-regression.log通过；新增边界后在完整模块运行确认本片通过。
 - 此轮没有车辆、安装、云或推送操作。预算是已知路径的计费准入上限；既有超限保留、其他App/系统写盘不保证；API29 MediaStore/任意SAF沿用原行为且不在API18保证内。计费为块/目录模型，非st_blocks实测。Java文件检查不声称能原子抵抗外部恶意父目录替换。
+
+## S8两项独立规格缺口修补（2026-12-09）
+
+- 真实RED：shutdown(false)建立PendingClose后加入两个stopWaiters，成功后结果为空；另两用例用真实location停止latch、旧Host完整pause/stop/destroy、新Host完整create/start/resume，分别在注册前/后放行资源，PendingClose仍残留。d1-spec-red.log/xml保全3条失败。
+- 修复：shutdown成功释放与本批stop结果在同一UI事件内完成，先运行既有shutdown续程再结束加入的stop等待者，避免把旧回调带到后一次stop；失败仍false。onStart注册后立即读已有PendingClose，refresh同时处理“已成功”和“仍在完整清理中”；只接受原Controller.awaitClosed(0)，最终false/executor超时不放宽。
+- GREEN：UncleanTeardownDeadEndReproTest 12/12，涵盖新成功/失败混合waiters、注册前/后成功恢复、不手工检查、原失败续程不复活；恢复后显式startConnection/startCarPlay真实构造新Controller，新Host成为owner且不同于旧Controller，随后真实关闭清理。完整Activity fixture需正常bootstrap ready，首次后置启动失败属于未准备认证fixture，已仅修fixture；未改生产认证。
+- Windows独立S9固定946预算六类50/50及StorageReview8/8，共58项0fail/0skip（协调者提供app-perf-946a659-budget-windows.log、app-perf-946a659-storage-review-windows.log）。Mac固定946的mobile:lintGeelyUsb通过，12s；不是库级lint通过。
+- 尚待：按只读顾问证据修两个旧fixture污染点；S9独立P2需把音频准入改不等待控制响应，队列限定32，报告保留后台有界等待；不把本次D1用例通过写成完整门通过。

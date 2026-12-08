@@ -94,3 +94,7 @@ S9报告/audio唯一Store预算、shared provider及外部分区/代次门已实
 - 已做：ExternalDiagnosticOutputs/共享provider/报告与音频重绑；历史动态只读扫描、完整reservation、外部分区floor/块、失败close保owner、diskworker准入。shared/common方向保持。ADR-0016已补小契约；README/BUILD/12-09变更说明按实际候选与限制收尾。
 - 已测：预算新用例及邻近7类全过；完整common538含56既有跨fixture失败36skip，shared962含2个已知Mac别名失败4skip。库级lint未过（如90-evidence），宿主Geely门待跑。XML/log保全task/output/budget-full-modules*。
 - 继续：先本地提交S9，协调者可独立审查固定diff；再复现并修复shutdown成功stopWaiters、重建观察接续两项D1规格。跨fixture根因等只读顾问证据，不改生产clear求绿。最终完整common、Geely lint、WindowsAPK/API18门和实车仍待完成。
+
+## S8规格修补续接
+
+S9本地946a659；两个D1生产P2已通过真实RED→12项GREEN，源码仅补shutdown的本批stop完成和onStart现状回放/已成功处理。下一步按顾问证据修DiPlayStartup Boolean反射fixture、DisplaySize真实清理，然后复跑完整门。S9独立复核指出音频同步准入2s会卡SETUP，已认可改同worker有界32异步request/onReady，未获准入包跳过计数、close-before-ready关闭晚writer，不开线程/包队列。此项仍待实现，不可分发。

@@ -194,6 +194,112 @@ class UncleanTeardownDeadEndReproTest {
         assertTrue(CarPlayBackgroundSession.isStopping())
     }
 
+    @Test fun shutdownAlsoCompletesStopWaitersJoinedDuringItsCleanupExactlyOnce() {
+        installSession(failClose = false)
+        val results = mutableListOf<Boolean>()
+        var shutdowns = 0
+        call("shutdown", Boolean::class.javaPrimitiveType!! to false, String::class.java to "test shutdown",
+            kotlin.jvm.functions.Function0::class.java to { shutdowns++ })
+        CarPlayBackgroundSession.stop { results += it }
+        CarPlayBackgroundSession.stop { results += it }
+        drain()
+        assertEquals(listOf(true,true),results)
+        assertEquals(1,shutdowns)
+        CarPlayBackgroundSession.stop { results += it }
+        assertEquals(listOf(true,true,true),results)
+        assertFalse(CarPlayBackgroundSession.isStopping())
+    }
+
+    @Test fun failedShutdownCompletesJoinedStopWaitersFalseAndNeverRevivesThem() {
+        installSession(failClose = true)
+        val results = mutableListOf<Boolean>()
+        var shutdowns = 0
+        call("shutdown", Boolean::class.javaPrimitiveType!! to false, String::class.java to "test failure",
+            kotlin.jvm.functions.Function0::class.java to { shutdowns++ })
+        CarPlayBackgroundSession.stop { results += it }
+        CarPlayBackgroundSession.stop { results += it }
+        drain()
+        assertEquals(listOf(false,false),results)
+        assertEquals(0,shutdowns)
+        CarPlayBackgroundSession.stop { results += it }
+        assertEquals(listOf(false,false,false),results)
+        assertTrue(CarPlayBackgroundSession.isStopping())
+    }
+
+    @Test fun recreatedHostResumesLateCleanupObservationWithoutManualRecheck() {
+        recreatedHostLateCleanup(completedBeforeRegistration = false)
+    }
+
+    @Test fun recreatedHostAlsoRecoversWhenCleanupFinishedBeforeObserverRegistration() {
+        recreatedHostLateCleanup(completedBeforeRegistration = true)
+    }
+
+    private fun recreatedHostLateCleanup(completedBeforeRegistration: Boolean) {
+        // Exercise full lifecycle in this case, rather than a replacement .get()/manual check model.
+        teardown.shutdownNow()
+        (field("airPlayCommandExecutor") as ExecutorService).shutdownNow()
+        DiPlayBootstrap::class.java.getDeclaredField("ready").apply { isAccessible=true }.setBoolean(DiPlayBootstrap,true)
+        val lifecycle = Robolectric.buildActivity(CarPlayHostActivity::class.java)
+        activity = lifecycle.get()
+        shadowOf(activity.application).setComponentNameAndServiceForBindService(
+            android.content.ComponentName(activity,"TestHudService"),android.os.Binder())
+        DiPlayPreferences.saveAutoConnect(activity,false)
+        lifecycle.create().start().resume()
+        (field("teardownExecutor") as ExecutorService).shutdownNow()
+        teardown = PausedExecutorService()
+        setField("teardownExecutor",teardown)
+        val release = java.util.concurrent.CountDownLatch(1)
+        installSession(failClose = false,closeWait = release)
+        val results = mutableListOf<Boolean>()
+        var replacement: org.robolectric.android.controller.ActivityController<CarPlayHostActivity>? = null
+        try {
+            CarPlayBackgroundSession.stop { results += it }
+            drain()
+            assertEquals(listOf(false),results)
+            assertEquals(DiPlayHomeState.FAILED,homeModel().state)
+            lifecycle.pause().stop().destroy()
+            if (completedBeforeRegistration) {
+                release.countDown()
+                assertTrue(controller!!.awaitClosed(4000))
+            }
+            replacement = Robolectric.buildActivity(CarPlayHostActivity::class.java)
+            replacement.create().start().resume()
+            val next = replacement.get()
+            if (!completedBeforeRegistration) {
+                release.countDown()
+                assertTrue(controller!!.awaitClosed(4000))
+            }
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+            assertNull(CarPlayBackgroundSession.pendingClose())
+            assertFalse(CarPlayBackgroundSession.isStopping())
+            val model = next.javaClass.getDeclaredMethod("homeModel").apply { isAccessible=true }.invoke(next) as DiPlayHomeModel
+            assertEquals(DiPlayHomeState.IDLE,model.state)
+            assertEquals(listOf(false),results) // no resurrection of the old failed continuation
+            assertFalse(CarPlayBackgroundSession.hasSession())
+            val sizeType = next.javaClass.declaredClasses.first { it.simpleName == "DisplaySize" }
+            val size = sizeType.declaredConstructors.first { it.parameterTypes.size == 2 }.apply { isAccessible=true }.newInstance(1920,990)
+            // Explicit user entry after idle, then the real producer's controller/store ownership seam.
+            next.javaClass.getDeclaredMethod("startConnection",Boolean::class.javaPrimitiveType).apply { isAccessible=true }.invoke(next,false)
+            next.javaClass.getDeclaredMethod("startCarPlay",sizeType).apply { isAccessible=true }.invoke(next,size)
+            assertTrue(CarPlayBackgroundSession.isOwner(next))
+            assertFalse(CarPlayBackgroundSession.isOwner(activity))
+            val newController = next.javaClass.getDeclaredField("controller").apply { isAccessible=true }.get(next) as CarPlayController
+            assertNotSame(controller,newController)
+            newController.close()
+            assertTrue(newController.awaitClosed(4000))
+            CarPlayBackgroundSession.clear(newController)
+        } finally {
+            release.countDown()
+            replacement?.let { current ->
+                runCatching { current.pause().stop().destroy() }
+                for (name in listOf("teardownExecutor","airPlayCommandExecutor"))
+                    (current.get().javaClass.getDeclaredField(name).apply { isAccessible=true }.get(current.get()) as ExecutorService).shutdownNow()
+            }
+            com.shilapi.xcertplay.forensics.ForensicsRuntime.stop()
+            DiPlayBootstrap::class.java.getDeclaredField("ready").apply { isAccessible=true }.setBoolean(DiPlayBootstrap,false)
+        }
+    }
+
     /** Control: the same paths with a clean teardown complete and return to the idle home. */
     @Test fun cleanDisconnectCompletesReleasesTheOwnerAndReturnsToTheIdleHome() {
         installSession(failClose = false)

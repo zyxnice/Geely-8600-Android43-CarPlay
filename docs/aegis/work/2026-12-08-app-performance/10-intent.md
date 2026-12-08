@@ -120,3 +120,7 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 架构/Change Necessity：Decision: code-change。Store仍是唯一额度 owner；common 外部输出 adapter 不扩大 ownedPaths 删除边界，shared 只消费 java.io provider。最低充分修改是重绑两个直接 writer 到该 owner，移除旧三流占位，新增 runtime diskworker 准入及 teardown 撤销；不能仅改文档或给目录独立 cap。PatchShape=owner adapter；CanonicalOwner=ForensicsRuntime/ForensicsStore；Minimality=sufficient repair。不改变媒体输出、XCAUDIO1格式、packet/maxBytes、marker消费与USB/HUD/热点。
 
 计划：先真实旧入口同名覆盖 RED；随后 adapter/producer/生命周期与小契约ADR；新增真实文件Store反例覆盖预算并发、完整promise、历史累计、关闭失败/代次、同名/UTF8块目录/路径/未知扫描/外部分区；重跑受影响 common/shared 与 lint。独立review由协调者另派，不在此复制实施。Windows负责最终APK构建及OSS，实车指标仍未验收。
+
+## S8独立规格复核后的最小修补（2026-12-09）
+
+根因假设：shutdown的成功出口只处理自身waiters而遗漏同一PendingClose期间的stopWaiters；新Host注册observer时不回放已有PendingClose，故重建后没有接续晚完成轮询。Decision: code-change，仍由原BackgroundSession/Host负责同一关闭门，补完成生产者与状态订阅重放，不增加owner/transport，也不改变Controller最终失败结论。先用真实shutdown+两stop等待者和真实location阻塞关闭+旧Host销毁/新Host生命周期复现，成功/失败/注册前成功/旧续程不复活/后续显式认领作为回归。全量fixture污染按顾问独立证据另修，不改生产clear放宽关闭门。

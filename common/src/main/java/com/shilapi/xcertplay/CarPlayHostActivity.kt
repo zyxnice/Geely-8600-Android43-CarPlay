@@ -825,6 +825,8 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayBackgroundSession.observeClose(this) {
             runOnUiThread { if (!hostUiDestroyed) refreshTeardownHome() }
         }
+        // Subscription must replay the existing process-wide close after Activity replacement.
+        refreshTeardownHome()
         mainHandler.removeCallbacks(pollConfiguration)
         mainHandler.post(pollConfiguration)
         CenterMapOverlay.onDiPlayScreenShown()
@@ -4466,8 +4468,13 @@ class CarPlayHostActivity : ComponentActivity() {
         if (closing != null) {
             observedTeardown = closing
             mainHandler.removeCallbacks(observeLateTeardown)
-            if (closing.phase == CarPlayBackgroundSession.ClosePhase.BLOCKED &&
-                closing.controller?.teardownFinished() == false) mainHandler.postDelayed(observeLateTeardown, 1_000)
+            if (closing.phase == CarPlayBackgroundSession.ClosePhase.BLOCKED) {
+                // The controller may already have finished before this Host registered. Only its
+                // complete success is accepted; a final false / executor timeout remains blocked.
+                if (closing.controller?.awaitClosed(0) == true) { closing.recheck(); return }
+                if (closing.controller?.teardownFinished() == false)
+                    mainHandler.postDelayed(observeLateTeardown, 1_000)
+            }
             updateDebugOverlays()
         } else if (observedTeardown?.wasBlocked == true) {
             observedTeardown = null
@@ -4606,15 +4613,20 @@ class CarPlayHostActivity : ComponentActivity() {
                 return@execute
             }
             airPlayCommandExecutor.shutdown()
-            if (clean) CarPlayBackgroundSession.completeClose(closing)
             applicationContext.stopService(Intent(applicationContext, DiPlaySessionService::class.java))
             teardownExecutor.shutdown()
             if (clean) {
-                val completions = synchronized(shutdownWaiters) {
-                    shutdownClean = true
-                    shutdownWaiters.toList().also { shutdownWaiters.clear() }
+                mainHandler.post {
+                    // Publish release and finish this batch on the UI thread together: no user event
+                    // can install another owner between release and draining the old stop waiters.
+                    if (!CarPlayBackgroundSession.completeClose(closing)) return@post
+                    val completions = synchronized(shutdownWaiters) {
+                        shutdownClean = true
+                        shutdownWaiters.toList().also { shutdownWaiters.clear() }
+                    }
+                    completions.forEach { it() }
+                    CarPlayBackgroundSession.completeStop(true)
                 }
-                mainHandler.post { completions.forEach { it() } }
             }
             if (terminateProcess) Process.killProcess(Process.myPid())
         }

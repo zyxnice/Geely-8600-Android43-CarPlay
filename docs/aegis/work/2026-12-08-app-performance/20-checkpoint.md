@@ -46,3 +46,11 @@
 - `CarPlayBackgroundSession.stopping` 是进程级且 `clear()` 不复位；涉及它的测试要自己复位（见复现测试 `resetStopGate`）。
 - Gradle 不把环境变量当测试输入：换 `DIPLAY_RENDER_MODE` 重渲染要加 `--rerun`。
 - Mac 上 `gradlew` 无执行位，用 `bash ./gradlew --offline`，环境变量指定 SDK，不建 local.properties。
+
+## 第二批接续（当前 Codex / Mac SSH）
+
+- 已核验 HEAD 05d0722、分支及干净工作区；Windows 产品目录只读。
+- 已读 FEEDBACK-PHASE02、日志/玻璃/独立 UI 审核；第一版 Gate1 未通过，业务尚未接入。
+- S2 v2：修正动作契约/层级、切换解释及 D1 专属诊断；原生主机 matrix 两模式各32张已成功，含1.3字级与诊断。独立 Gate1 待复验；业务尚未接入。
+- Windows 首批 51 APK 5,406,686B / SHA 0339fbb9…96bcd 仅首批验证；没有推送、OSS、车辆操作。
+- 当前下一步：交付 Gate1 v2 复验材料，再继续不依赖 UI 的 S3b/S5/S6/S7/S9；Gate1 通过后 S8。

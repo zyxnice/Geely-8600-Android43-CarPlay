@@ -155,35 +155,60 @@ class DiPlayNativeRenderCapture {
         // No phone row: 更换 would start a connection, which is exactly what is paused here.
         val phone: DiPlayHomeModel.Phone? = null
         return if (state == "releasing") DiPlayHomeModel(DiPlayHomeState.CONNECTING, wireless,
-            "正在断开", "正在断开上一次连接", "完成后可以重新连接。", phone, emptyList(), transportEnabled = false) to emptyMap()
+            "正在断开", "正在断开上一次连接", "断开完成前，暂时不能切换连接方式或更换手机。", phone, emptyList(), transportEnabled = false) to emptyMap()
         else DiPlayHomeModel(DiPlayHomeState.FAILED, wireless, "连接已暂停", "上一次连接还没有完全断开",
-            "为避免两个连接同时占用${if (wireless) "车机热点" else " USB"}，DiPlay 暂时不会重新连接。可以再检查一次；仍未断开时，请重启 DiPlay。",
+            "DiPlay 已暂停重新连接。断开完成前，暂时不能切换连接方式或更换手机。可再检查一次；或退出后，从车机桌面重新打开 DiPlay。",
             phone, listOf(action(R.string.diplay_retry_connection, DiPlayButtonStyle.PRIMARY),
                 action(R.string.diplay_cancel_wait)), transportEnabled = false) to
-            mapOf(R.string.diplay_retry_connection to "重启 DiPlay", R.string.diplay_cancel_wait to "再检查一次")
+            mapOf(R.string.diplay_retry_connection to "再检查一次", R.string.diplay_cancel_wait to "退出 DiPlay")
     }
 
-    private fun teardownShot(name: String, state: String, wireless: Boolean, height: Int = 590) {
-        val h = home()
+    private fun teardownShot(name: String, state: String, wireless: Boolean, height: Int = 590,
+        largeFont: Boolean = false, diagnostics: Boolean = false) {
+        val ctx = if (largeFont) context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+            fontScale = 1.3f
+        }) else context
+        val h = home(ctx)
         val (model, labels) = teardownPrototype(state, wireless)
         h.view.show(model)
         val buttons = views(h.view).filterIsInstance<android.widget.Button>().toList()
         for ((id, text) in labels) buttons.single { it.isShown && it.text.toString() == s(id) }.text = text
+        if (diagnostics) {
+            // Display-only pane: S8 will pass this context from the real teardown model, even if the
+            // main description fits. Do not change the production pane until Gate1 approves it.
+            h.view.restoreDiagnostics(if (state == "releasing")
+                "上一次连接正在结束。断开完成前，暂时不能切换连接方式或更换手机。等待结束后，DiPlay 会显示连接入口。"
+            else "上一次连接还没有完全断开，DiPlay 已暂停重新连接。断开完成前，暂时不能切换连接方式或更换手机。")
+            val copy = mapOf(
+                R.string.diplay_b_diag_usb_title to "再检查一次",
+                R.string.diplay_b_diag_usb_body to "只确认上一次连接是否已结束；仍未结束就保持暂停，不会开始新连接。",
+                R.string.diplay_b_diag_wifi_title to "退出 DiPlay",
+                R.string.diplay_b_diag_wifi_body to "退出后，请从车机桌面重新打开 DiPlay。不会重启车机，也不会自动重新打开。",
+                R.string.diplay_b_diag_phone_title to "连接方式与手机",
+                R.string.diplay_b_diag_phone_body to "断开完成前暂不能切换或更换；已保存的设置会保留。",
+                R.string.diplay_b_diag_retry_title to "返回连接页",
+                R.string.diplay_b_diag_retry_body to "返回后保留当前状态，不会因为查看说明而开始连接。")
+            for (text in views(h.view).filterIsInstance<android.widget.TextView>()) {
+                copy.entries.firstOrNull { text.text.toString() == ctx.getString(it.key) }?.let { text.text = it.value }
+            }
+        }
         capture(name, h.shell, height, reference = "none")
     }
 
-    @Test fun prototypeBlockedUsb590() = teardownShot("proto-blocked-usb-590", "blocked", wireless = false)
-    @Test fun prototypeBlockedWifi590() = teardownShot("proto-blocked-wifi-590", "blocked", wireless = true)
-    @Test fun prototypeReleasingUsb590() = teardownShot("proto-releasing-usb-590", "releasing", wireless = false)
+    private fun teardownMatrix(height: Int) {
+        for (wireless in listOf(false, true)) for (state in listOf("blocked", "releasing")) {
+            val name = "proto-$state-${if (wireless) "wifi" else "usb"}-$height"
+            teardownShot(name, state, wireless, height)
+            teardownShot("$name-largefont", state, wireless, height, largeFont = true)
+            teardownShot("$name-diagnostics", state, wireless, height, diagnostics = true)
+            teardownShot("$name-diagnostics-largefont", state, wireless, height, largeFont = true, diagnostics = true)
+        }
+    }
+
+    @Test fun prototypeMatrix590() = teardownMatrix(590)
 
     @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
-    @Test fun prototypeBlockedUsb720() = teardownShot("proto-blocked-usb-720", "blocked", wireless = false, height = 720)
-
-    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
-    @Test fun prototypeBlockedWifi720() = teardownShot("proto-blocked-wifi-720", "blocked", wireless = true, height = 720)
-
-    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
-    @Test fun prototypeReleasingUsb720() = teardownShot("proto-releasing-usb-720", "releasing", wireless = false, height = 720)
+    @Test fun prototypeMatrix720() = teardownMatrix(720)
 
     @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
     @Test fun homeFailedUsb720() = homeShot("home-failed-720", "failed", wireless = false, height = 720)

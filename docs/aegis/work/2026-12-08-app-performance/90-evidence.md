@@ -159,3 +159,7 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 - GREEN：UncleanTeardownDeadEndReproTest 12/12，涵盖新成功/失败混合waiters、注册前/后成功恢复、不手工检查、原失败续程不复活；恢复后显式startConnection/startCarPlay真实构造新Controller，新Host成为owner且不同于旧Controller，随后真实关闭清理。完整Activity fixture需正常bootstrap ready，首次后置启动失败属于未准备认证fixture，已仅修fixture；未改生产认证。
 - Windows独立S9固定946预算六类50/50及StorageReview8/8，共58项0fail/0skip（协调者提供app-perf-946a659-budget-windows.log、app-perf-946a659-storage-review-windows.log）。Mac固定946的mobile:lintGeelyUsb通过，12s；不是库级lint通过。
 - 尚待：按只读顾问证据修两个旧fixture污染点；S9独立P2需把音频准入改不等待控制响应，队列限定32，报告保留后台有界等待；不把本次D1用例通过写成完整门通过。
+
+## 两个旧fixture污染点（独立诊断后定向修复）
+
+只读顾问报告APP-PERF-D1-FULLSUITE-DIAGNOSIS确认旧Startup反射Function0与当前Boolean契约失配，以及DisplaySize取消暂停清理任务却未确认PendingClose。仅迁移三处fixture为Boolean（补false不导航反例）；DisplaySize先真实close/await本fixture所有controller，再drain暂停任务、确认PendingClose、结束stop批次和清理sink，最后断言无残留。未改生产clear/store、未排除用例或加fork隔离。Mac三个fixture/消费者类42项全部通过；同次附加的音频预算忙worker反例按预期1项RED（43项仅该1失败），见async-budget-red-and-fixtures.log。完整模块仍待修异步准入后重跑。

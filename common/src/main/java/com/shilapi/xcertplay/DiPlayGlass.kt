@@ -122,25 +122,36 @@ internal object DiPlayGlassKit {
         else -> env.heavy
     }
 
-    // Fixed-point (8 fractional bits) separable box blur, one channel at a time to bound memory.
-    private fun blur(rgb: ByteArray, w: Int, h: Int, r: Int, passes: Int, token: DiPlayGlassToken): ByteArray {
-        val fixed = IntArray(w * h * 3)
-        for (y in 0 until h) {
-            token.check("blur")
-            for (i in y * w * 3 until (y + 1) * w * 3) fixed[i] = (rgb[i].toInt() and 0xff) shl 8
+    // Fixed-point (8 fractional bits) separable box blur, one channel at a time to bound memory. The bytes
+    // are widened straight into the per-channel plane, so no full-size fixed-point copy of the image exists.
+    private fun blur(rgb: ByteArray, w: Int, h: Int, r: Int, passes: Int, token: DiPlayGlassToken): ByteArray =
+        blurChannels(w, h, r, passes, token) { plane, c ->
+            for (y in 0 until h) {
+                token.check("blur")
+                var o = y * w * 3 + c
+                for (i in y * w until (y + 1) * w) {
+                    plane[i] = (rgb[o].toInt() and 0xff) shl 8
+                    o += 3
+                }
+            }
         }
-        return blurFixed(fixed, w, h, r, passes, token)
-    }
 
-    // Polls [token] once per row / column, outside the per-pixel loops.
-    private fun blurFixed(fixed: IntArray, w: Int, h: Int, r: Int, passes: Int, token: DiPlayGlassToken): ByteArray {
+    private fun blurFixed(fixed: IntArray, w: Int, h: Int, r: Int, passes: Int, token: DiPlayGlassToken): ByteArray =
+        blurChannels(w, h, r, passes, token) { plane, c ->
+            for (i in 0 until w * h) plane[i] = fixed[i * 3 + c]
+        }
+
+    // Polls [token] once per row / column, outside the per-pixel loops. [load] fills the plane of channel c.
+    private inline fun blurChannels(
+        w: Int, h: Int, r: Int, passes: Int, token: DiPlayGlassToken, load: (IntArray, Int) -> Unit,
+    ): ByteArray {
         val out = ByteArray(w * h * 3)
         val a = IntArray(w * h)
         val b = IntArray(w * h)
         val n = 2 * r + 1
         for (c in 0 until 3) {
             token.check("blur")
-            for (i in 0 until w * h) a[i] = fixed[i * 3 + c]
+            load(a, c)
             repeat(passes) {
                 for (y in 0 until h) {                                  // horizontal a -> b
                     token.check("blur")

@@ -103,9 +103,11 @@ internal class DiPlayGlassDiskCache(
      * else — cannot be brought within [budgetBytes] by deleting stale files and least recently used entries,
      * including the moment the complete temporary file exists next to the other files (an entry being
      * replaced still counts until the rename, so it is reclaimed like any other file when both would not fit).
-     * A delete the platform refuses is not counted as freed. [cancelled] is polled before every chunk of the CRC and write passes (64 KiB): a cancelled write
-     * deletes its temporary file and returns false. A single blocking OS write call cannot be interrupted; the
-     * check runs when it returns. No full-size copy of the payload is made.
+     * A delete the platform refuses is not counted as freed. [cancelled] is polled before every chunk of the CRC
+     * and write passes (64 KiB) and once more after the stream is closed (the last write call and the final flush
+     * returned), before the rename: a cancelled write deletes its temporary file and returns false. A single
+     * blocking OS write call cannot be interrupted; the check runs when it returns. No full-size copy of the
+     * payload is made.
      */
     fun write(envW: Int, envH: Int, key: String, w: Int, h: Int, px: IntArray, cancelled: () -> Boolean = { false }): Boolean {
         if (px.size != w * h) return false
@@ -133,6 +135,9 @@ internal class DiPlayGlassDiskCache(
                 out.writeLong(crc.value)
                 forEachChunk(px, chunk, cancelled) { n -> out.write(chunk, 0, n) }
             }
+            // The last write call and the closing flush cannot be interrupted; a cancel that happened while they ran
+            // is observed here, after they returned and before anything is committed (finally deletes the tmp).
+            if (cancelled()) return false
             if (tmp.length() != size) throw java.io.IOException("short write ${tmp.length()} != $size")
             if (!files.rename(tmp, target)) throw java.io.IOException("rename failed")
             tmp = null

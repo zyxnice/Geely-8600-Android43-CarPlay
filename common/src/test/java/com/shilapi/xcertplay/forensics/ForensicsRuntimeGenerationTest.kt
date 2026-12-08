@@ -207,7 +207,9 @@ class ForensicsRuntimeGenerationTest {
             caller.join(5000)
             assertFalse(caller.isAlive)
             assertTrue(failed is java.io.IOException)
-            assertTrue(finished.await(5,TimeUnit.SECONDS))
+            // This verifies eventual consumer completion/ownership, not a 5s filesystem throughput SLA.
+            val allFinished = finished.await(15,TimeUnit.SECONDS)
+            assertTrue("audio callbacks remaining=${finished.count}; ${adapter.describe()}",allFinished)
             assertTrue("delivered report has no abandoned registered writer: ${adapter.describe()}",adapter.describe().contains("writers=0"))
         } finally {
             release.countDown();caller.join(5000)

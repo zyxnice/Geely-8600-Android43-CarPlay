@@ -96,7 +96,9 @@ class ForensicsRuntime private constructor(
                 runCatching { opened?.stream?.close() }
                 Log.w(TAG, "audio diagnostic refused generation=$generation reason=${error.message}")
                 if (!delivered) runCatching { ready(null) }
-            } finally { refreshBudgetState() }
+            }
+            // Reserve/floor checks already scan actual usage. Status is sampled by the five-second
+            // worker tick; do not add another full history scan for every optional audio setup.
         }
         if (!enqueueDiskRequest(request)) {
             Log.w(TAG, "audio diagnostic skipped generation=$generation reason=not_ready_stopping_or_queue_full")

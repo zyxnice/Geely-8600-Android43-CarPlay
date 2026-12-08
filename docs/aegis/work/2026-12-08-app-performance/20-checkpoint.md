@@ -1,6 +1,9 @@
 # 当前续接摘要（2026-12-09，实施已收口，等待最终独立验包/实车）
 
-S9统一诊断预算及异步音频准入、满队列取消关闭、D1等待者/重建观察/超时重入、两个旧fixture迁移均已实现并本地提交。启动RUNNING语义保持，测试使用真实consumer barrier；前端故障事实优先于预算采样。最近完整Mac common549项零失败36skip、Geely宿主lint通过；shared962项仅2个Mac路径别名失败4skip。之后取消与Startup小切片定向24/27项通过，最终550项common和宿主lint正在重跑。源码冻结后不再扩实现范围。
+实施与Mac验证已收口：统一报告/audio预算、音频异步准入/32容量请求、报告取消关闭、D1等待者/重建观察/超时重入、旧fixture隔离与启动事实优先全部完成。最后跨平台小切片去掉audio每request重复状态全扫，保留全部reserve/target floor和5秒周期sample；32回调使用有依据的15秒consumer deadline且仍全部完成/writer0，500ms SETUP不等待门保持。
+
+最新同源码Mac完整common550项、0失败0错误36跳过；Geely宿主lint通过。shared沿同共享源码最近完整962项，仅2个已知Mac dalvik_cache_alias失败4跳过，未放宽路径安全；Windows最终完整门/API18/签名/包体/分发与H53实车由协调者继续。当前无新增已知未修实现P2；没有把主机结果写成实车改善。最终HEAD、bundle、SHA、完整原件见Mac task/output/BUDGET-IMPLEMENTATION-RESULT.json及Windows Dtemp副本。交付后本agent停止全部产品/文档/Git写入，避免协调者构建时HEAD漂移。
+
 
 独立规格/代码复验、Windows最终完整门与APK/API18/同签名/包体/OSS、H53实车仍由协调者分别完成；不把源码提交或主机指标当装车验收。历史失败与旧续接段落保留，下方早期“未开始/待D1”均是其对应提交时的记录，当前状态以本摘要及文末最终续接为准。
 
@@ -108,3 +111,9 @@ S9本地946a659；两个D1生产P2已通过真实RED→12项GREEN，源码仅补
 - 音频request/onReady无控制等待，无包队列，ready前跳过计数；关闭失败保旧owner/全额债务。报告中断已交付output由后台caller直接close，不走可能拒绝的业务queue。原音频flush/close不增加fd.sync。
 - 主机最新验证入口：task/output/{final-full-modules.log,report-interrupt-green.log,startup-priority-regression.log}，最终整套重跑另写final-verification.log。全部原始RED/XML保留。Windows独立原58/58及D1复验由协调者提供，最终新head仍需验。
 - 待协调者：最终固定diff质量/S9复验；Windows全量、构建及API18/DEX035/签名/认证/native/helper/六语言/包体门，按授权OSS分发；用户明早实车。Mac不push、不构建最终APK、不云、不操作车机。
+
+## 最终交付边界（2026-12-09）
+
+- 最新Mac命令：完整common550/0fail/0error/36skip及mobile:lintGeelyUsb成功；最终原件final-crossplatform-verification.log、final-crossplatform-results.zip。此前shared962的2个Mac路径别名失败/4skip保留，未以排除/宽松路径规则消除。
+- Windows独立复核原58预算、eabd两规格12、dc9目标38均已有结果；root当前另对Windows最终新HEAD全量、APK及API18做最后门，结果只写Dtemp，不再为自指HEAD追加仓库提交。最终独立结论由协调者报告，不等同用户/实车验收。
+- 所有源码/说明在本次一次提交完成；后续无产品/文档/Git写入。未push/合main、未构建Mac分发APK、未OSS、未连接/安装/重连/重启车机。

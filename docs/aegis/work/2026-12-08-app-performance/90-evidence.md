@@ -185,3 +185,9 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 ## 启动重放与预算状态采样顺序
 
 root在Windows固定f85全套及StartupRace单类均复现两条立即earlySignalsReplayed断言失败；root另核对166基线，RUNNING一直仅代表setup完成，front实际消费在后续loop。保留该语义，测试等真实consumer条件，原阶段/bundle/probe/无丢失全部断言不变，无固定sleep。生产loop先drain已缓冲故障事实，再处理optional输出请求/状态扫描；setup末已有采样后下次延后5秒，避免第一轮立刻重复扫描。Mac定向StartupRace3、RuntimeGeneration9、adapter15，共27项通过（startup-priority-regression.log）。Windows最终新鲜全套仍由协调者执行。
+
+## 最终跨平台差异处理与Mac完整结果
+
+Windows894取消回归在32callbacks的5秒等待处失败（caller已结束且IOException符合），Mac同方法0.541秒、Windows组合5.526秒；不能用Mac通过覆盖Windows。root只读jcmd三份有效样本持续RUNNABLE，位于FileSafety→reserve/producerPromise/strictSize，未采到refresh，故没有把重复状态scan宣称唯一根因，也不报告性能改善比例。只去掉audio每request finally的额外状态全扫，真实准入/floor扫描不动，状态由已有5秒tick更新。32callbacks用项目既有15秒有界consumer等待并在失败后报告remaining，仍必须全部完成与writer0；不是放宽quota/关闭门/SETUP500ms条件。
+
+最后同源码Mac完整common550项，0失败0错误36跳过，Geely宿主lint通过（task/output/final-crossplatform-verification.log、final-crossplatform-results.zip）。shared源码自e5不再改变，此前同共享源码完整962项的2个Mac dalvik_cache_alias失败、4跳过保留；未把整套shared称为通过。最终Windows全量/API18/包体/同签名/native/helper与OSS由root在固定最终HEAD执行，结果Dtemp保全，不再引起MacHEAD漂移。实车功能/物理FPS/连接耗时/音画同步/USB长期稳定仍未验收。

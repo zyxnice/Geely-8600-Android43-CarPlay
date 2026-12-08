@@ -138,3 +138,7 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 根因假设（取消）：报告result已交付、worker在真实Store扫描阻塞期间，32个audio业务请求填满队列；中断caller后其cleanup offer失败被忽略，已登记writer无调用方直到stop。真实临时文件/Store/consumer回调RED为writers=1。Decision: code-change，后台caller直接关闭已交付输出，不把必要关闭放进可拒绝队列；未交付沿abandoned握手在worker关闭，close失败原债务仍可见。
 
 根因假设（StartupRace）：基线RUNNING只表示setUp完成而非front consumer barrier；本轮loop先做请求/状态扫描扩大旧测试立即断言重放的窗口，Windows稳定RED、Mac调度下通过。保留RUNNING语义；loop先消费缓冲事实，setup末首次budget sample后下一采样延后5秒；测试等待实际earlySignalsReplayed条件，原bundle/probe/丢失内容断言全部保留。此项独立commit，不引入固定sleep或放宽断言。
+
+## Windows回调吞吐差异的最后小切片
+
+根因假设：满队列取消回归在Windows5秒内尚未处理完32个真实audio准入，额外逐request状态全扫增加工作量；不是取消close/死锁的证据。协调者三份有效jcmd栈在1.57/3.29/4.96秒持续RUNNABLE，均位于FileSafety/Store.reserve/producerPromise/strictSize文件系统扫描，未采到refresh，不能把它定为唯一根因或宣称改善比例。最小处理：去掉audio每request finally重复状态采样，保留Store reserve和外部分区floor全部检查、依现有5秒周期状态sample；32callbacks测试无产品5秒吞吐SLA，改项目既有15秒有界consumer等待并记录失败剩余count，仍断言32全部完成及writer0。SETUP构造500ms不等待门不放宽。Decision: code-change，限此一处冗余采样与对应测试时限/诊断。

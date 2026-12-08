@@ -469,6 +469,7 @@ class CarPlayHostActivity : ComponentActivity() {
         applyDisplaySize(size)
     }
 
+    private val textureUpdateStats = TextureUpdateStats()
     private val textureListener = object : TextureView.SurfaceTextureListener {
         override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
             val existing = currentSurface
@@ -509,7 +510,14 @@ class CarPlayHostActivity : ComponentActivity() {
             return true
         }
 
-        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
+        override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
+            if (!RuntimeDiagnostics.enabled() || currentSurfaceTexture !== texture ||
+                SCREEN_TYPE_MAIN !in activeScreenStreamTypes || sink?.mainVideoReady() != true) return
+            textureUpdateStats.update(restartGeneration, sink?.mainScreenSubmittedFrameCount() ?: return)?.let {
+                Log.i(TAG, it)
+                AsyncDiagnosticLog.append(sessionLog, it)
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

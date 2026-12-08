@@ -83,3 +83,49 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 - 当前基线 AirPlaySession.toHex 已转调 Bytes.toHexString 的直接 CharArray 编码（166e9b3 里已存在），不能重复算作本轮新优化。把 TRACE 全移到锁外将改变并发日志顺序；异步队列则引入丢行/关闭语义，本轮不实施。
 - 本切片只在五秒窗口到期时复制固定三组5个Long计数，锁外再 format；每条事件TRACE语义保持。新增 snapshot 跨窗口回归覆盖后续record/reset不能改写旧窗口字段，字符串与原格式完整相同。
 - 可证明工作量：锁内不再 joinToString/构造5个stage子串，取而代之固定15个Long复制。主机测试只验证正确性；不将其换算为 H53 触控提升百分比，TRACE本身成本仍待实车 TRACEUs/LOCK_WAITUs确认。
+
+## 四项性能取证补充：缺口与最小改动
+
+根因假设（证据缺口）：原 FPS overlay/VideoPipelineStats 数的是 releaseOutputBuffer(render=true) 提交，而 onSurfaceTextureUpdated 完全未计数，不能区分解码输出与 UI 纹理消费；现有状态日志只有墙钟时间，跨阶段对比受主线程调度及校时影响。
+
+- 新增 TextureUpdateStats：当前 MAIN 已就绪且匹配当前 Texture 的回调只更新固定几个计数，每五秒一行 Surface 窗口；分别给 textureUpdates、decoder submissions、窗口ms、最长更新间隔。没有逐帧文件/队列，不修改FPS宣告或渲染策略；不是物理屏幕扫描/显示时间测量。
+- Controller CONNECTION_DIAGNOSTIC 增加 controllerAgeMs 单调时钟年龄；状态转换加 previousStageObservedMs，明确是主线程观察窗口（包括调度延迟）。原有消息内容和阶段仍保留。
+- 原有 audio stats 已提供 sampleRate、totalWrittenFrames、playbackHeadFrames、estimatedQueuedFrames、queue、maxWriteMs 等，可计算当前PCM队列估计。无线 AAC 另有 pcmQueuedMs/codec decode窗口、API18 underrun不可用说明和 PlaybackHeadRtpClock；本轮不增加每包日志、不砍300ms起播或容量、不加固定音画偏移。
+
+## 开机到无线 CarPlay（独立结论）
+
+- 基线/证据：BootReceiver 仅按用户已保存的 auto-start 启动 Host；Host.autoConnectSavedPhoneOnStartup 复用已保存transport和已选手机，取消标记 startupAutoConnectConsumed 跨recreate保留。requestStartupPrerequisites 依次处理实际缺少的位置/麦克风/无线权限。Controller.startMfi→startWireless→runWireless→原厂热点→Bluetooth/iAP2→AirPlay→MAIN 首帧。没有发现一个应无条件删除的启动sleep。原厂热点已区分 AlreadyEnabled 与 Enabled 并记录各自elapsedMs；Bluetooth连接及各阶段也有CONNECTION_DIAGNOSTIC。
+- 可优化点与实际改动：P1轮转从同步拷贝4.2MB改rename，P4减少冷路径13.6/16.6MB请求量，属于启动共用工作削减；本切片为状态增加单调controllerAgeMs和previousStageObservedMs。权限、认证、热点准备和已选手机策略不绕过，不创建第二套auto-connect属主。
+- 验证：Host既有启动单测与最终模块回归执行结果在后续汇总；单调阶段字段通过相关连接诊断测试编译/回归。没有冷启动实车时间数据。
+- 实车待验：开机事件送达→Host创建→权限就绪→原厂热点→已配对手机/iAP2→认证/握手→MAIN提交→纹理更新，逐段按同attempt/run和controllerAgeMs对齐。比较休眠唤醒与冷启动，不能把Ready/总用时当作所有分段已加速。
+
+## 真实解码/显示帧率（独立结论）
+
+- 基线/证据：maxFPS默认60是协商上限；VideoDecoder queue.poll(5)同时承担异步codec drain，直接拉长等待可能增加尾帧延迟；B保留最新decoded output、250ms帧龄保护及参考链恢复。outputInfo原已复用。VideoPipelineStats包含QUEUE_AGE/INPUT_WAIT/CODEC_AGE/RECEIVE_TO_SUBMIT/SUBMIT_INTERVAL和decoded/rendered/superseded；FPS overlay计的是主Surface提交，并非显示屏实际扫描。
+- 可优化点与实际改动：没有H53丢帧/发热证据时不提高maxFPS、不扩大queue、不移除帧龄保护。新Surface窗口补TextureView消费层，可与接收/解码/Surface提交计数交叉比较；固定状态、五秒一行，无逐帧分配列表。
+- 验证：TextureUpdateStats有效测试覆盖独立计数、窗口清零、属主代次变化和提交计数回退。现有视频队列/恢复/输出测试在最终回归记录；主机不能证明H53更高fps。
+- 实车待验：同一运动画面比较手机发送、rx、decoded、rendered、Surface窗口及overlay，记录queue龄与superseded。Texture更新仍不等于物理刷新/触控到光子的时延，不把新增计数当作性能提升。
+
+## 音画同步与声音延迟（独立结论，USB/无线分别检查）
+
+- 基线/证据：USB可走LPCM/AAC/软件Opus等原路径；无线H53 AAC只匹配media/payload102/双声道44.1k或48k，使用codec PTS→RTP映射和AudioTrack播放头反馈。MediaAudioBuffer默认起播300ms且有容量余量；重缓冲依据真实播放头进度，API18没有可用硬件underrun计数。视频时戳主要用于本机接收/codec龄，未找到可以无校准直接对齐音视频的固定偏移依据。
+- 实际选择：保留AAC质量、300ms起播、容量、原厂导航/音乐独立音量与focus；不以砍buffer制造表面延迟下降。保留audio stats原有queue/maxWriteMs/播放头/PCM排队估计及无线AAC窗口，结合新Surface窗口观察是否在codec→Surface之间滞留。
+- 验证：现有H53WirelessAacPlayback/MediaAudioBuffer/AudioBufferProgress/PlaybackHeadRtpClock相关用例在最终回归记录；无USB或无线实车音画差测量。
+- 实车待验：两transport各做同一可见击打/声音片段；关联rx间隔、codec输入输出、PCM queuedMs、播放头推进、输出Surface间隔。播放头只是系统轨道已播放位置，不代表耳朵听到的物理时刻；没有实测偏移不能称同步已解决。
+
+## USB 建立速度（独立结论）
+
+- 基线/证据：GeelyUsbRuntimeRecovery.prepare 先检查guard允许、上一operation退出，再locallyReady；Host/SDP已就绪直接返回，根本不会进入helper的500ms供电稳定和250ms角色观察。recover-empty只在真实空发现持续2秒后、每Recovery一次；6秒deadline/8秒watchdog与50ms轮询用于真实模式准备/恢复，不是每次连接固定累加。Controller还需配置确认→枚举→NCM/VPN→iAP2/MFi→AirPlay，已有configuration ready、transition、阶段日志。
+- 实际选择：没有重复准备的现场证据时保留locallyReady保护、供电稳定等待、lease/nonce/namespace/真实sysfs读取及回滚。新增Controller单调阶段时间有助区分枚举/VPN/iAP2/握手，未统一缩短超时。晚终止清理恢复修复只解决确认旧属主的可达性，不声称USB建链更快。
+- 验证：既有USB runtime/policy及close gate回归在最终汇总；没有访问车机或执行prepare/helper探针。
+- 实车待验：分别记录已Host/SDP就绪与冷启动需恢复的建立分段；只有真正发生的helper步骤计入耗时。USB首次成功率、充电保护解除和长测仍需停车验收。
+
+## P1 剩余同步写入选择（保留语义）
+
+真实类确认：BoundedDiagnosticWriter.enqueue在满64条时丢最旧；close仅停止接收并异步drain；SessionLogFile.close立即使append无效。直接把旧音频/主线程关键行放进它，会让原本同步已持久化的行因过载或target关闭消失。无界队列、等待UI/音频线程flush均不符合本目标。
+
+本切片保留这些同步关键行，已实施rename轮转承担大拷贝削减；现有AAC/Microphone/connection异步路径保持原语义。剩余同步每行仍有打开/追加/关闭成本，待实车证实有影响再按完整持久化契约做独立切片；不把保留写成已经异步优化。
+
+## P4 跨版本缓存键评估（保留）
+
+当前目录键绑定FORMAT/KIT/versionCode/lastUpdateTime，内容key另含环境尺寸、变体/参数和输出尺寸；升级会失效，安全但有冷算。只移除安装身份会让底图/资源变更复用旧像素；仅对PNG文件hash也未覆盖渲染算法/所有参数与Android资源选择。完整安全方案需构建期生成且验证覆盖内容指纹，或在worker端加载后hash，但后者未避免冷解码且增大启动IO。此次没有收益/覆盖证据支持该扩展，保留键。32MiB全root、24MiB内存、5MiB写队列、末次IO取消均未动；无车时不把未来指纹方案写成已完成。

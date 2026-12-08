@@ -196,6 +196,9 @@ class CarPlayController(
 
     private val appContext = context.applicationContext
     private val diagnosticAttempt = diagnosticAttempts.incrementAndGet()
+    private val diagnosticStartedNs = System.nanoTime()
+    // onStatus observations are serialized on main; these include UI scheduling delay, not just worker time.
+    private var lastStatusObservedNs = diagnosticStartedNs
     private val diagnosticRun = AtomicInteger()
     private val usbManager = context.systemService(UsbManager::class.java, "usb")
         ?: error("USB service unavailable")
@@ -2443,9 +2446,9 @@ class CarPlayController(
         try {
             // The redactor reserves "PHONE " for private phone-side log captures.
             val diagnosticPhase = if (phase == Phase.IPHONE) "USB_DISCOVERY" else phase.name
-            debugLog("$CONNECTION_DIAGNOSTIC_PREFIX attempt=$diagnosticAttempt run=${diagnosticRun.get()} phase=$diagnosticPhase $message")
+            debugLog("$CONNECTION_DIAGNOSTIC_PREFIX attempt=$diagnosticAttempt run=${diagnosticRun.get()} phase=$diagnosticPhase controllerAgeMs=${elapsedMillis(diagnosticStartedNs)} $message")
             // Forensics: non-blocking enqueue (no-op when no runtime is installed).
-            com.shilapi.xcertplay.forensics.ForensicsHub.connectionEvent("phase=$diagnosticPhase $message")
+            com.shilapi.xcertplay.forensics.ForensicsHub.connectionEvent("phase=$diagnosticPhase controllerAgeMs=${elapsedMillis(diagnosticStartedNs)} $message")
         } catch (_: Exception) {
             // Optional diagnostics must not change transport or shutdown behavior.
         }
@@ -2475,7 +2478,10 @@ class CarPlayController(
         mainHandler.post {
             if (!closed && status != lastReportedStatus) {
                 lastReportedStatus = status
-                connectionDiagnostic("stage=${status.javaClass.simpleName}")
+                val observedAtNs = System.nanoTime()
+                val previousStageMs = ((observedAtNs - lastStatusObservedNs) / 1_000_000L).coerceAtLeast(0)
+                lastStatusObservedNs = observedAtNs
+                connectionDiagnostic("stage=${status.javaClass.simpleName} previousStageObservedMs=$previousStageMs")
                 uiListener?.onDebugLog(status.debugLogMessage())
                 uiStatusReporter?.invoke(status)
             }

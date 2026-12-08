@@ -98,13 +98,14 @@ androidComponents {
                 it.versionCode.set(36)
                 it.versionName.set("1.2.4-USB-TEST")
             }
-            // Remove only the packaged data for the unused Picnic implementation.
-            variant.packaging.resources.excludes.addAll(
-                "org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties",
-                "org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties",
-                "org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties",
-            )
         }
+        // Remove only the packaged data for the unused Picnic implementation. No Picnic class is in the
+        // DEX with or without diagnostics, so this does not depend on the quiet candidate.
+        variant.packaging.resources.excludes.addAll(
+            "org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties",
+            "org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties",
+            "org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties",
+        )
     }
 }
 

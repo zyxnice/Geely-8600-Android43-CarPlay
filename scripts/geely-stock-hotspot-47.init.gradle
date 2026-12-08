@@ -1,0 +1,16 @@
+// Candidate identity only; no change to package, signing, authentication or runtime defaults.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(47)
+                        out.versionName.set('1.2.14-STOCK5G')
+                    }
+                }
+            }
+        }
+    }
+}

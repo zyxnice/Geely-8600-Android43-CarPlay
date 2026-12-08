@@ -86,6 +86,7 @@ private sealed class CarHotspotActionResult {
 /** DiAuto's visual language, with a connection flow for an independent CarPlay receiver. */
 class DiPlayActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
+    private val stockHotspotSettings by lazy { GeelyStockHotspotSettings(this) }
     private var page = "home"
 
     /** Single-home-window deferred entry (NOTES.md): if the session becomes video-ready while settings
@@ -289,6 +290,7 @@ class DiPlayActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        stockHotspotSettings.resume()
         if (Build.VERSION.SDK_INT < 33 && AppLocale.preference(this) != languagePreferenceAtCreate) {
             recreate()
             return
@@ -319,9 +321,15 @@ class DiPlayActivity : ComponentActivity() {
             submitCarHotspotAction(CarHotspotAction.READ_STATE)
         }
     }
-    override fun onPause() { activityResumed = false; handler.removeCallbacks(tick); super.onPause() }
+    override fun onPause() {
+        stockHotspotSettings.pause()
+        activityResumed = false
+        handler.removeCallbacks(tick)
+        super.onPause()
+    }
 
     override fun onDestroy() {
+        stockHotspotSettings.dispose()
         setupExecutor.shutdown()
         cancelGeelyPhoneLookup()
         cancelBluetoothStatusProbe()
@@ -369,6 +377,7 @@ class DiPlayActivity : ComponentActivity() {
      *   user's close. An explicit navigation (onNewIntent) passes false and shows a fresh home.
      */
     private fun render(keepDiagnostics: Boolean = true) {
+        stockHotspotSettings.detach()
         val newScrollKey = if (page == "settings") "settings:$settingsCategory" else page
         val scrollPosition = if (newScrollKey == scrollKey) pageScroll?.scrollY ?: 0 else 0
         scrollKey = newScrollKey
@@ -518,6 +527,9 @@ class DiPlayActivity : ComponentActivity() {
             }
             // `button.row` navigation row inside the inset group (same callback)
             card.addView(button(getString(R.string.open_connection_setup), false) { openPage("connection") }, matchButton())
+        }
+        if (com.shilapi.xcertplay.compat.GeelyStockHotspotBridge.supported()) {
+            stockHotspotSettings.attach(content)
         }
     }
 

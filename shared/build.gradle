@@ -192,6 +192,70 @@ def packageGeelyForensicsHelper = tasks.register('packageGeelyForensicsHelper', 
 androidComponents.onVariants(androidComponents.selector().withBuildType('geelyUsb')) { variant ->
     variant.sources.assets.addGeneratedSourceDirectory(packageGeelyForensicsHelper) { it.outputDirectory }
 }
+// Settings maintenance has its own API18 dex; existing helpers remain byte-identical.
+abstract class PackageGeelyStockHotspotHelper extends DefaultTask {
+    @InputDirectory
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract DirectoryProperty getDexDirectory()
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+    @TaskAction
+    void packageHelper() {
+        def source = new File(dexDirectory.get().asFile, 'classes.dex')
+        def header = 'dex\n035\u0000'.getBytes('US-ASCII')
+        if (!source.isFile() || source.length() < 8 ||
+                !Arrays.equals(Arrays.copyOf(source.bytes, 8), header)) {
+            throw new GradleException('Stock hotspot helper must be standalone DEX035')
+        }
+        def target = new File(outputDirectory.get().asFile, 'geely-stock-hotspot/helper.dex')
+        target.parentFile.mkdirs()
+        java.nio.file.Files.copy(source.toPath(), target.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+def stockHotspotClasses = layout.buildDirectory.dir('intermediates/geelyStockHotspotHelper/classes')
+def stockHotspotDex = layout.buildDirectory.dir('intermediates/geelyStockHotspotHelper/dex')
+def stockHotspotAssets = layout.buildDirectory.dir('generated/geelyStockHotspotHelper/assets')
+def compileGeelyStockHotspotHelper = tasks.register('compileGeelyStockHotspotHelper', JavaCompile) {
+    source files('src/main/java/com/shilapi/xcertplay/compat/GeelyStockHotspotPatch.java',
+            'src/main/java/com/shilapi/xcertplay/compat/GeelyStockHotspotPolicy.java',
+            'src/main/java/com/shilapi/xcertplay/compat/GeelyStockHotspotAssets.java',
+            'src/main/java/com/shilapi/xcertplay/compat/GeelyStockHotspotHelper.java')
+    classpath = files()
+    options.bootstrapClasspath = files(geelyAndroidJar)
+    options.encoding = 'UTF-8'
+    sourceCompatibility = '1.8'
+    targetCompatibility = '1.8'
+    destinationDirectory = stockHotspotClasses
+}
+def dexGeelyStockHotspotHelper = tasks.register('dexGeelyStockHotspotHelper', JavaExec) {
+    dependsOn compileGeelyStockHotspotHelper
+    classpath = files(new File(geelySdkDirectory, "build-tools/${android.buildToolsVersion}/lib/d8.jar"))
+    mainClass = 'com.android.tools.r8.D8'
+    inputs.dir(stockHotspotClasses)
+    inputs.file(geelyAndroidJar)
+    outputs.dir(stockHotspotDex)
+    doFirst {
+        stockHotspotDex.get().asFile.mkdirs()
+        java.nio.file.Files.deleteIfExists(new File(stockHotspotDex.get().asFile, 'classes.dex').toPath())
+        args = ['--min-api', '18', '--lib', geelyAndroidJar.absolutePath,
+                '--output', stockHotspotDex.get().asFile.absolutePath]
+        def classes = []
+        stockHotspotClasses.get().asFile.eachFileRecurse(groovy.io.FileType.FILES) {
+            if (it.name.endsWith('.class')) classes.add(it.absolutePath)
+        }
+        args += classes.sort()
+    }
+}
+def packageGeelyStockHotspotHelper = tasks.register('packageGeelyStockHotspotHelper', PackageGeelyStockHotspotHelper) {
+    dependsOn dexGeelyStockHotspotHelper
+    dexDirectory = stockHotspotDex
+    outputDirectory = stockHotspotAssets
+}
+androidComponents.onVariants(androidComponents.selector().withBuildType('geelyUsb')) { variant ->
+    variant.sources.assets.addGeneratedSourceDirectory(packageGeelyStockHotspotHelper) { it.outputDirectory }
+}
+
 dependencies {
     compileOnly libs.androidx.annotation
     implementation libs.bouncycastle

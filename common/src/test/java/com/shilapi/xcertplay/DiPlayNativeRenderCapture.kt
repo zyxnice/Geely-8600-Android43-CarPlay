@@ -177,13 +177,17 @@ class DiPlayNativeRenderCapture {
             // Display-only pane: S8 will pass this context from the real teardown model, even if the
             // main description fits. Do not change the production pane until Gate1 approves it.
             h.view.restoreDiagnostics(if (state == "releasing")
-                "上一次连接正在结束。断开完成前，暂时不能切换连接方式或更换手机。等待结束后，DiPlay 会显示连接入口。"
+                "上一次连接正在结束。断开完成前，暂时不能切换连接方式或更换手机。确认断开后才恢复连接入口；若仍未完成，会显示“连接已暂停”。"
             else "上一次连接还没有完全断开，DiPlay 已暂停重新连接。断开完成前，暂时不能切换连接方式或更换手机。")
             val copy = mapOf(
-                R.string.diplay_b_diag_usb_title to "再检查一次",
-                R.string.diplay_b_diag_usb_body to "只确认上一次连接是否已结束；仍未结束就保持暂停，不会开始新连接。",
-                R.string.diplay_b_diag_wifi_title to "退出 DiPlay",
-                R.string.diplay_b_diag_wifi_body to "退出后，请从车机桌面重新打开 DiPlay。不会重启车机，也不会自动重新打开。",
+                R.string.diplay_b_diag_usb_title to if (state == "releasing") "等待断开完成" else "再检查一次",
+                R.string.diplay_b_diag_usb_body to if (state == "releasing")
+                    "当前正在结束上一次连接，请返回连接页查看进度。" else
+                    "只确认上一次连接是否已结束；仍未结束就保持暂停，不会开始新连接。",
+                R.string.diplay_b_diag_wifi_title to if (state == "releasing") "连接已暂停时" else "退出 DiPlay",
+                R.string.diplay_b_diag_wifi_body to if (state == "releasing")
+                    "若稍后显示“连接已暂停”，可再检查一次；或退出后从车机桌面重新打开 DiPlay。" else
+                    "退出后，请从车机桌面重新打开 DiPlay。不会重启车机，也不会自动重新打开。",
                 R.string.diplay_b_diag_phone_title to "连接方式与手机",
                 R.string.diplay_b_diag_phone_body to "断开完成前暂不能切换或更换；已保存的设置会保留。",
                 R.string.diplay_b_diag_retry_title to "返回连接页",

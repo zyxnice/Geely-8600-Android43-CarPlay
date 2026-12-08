@@ -114,7 +114,8 @@ hash() {
 }
 getprop() { case "$1" in init.svc.flash_recovery) echo stopped ;; init.svc.netd) echo running ;; *) return 1 ;; esac; }
 mounts_clear() { return 0; }
-rw() { echo rw >> "$ROOT/remounts"; system_touched=1; touch "$ROOT/writable"; }
+system_mount_identity() { our_mount=fixture; return 0; }
+rw() { echo rw >> "$ROOT/remounts"; system_touched=1; write_mount=fixture::::; touch "$ROOT/writable"; }
 ro() { echo ro >> "$ROOT/remounts"; test ! -e "$ROOT/ro-fail" || return 1; rm -f "$ROOT/writable"; system_touched=0; }
 system_readonly() { test ! -e "$ROOT/writable"; }
 lease_valid() { test ! -e "$ROOT/cancelled"; }

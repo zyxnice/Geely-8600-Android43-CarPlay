@@ -18,8 +18,21 @@ system_touched=0
 now() { "$BB" cut -d. -f1 /proc/uptime; }
 hash() { "$BB" sha256sum "$1" | "$BB" awk '{print $1}'; }
 rw() {
+    # Failure recovery may re-enter while this transaction still owns an RW mount.
+    # Only that exact object may be reused; a foreign/mixed mount never qualifies.
+    if [ "$system_touched" = 1 ] && [ -n "$write_mount" ] &&
+            system_mount_identity /proc/self/mountinfo /proc/1/mountinfo rw; then
+        [ "$write_mount" = "$("$BB" printf '%s\n' "$our_mount" | "$BB" awk '{print $1":"$2":"$3":"$4":"$5}')" ]
+        return $?
+    fi
+    system_mount_identity /proc/self/mountinfo /proc/1/mountinfo ro || return 1
+    next_mount=$("$BB" printf '%s\n' "$our_mount" | "$BB" awk '{print $1":"$2":"$3":"$4":"$5}')
+    [ -z "$write_mount" ] || [ "$write_mount" = "$next_mount" ] || return 1
+    write_mount=$next_mount
     system_touched=1
-    "$BB" mount -o remount,rw /system
+    "$BB" mount -o remount,rw /system || return 1
+    system_mount_identity /proc/self/mountinfo /proc/1/mountinfo rw || return 1
+    [ "$write_mount" = "$("$BB" printf '%s\n' "$our_mount" | "$BB" awk '{print $1":"$2":"$3":"$4":"$5}')" ]
 }
 system_readonly() {
     for mounts in /proc/mounts /proc/1/mounts; do
@@ -30,24 +43,41 @@ ro() {
     sync
     "$BB" mount -o remount,ro /system || return 1
     system_readonly || return 1
+    system_mount_identity /proc/self/mountinfo /proc/1/mountinfo ro || return 1
+    [ -z "$write_mount" ] || [ "$write_mount" = "$("$BB" printf '%s\n' "$our_mount" | "$BB" awk '{print $1":"$2":"$3":"$4":"$5}')" ] || return 1
     system_touched=0
 }
 # TRANSACTION_FUNCTIONS_BEGIN: these exact functions also run on host temporary files.
+# H53 BusyBox has no stat applet. Numeric ls columns retain uid/link/mode checks;
+# malformed, multi-line and unexpected permission formats fail closed.
+metadata() {
+    listing=$("$BB" ls -ldn "$1") || return 1
+    "$BB" printf '%s\n' "$listing" | "$BB" awk '
+        NR==1 && NF>=4 && $1 ~ /^[-dlbcps][r-][w-][xsS-][r-][w-][xsS-][r-][w-][xtT-]$/ &&
+        $2 ~ /^[0-9]+$/ && $2+0>0 && $3 ~ /^[0-9]+$/ {
+            record=$3 ":" $2 ":" $1; valid=1
+        }
+        END {if(NR!=1 || !valid)exit 1; print record}'
+}
 regular() {
     [ -f "$1" ] && [ ! -L "$1" ] || return 1
-    [ "$("$BB" stat -c '%u:%h' "$1")" = 0:1 ] || return 1
-    permissions=$("$BB" stat -c '%a' "$1") || return 1
-    case "$permissions" in ''|*[!0-7]*) return 1 ;; esac
-    [ $((0$permissions & 0022)) = 0 ]
+    attributes=$(metadata "$1") || return 1
+    case "$attributes" in 0:1:-?????????) ;; *) return 1 ;; esac
+    permissions=${attributes##*:}
+    case "$permissions" in ?????w????|????????w?) return 1 ;; esac
 }
 private_root() {
-    [ -d "$D" ] && [ ! -L "$D" ] &&
-        [ "$("$BB" stat -c '%u:%a' "$D")" = 0:700 ]
+    [ -d "$D" ] && [ ! -L "$D" ] || return 1
+    attributes=$(metadata "$D") || return 1
+    case "$attributes" in 0:*:drwx------) return 0 ;; *) return 1 ;; esac
 }
 atomic_put() {
     src=$1; dst=$2; expected=$3; mode=$4; owner=$5
-    [ -f "$src" ] && [ ! -L "$src" ] &&
-        [ "$("$BB" stat -c '%h' "$src")" = 1 ] && [ "$(hash "$src")" = "$expected" ] || return 1
+    [ -f "$src" ] && [ ! -L "$src" ] || return 1
+    source_attributes=$(metadata "$src") || return 1
+    case "$source_attributes" in *:1:-?????????) ;; *) return 1 ;; esac
+    [ "$(hash "$src")" = "$expected" ] || return 1
+    system_write_ready "$dst" || return 1
     if [ -e "$dst" ] || [ -L "$dst" ]; then regular "$dst" || return 1; fi
     slots=0
     while :; do
@@ -60,6 +90,7 @@ atomic_put() {
     chmod "$mode" "$tmp" && "$BB" chown "$owner" "$tmp" || return 1
     regular "$tmp" && [ "$(hash "$tmp")" = "$expected" ] || return 1
     sync
+    system_write_ready "$dst" || return 1
     "$BB" mv "$tmp" "$dst" || return 1
     sync
     regular "$dst" && [ "$(hash "$dst")" = "$expected" ]
@@ -69,24 +100,25 @@ put_text() {
     put_no=$((put_no+1))
     source="$D/.metadata-$boot-$nonce-$$-$put_no"
     [ ! -e "$source" ] && [ ! -L "$source" ] || return 1
-    (umask 077; set -C; printf '%s\n' "$value" > "$source") || return 1
+    (umask 077; set -C; "$BB" printf '%s\n' "$value" > "$source") || return 1
     atomic_put "$source" "$D/$name" "$(hash "$source")" 600 0:0 || return 1
     rm "$source"
 }
 phase() { put_text phase "$1"; }
 stale_owned_lock() {
-        [ -d "$LOCK" ] && [ ! -L "$LOCK" ] &&
-            [ "$("$BB" stat -c '%u:%a' "$LOCK")" = 0:700 ] &&
-            regular "$LOCK/owner" || return 1
+        [ -d "$LOCK" ] && [ ! -L "$LOCK" ] || return 1
+        attributes=$(metadata "$LOCK") || return 1
+        case "$attributes" in 0:*:drwx------) ;; *) return 1 ;; esac
+        regular "$LOCK/owner" || return 1
         previous=$(cat "$LOCK/owner") || return 1
         # Only our versioned lock from a different boot is reclaimable.
         # Never delete CSA/persistent, same-boot, malformed or foreign locks.
         case "$previous" in stockapp:*:????????-????-????-????-????????????) ;; *) return 1 ;; esac
-        previous_pid=$(printf '%s' "$previous" | "$BB" cut -d: -f2)
-        previous_boot=$(printf '%s' "$previous" | "$BB" cut -d: -f3)
+        previous_pid=$("$BB" printf '%s' "$previous" | "$BB" cut -d: -f2)
+        previous_boot=$("$BB" printf '%s' "$previous" | "$BB" cut -d: -f3)
         case "$previous_pid" in ''|*[!0-9]*) return 1 ;; esac
         [ "$previous" = "stockapp:$previous_pid:$previous_boot" ] || return 1
-        printf '%s' "$previous_boot" | "$BB" grep -Eq '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' || return 1
+        "$BB" printf '%s' "$previous_boot" | "$BB" grep -Eq '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' || return 1
         [ "$previous_boot" != "$boot" ] || return 1
         [ "$(ls -A "$LOCK" | "$BB" wc -l)" -eq 1 ] || return 1
 }
@@ -106,14 +138,54 @@ unlock() {
     rm "$LOCK/owner" && rmdir "$LOCK" || return 1
     owned_lock=0
 }
+# Equal target mount objects, not a claim that the complete namespaces are equal.
+# Linux 3.0 exports mountinfo even when it has no ns/mnt inode. Missing/ambiguous
+# objects, child binds, a different block device or asymmetric permissions refuse writes.
+system_mount_record() {
+    "$BB" awk -v mode="$2" '
+        $5=="/system" {
+            count++; sep=0
+            for(i=7;i<=NF;i++) if($i=="-") {if(sep)bad=1; sep=i}
+            if($1 !~ /^[0-9]+$/ || $2 !~ /^[0-9]+$/ || $3!="179:5" ||
+                $4!="/" || sep<7 || sep+3!=NF || $(sep+1)!="ext4" ||
+                $(sep+2)!="/dev/block/mmcblk0p5") bad=1
+            n=split($6,options,","); yes=0; opposite=0
+            for(i=1;i<=n;i++) {if(options[i]==mode)yes++; if(options[i]=="ro" || options[i]=="rw")opposite++}
+            if(yes!=1 || opposite!=1)bad=1
+            n=split($NF,options,","); yes=0; opposite=0
+            for(i=1;i<=n;i++) {if(options[i]==mode)yes++; if(options[i]=="ro" || options[i]=="rw")opposite++}
+            if(yes!=1 || opposite!=1)bad=1
+            print $0
+        }
+        index($5,"/system/")==1 {bad=1}
+        END {exit(count!=1 || bad)}' "$1"
+}
+system_mount_identity() {
+    case "$3" in ro|rw) ;; *) return 1 ;; esac
+    our_mount=$(system_mount_record "$1" "$3") || return 1
+    init_mount=$(system_mount_record "$2" "$3") || return 1
+    [ -n "$our_mount" ] && [ "$our_mount" = "$init_mount" ]
+}
+system_write_ready() {
+    case "$1" in "$NETD"|"$HOOKFILE")
+        system_mount_identity /proc/self/mountinfo /proc/1/mountinfo rw || return 1
+        [ -n "$write_mount" ] && [ "$write_mount" = "$("$BB" printf '%s\n' "$our_mount" | "$BB" awk '{print $1":"$2":"$3":"$4":"$5}')" ] || return 1 ;;
+    esac
+}
 mounts_clear() {
     for mounts in /proc/mounts /proc/1/mounts; do
         first=$("$BB" awk '$2=="/system/bin/netd" || $2=="/system/etc/install-recovery.sh" {n++} END{print n+0}' "$mounts") || return 1
         [ "$first" = 0 ] || return 1
     done
-    our_ns=$("$BB" readlink /proc/self/ns/mnt) || return 1
-    init_ns=$("$BB" readlink /proc/1/ns/mnt) || return 1
-    [ -n "$our_ns" ] && [ "$our_ns" = "$init_ns" ] || return 1
+    our_ns=$("$BB" readlink /proc/self/ns/mnt 2>/dev/null)
+    init_ns=$("$BB" readlink /proc/1/ns/mnt 2>/dev/null)
+    if [ -n "$our_ns" ] || [ -n "$init_ns" ]; then
+        [ -n "$our_ns" ] && [ "$our_ns" = "$init_ns" ] || return 1
+    else
+        [ ! -e /proc/self/ns/mnt ] && [ ! -L /proc/self/ns/mnt ] &&
+            [ ! -e /proc/1/ns/mnt ] && [ ! -L /proc/1/ns/mnt ] || return 1
+    fi
+    system_mount_identity /proc/self/mountinfo /proc/1/mountinfo ro || return 1
     [ "$(hash "$NETD")" = "$(hash /proc/1/root/system/bin/netd)" ] &&
         [ "$(hash "$HOOKFILE")" = "$(hash /proc/1/root/system/etc/install-recovery.sh)" ]
 }
@@ -172,7 +244,7 @@ recovery_ready() {
         [ "$(hash "$D/hook.original")" = "$HOOK" ] || return 1
     recorded=$(cat "$D/script.sha256")
     case "$recorded" in ''|*[!a-f0-9]*) return 1 ;; esac
-    [ "$(printf '%s' "$recorded" | "$BB" wc -c)" -eq 64 ] &&
+    [ "$("$BB" printf '%s' "$recorded" | "$BB" wc -c)" -eq 64 ] &&
         [ "$(hash "$D/maintenance.sh")" = "$recorded" ] || return 1
     [ -z "$payload_hash" ] || [ "$recorded" = "$payload_hash" ]
 }
@@ -277,11 +349,11 @@ status() {
     if manual_ready; then can_restore=1; fi
     if [ "$busy" = 1 ] && [ "$recoverable" = 1 ] && regular "$LOCK/owner"; then
         previous=$(cat "$LOCK/owner")
-        owner_pid=$(printf '%s' "$previous" | "$BB" cut -d: -f2)
-        owner_boot=$(printf '%s' "$previous" | "$BB" cut -d: -f3)
+        owner_pid=$("$BB" printf '%s' "$previous" | "$BB" cut -d: -f2)
+        owner_boot=$("$BB" printf '%s' "$previous" | "$BB" cut -d: -f3)
         case "$owner_pid" in ''|*[!0-9]*) ;; *)
             if [ "$previous" = "stockapp:$owner_pid:$owner_boot" ] &&
-                printf '%s' "$owner_boot" | "$BB" grep -Eq '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' &&
+                "$BB" printf '%s' "$owner_boot" | "$BB" grep -Eq '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' &&
                 [ "$owner_boot" != "$boot" ]; then busy=0; fi ;;
         esac
     fi
@@ -289,7 +361,7 @@ status() {
     rf=$("$BB" timeout -t 2 -s 9 /system/bin/wl -i wlan0 chanspec 2>/dev/null | "$BB" head -c 120 | "$BB" tr '\r\n' '  ')
     ap=$("$BB" timeout -t 2 -s 9 /system/bin/wl -i wlan0 ap 2>/dev/null | "$BB" head -c 8 | "$BB" tr -d '\r\n ')
     up=$("$BB" timeout -t 2 -s 9 /system/bin/wl -i wlan0 isup 2>/dev/null | "$BB" head -c 8 | "$BB" tr -d '\r\n ')
-    printf 'H53_STOCK5G_BEGIN\nprotocol=1\ndisk=%s\nphase=%s\ninstall=%s\nboot=%s\nbusy=%s\nrecovery=%s\nrecoverable=%s\nfinalizing=%s\ncanEnable=%s\ncanRestore=%s\ncanReboot=%s\nreadonly=%s\nrf=%s\nap=%s\nup=%s\nH53_STOCK5G_END\n' "$disk" "$p" "$install" "$boot" "$busy" "$recovery" "$recoverable" "$finalizing" "$can_enable" "$can_restore" "$can_reboot" "$readonly" "$rf" "$ap" "$up"
+    "$BB" printf 'H53_STOCK5G_BEGIN\nprotocol=1\ndisk=%s\nphase=%s\ninstall=%s\nboot=%s\nbusy=%s\nrecovery=%s\nrecoverable=%s\nfinalizing=%s\ncanEnable=%s\ncanRestore=%s\ncanReboot=%s\nreadonly=%s\nrf=%s\nap=%s\nup=%s\nH53_STOCK5G_END\n' "$disk" "$p" "$install" "$boot" "$busy" "$recovery" "$recoverable" "$finalizing" "$can_enable" "$can_restore" "$can_reboot" "$readonly" "$rf" "$ap" "$up"
 }
 stage() {
     adoptable_root && space_available || return 1
@@ -429,7 +501,7 @@ guard() {
             return 20
         else
             regular "$D/accepted-boot" &&
-                printf '%s' "$accepted" | "$BB" grep -Eq '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' &&
+                "$BB" printf '%s' "$accepted" | "$BB" grep -Eq '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$' &&
                 [ "$accepted" != "$(cat "$D/install-boot")" ] &&
                 [ "$(hash "$NETD")" = "$wanted" ] || return 1
         fi
@@ -540,11 +612,11 @@ case "$1" in
     enable|restore)
         nonce=$2; deadline=$3; script_hash=$4; shim_hash=$5; wrapper_hash=$6
         case "$nonce" in ''|*[!a-f0-9]*) exit 2 ;; esac
-        [ "$(printf '%s' "$nonce" | "$BB" wc -c)" -eq 32 ] || exit 2
+        [ "$("$BB" printf '%s' "$nonce" | "$BB" wc -c)" -eq 32 ] || exit 2
         case "$deadline" in ''|*[!0-9]*) exit 2 ;; esac
         for digest in "$script_hash" "$shim_hash" "$wrapper_hash"; do
             case "$digest" in ''|*[!a-f0-9]*) exit 2 ;; esac
-            [ "$(printf '%s' "$digest" | "$BB" wc -c)" -eq 64 ] || exit 2
+            [ "$("$BB" printf '%s' "$digest" | "$BB" wc -c)" -eq 64 ] || exit 2
         done
         if [ "$1" = enable ]; then
             install "$CAND"

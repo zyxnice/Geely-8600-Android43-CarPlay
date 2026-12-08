@@ -41,3 +41,11 @@ UI：已按最新SPEC接入DiPlayGroup/DiPlayRow/DiPlayNavRow，保留simpleMode
 根线程继续仅暂存已核验23文件、本地提交并准备源码包/Git bundle及APK副本；最终提交与文件SHA在仓库外唯一handoff-status.json和交付receipt记录，避免自引用。安装包由相同冻结业务源码在本地提交前构建，提交后不因仅文档变化重建。
 
 剩余：Mac恢复后显式同步源码；停车就绪后执行原生UI Gate2、实际OEM写入/启动/本地失败恢复及CarPlay验收。当前用户范围为“先准备代码”，无车辆操作、远程推送、OSS或发布；不自动重启旧Mac CLI。
+
+## 2026-12-08 停车装车续接
+
+用户已另行授权推送/OSS及停车装机，实际HEAD b4782f1（48缓存修复）已推送同一功能分支，47/48均独立对象保留。45原APK已保留车机及Windows完整副本；47、48覆盖均保留UID10036/数据目录，netd8f3d与hook70c427、boot56f68504不变；用户确认47 CarPlay音画触控正常。
+
+47实车揭示私有dalvik-cache遗漏，48补齐并实际进入helper main；进一步真实STATUS trace证实旧BusyBox缺stat、shell缺裸printf，Linux3.0无ns/mnt导出。49适配在本组件，生产payload冻结SHA22234337cd60e5117771792830529a25d1ac3f23d3edae6177dcf06a3fab67ac。metadata完整失败传播、逐位mode/owner/nlink，受控RW回退重入、同挂载key、双侧RW copy/rename前门禁及RO收尾；ADR-0018已补充，不伪称整namespace相同。独立审查R1所见两项阻断均在R3关闭，审查者独立59项WSL根测试全过；transaction17/state13也通过。fixtures只模拟OS挂载边界，文件/权限/硬链接/rename是真实宿主操作。
+
+2223真实车机只读脚本STATUS返回committed、readonly1、149l0xd897/ap1/up1，canRestore1/canEnable0/canReboot0；无system写、无切频、无重启。49完整重建与精确APK门禁由根线程收尾，最终APK/提交/OSS/正式App界面和取消/Back验收写入任务唯一handoff-status.json所指现场receipt。未做真实恢复2.4/重启/故障恢复，不扩写为全链路通过。用户已确认可继续停车10–15分钟。

@@ -80,3 +80,7 @@ WSL root最终transaction17项、state-flow13项均通过。真实私有0159原�
 实车两次直接logcat观察到私有runtime/dalvik-cache不存在，app_process在进入helper Java main前中止，OEM返回textBytes=0。新Bridge的prepare只创建runtime，遗漏VM所需子目录；既有ForensicsBridge.prepare已包含该准备。48只在本功能启动前补建App私有cache，检查规范路径、类型、owner和权限，不改root事务/热点/启动流程。新增真实临时目录回归覆盖冷目录创建、重入保留缓存、文件碰撞及路径别名拒绝。
 
 复现48使用同一构建命令，将init改为scripts/geely-stock-hotspot-48.init.gradle：versionCode48、1.2.15-STOCK5G，47原包保留。48实际Dalvik启动/STATUS与原生交互需装车重新验证；不能由宿主回归推定。最新装车记录、精确APK身份及状态以任务唯一handoff-status.json所指现场receipt为准。
+
+48装车后已确认helper进入main，缓存问题关闭；STATUS仍因旧BusyBox无stat及shell无裸printf失败，且Linux3.0不导出ns/mnt链接。49（scripts/geely-stock-hotspot-49.init.gradle，1.2.16-STOCK5G）按ADR-0018补充适配，保留元数据、同/system挂载、双侧RW写前检查及双侧RO收尾。新增legacy-platform测试不调用stat或裸printf，使用真实临时文件及明确mountinfo OS fixture。
+
+49 shipping脚本在独立/data/local/tmp文件通过真实OEM只读STATUS：disk8f3d、phase committed、busy/recovery0、readonly1、rf149l0xd897/ap1/up1、canRestore1/canEnable0/canReboot0。该探针不改App私有脚本、不写/system或root维护目录，也不等同于正式App UI已验收。实际装车/取消与CarPlay结果继续绑定任务现场receipt。

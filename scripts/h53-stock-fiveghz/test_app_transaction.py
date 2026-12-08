@@ -27,7 +27,10 @@ boot=01234567-89ab-cdef-0123-456789abcdef
 
 
 def run(code, *args):
-    return subprocess.run(["/bin/sh", "-c", PREFIX + FUNCTIONS + "\n" + code, "app-transaction-test", *map(str, args)],
+    # Override only the Android mount boundary after loading shipping functions.
+    # Its actual parser is covered separately by the legacy-platform suite.
+    mount_adapter = '\nsystem_mount_identity() { our_mount=fixture; return 0; }\nwrite_mount=fixture::::\n'
+    return subprocess.run(["/bin/sh", "-c", PREFIX + FUNCTIONS + mount_adapter + "\n" + code, "app-transaction-test", *map(str, args)],
                           capture_output=True, text=True, timeout=20)
 
 

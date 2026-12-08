@@ -20,6 +20,8 @@
 
 同boot未确认writer锁不回收。API18 Process.destroy可能SIGKILL，不能保证trap；未知晚写保留锁/证据，可能需要停车后本地重启。旧独立APK在armed/recovering仍可能未就绪，新App恢复和重启入口必须实读各自能力。
 
+2026-12-08实车兼容补充：本固件BusyBox缺stat、shell无裸printf，Linux3.0的ns目录未导出mnt链接。固定使用BB printf及严格数值ls元数据，继续核验类型、owner、硬链接、写权限和路径别名。mountinfo仅用于证明当前进程/init共享同一目标/system挂载对象，不声称完整namespace相同；双侧唯一条目/完整身份一致、拒绝所有/system/后代挂载，已知179:5/ext4/原块设备及根路径固定。remount后、系统copy前与rename前均校验双侧RW且同一挂载key，收尾验证双侧RO及key不变。部分namespace导出或任何数据缺失/解析异常均失败关闭。此平台绑定方案避免增加外部stat程序或放开现有检查；若固件/块设备/挂载拓扑变化，重新评估，不通用扩展。
+
 ## 后果
 
 - 正面：无需电脑或网络维持5GHz；App卸载不移除root备份；恢复原厂与再次启用可审计。

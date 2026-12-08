@@ -93,6 +93,9 @@ android {
 
 androidComponents {
     onVariants(selector().withBuildType("geelyUsb")) { variant ->
+        // Match the app's six advertised locales; keep default resources as the normal fallback.
+        // This is variant-scoped so ordinary Android builds retain their existing resource set.
+        variant.androidResources.localeFilters.addAll("en", "zh-rCN", "ar", "ru", "es", "uk")
         if (geelyWifiQuiet) {
             variant.outputs.forEach {
                 it.versionCode.set(36)

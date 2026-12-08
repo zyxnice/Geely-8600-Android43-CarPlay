@@ -54,3 +54,5 @@
 - S2 v2：修正动作契约/层级、切换解释及 D1 专属诊断；原生主机 matrix 两模式各32张已成功，含1.3字级与诊断。独立 Gate1 待复验；业务尚未接入。
 - Windows 首批 51 APK 5,406,686B / SHA 0339fbb9…96bcd 仅首批验证；没有推送、OSS、车辆操作。
 - 当前下一步：交付 Gate1 v2 复验材料，再继续不依赖 UI 的 S3b/S5/S6/S7/S9；Gate1 通过后 S8。
+
+- S6 第二批：geelyUsb 独立 Media3 播放器 manifest 根移除、variant-scoped 六语言 localeFilters 已实现；Mac processGeelyUsbResources + processDebugMainManifest 成功，合并 manifest 中 Geely 无该 Activity、debug 保留。实际 DEX/包体由 Windows 最终构建确认。

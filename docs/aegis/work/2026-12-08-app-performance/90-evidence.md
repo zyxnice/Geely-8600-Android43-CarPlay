@@ -181,3 +181,7 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 ## S9最终取消边界
 
 满队列+result交付后中断的真实RED为writers=1 promised=8192（report-interrupt-red.log/xml），没有因暂时无写而当作已关闭。后台报告caller直接关闭已交付output，不向可拒绝业务队列提交必要close；未交付由abandoned握手在worker关闭。close失败记录原异常并保原adapter债务；不直接使用API19 Throwable.addSuppressed，保持API18引用边界。忙worker/满队列回归用真实consumer完成latch，避免poll后open前的queue-empty空窗。RuntimeGeneration9 + adapter15，共24项GREEN（report-interrupt-green.log），最终全量仍复跑。
+
+## 启动重放与预算状态采样顺序
+
+root在Windows固定f85全套及StartupRace单类均复现两条立即earlySignalsReplayed断言失败；root另核对166基线，RUNNING一直仅代表setup完成，front实际消费在后续loop。保留该语义，测试等真实consumer条件，原阶段/bundle/probe/无丢失全部断言不变，无固定sleep。生产loop先drain已缓冲故障事实，再处理optional输出请求/状态扫描；setup末已有采样后下次延后5秒，避免第一轮立刻重复扫描。Mac定向StartupRace3、RuntimeGeneration9、adapter15，共27项通过（startup-priority-regression.log）。Windows最终新鲜全套仍由协调者执行。

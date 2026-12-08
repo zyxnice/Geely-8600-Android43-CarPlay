@@ -99,6 +99,8 @@ class StartupRaceTest {
 
         release.countDown()
         await { runtime.startupStatus == "RUNNING" }
+        // RUNNING means setup-ready; wait for the actual consumer, not a scheduler timing gap.
+        await { runtime.capabilities().getLong("earlySignalsReplayed") >= 1 }
         assertTrue(runtime.capabilities().getLong("earlySignalsReplayed") >= 1) // control_open of that session
         assertEquals(0L, runtime.capabilities().getLong("earlySignalsDropped"))
         assertTrue("the same probe is still the hub's", ForensicsHub.openProbes().any { it === probe })
@@ -155,6 +157,7 @@ class StartupRaceTest {
         assertTrue("the new session's probe is owned by B", b.installationForTest!!.openProbes().any { it === probe })
         release.countDown()
         await { b.startupStatus == "RUNNING" }
+        await { b.capabilities().getLong("earlySignalsReplayed") >= 1 }
         assertTrue(a.exited)
         assertTrue("B received the session's facts", b.capabilities().getLong("earlySignalsReplayed") >= 1)
         ForensicsHub.current()!!.sink.onTrigger(ForensicTrigger(TriggerKind.HANDLER_STALL, System.nanoTime(), probe.serial, "pending"))

@@ -222,12 +222,13 @@ class ForensicsRuntime private constructor(
             val consumer = recorder!!
             while (running && worker === self) {
                 try {
+                    // Buffered fault facts take priority over optional output admissions/status scans.
+                    front.drainTo(consumer::record, 4096)
                     drainDiskRequests()
                     if (System.nanoTime() >= nextBudgetSampleNs) {
                         refreshBudgetState()
                         nextBudgetSampleNs = System.nanoTime() + 5_000_000_000L
                     }
-                    front.drainTo(consumer::record, 4096)
                     recorder?.tick()
                 } catch (error: Throwable) {
                     Log.w(TAG, "forensics tick failed: ${error.javaClass.simpleName}")
@@ -359,6 +360,7 @@ class ForensicsRuntime private constructor(
             Environment.getExternalStorageDirectory(), { target -> StatFsFreeSpace(target, strictBlock = true) },
             { target -> target.canWrite() && (target.absolutePath.startsWith(filesDir.absolutePath + File.separator) || target == filesDir || Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) })
         refreshBudgetState()
+        nextBudgetSampleNs = System.nanoTime() + 5_000_000_000L
         startupStatus = "RUNNING"
     }
 

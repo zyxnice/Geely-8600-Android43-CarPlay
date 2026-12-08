@@ -1,6 +1,8 @@
-# 当前续接摘要（2026-12-09，S9实现已落盘，D1补测/最终门待完成）
+# 当前续接摘要（2026-12-09，实施已收口，等待最终独立验包/实车）
 
-S9报告/audio唯一Store预算、shared provider及外部分区/代次门已实现，邻近测试通过；完整common仍有与7940684相同的56个D1跨fixture失败，协调者正定位。另有两个独立D1规格缺口（shutdown混合stopWaiters、Activity重建接续晚完成观察）待最小修复与新回归。当前不存在已通过全量/独立审查/Windows最终包/实车的结论。下方首批/第二批段落保留为历史，最新结果以本摘要与文末为准。
+S9统一诊断预算及异步音频准入、满队列取消关闭、D1等待者/重建观察/超时重入、两个旧fixture迁移均已实现并本地提交。启动RUNNING语义保持，测试使用真实consumer barrier；前端故障事实优先于预算采样。最近完整Mac common549项零失败36skip、Geely宿主lint通过；shared962项仅2个Mac路径别名失败4skip。之后取消与Startup小切片定向24/27项通过，最终550项common和宿主lint正在重跑。源码冻结后不再扩实现范围。
+
+独立规格/代码复验、Windows最终完整门与APK/API18/同签名/包体/OSS、H53实车仍由协调者分别完成；不把源码提交或主机指标当装车验收。历史失败与旧续接段落保留，下方早期“未开始/待D1”均是其对应提交时的记录，当前状态以本摘要及文末最终续接为准。
 
 # 进度与续接
 
@@ -98,3 +100,11 @@ S9报告/audio唯一Store预算、shared provider及外部分区/代次门已实
 ## S8规格修补续接
 
 S9本地946a659；两个D1生产P2已通过真实RED→12项GREEN，源码仅补shutdown的本批stop完成和onStart现状回放/已成功处理。下一步按顾问证据修DiPlayStartup Boolean反射fixture、DisplaySize真实清理，然后复跑完整门。S9独立复核指出音频同步准入2s会卡SETUP，已认可改同worker有界32异步request/onReady，未获准入包跳过计数、close-before-ready关闭晚writer，不开线程/包队列。此项仍待实现，不可分发。
+
+## 实施收口（源码冻结，2026-12-09）
+
+- S9第一提交946a659；D1两规格eabd4f4；旧fixture f85b7c3；异步/有界e5e705d；D1超时重入dc9c8ef；满队列报告取消894f610；启动事实优先与真实barrier为本次收口提交。
+- 新增范围已按独立审查逐项收口，不再有未实施的预算旁路或D1已知P2。默认预算256MiB/hard3GB/free>=512MiB，旧超限/未知拒绝，API18已知路径保证与API29/SAF界限如ADR-0016。
+- 音频request/onReady无控制等待，无包队列，ready前跳过计数；关闭失败保旧owner/全额债务。报告中断已交付output由后台caller直接close，不走可能拒绝的业务queue。原音频flush/close不增加fd.sync。
+- 主机最新验证入口：task/output/{final-full-modules.log,report-interrupt-green.log,startup-priority-regression.log}，最终整套重跑另写final-verification.log。全部原始RED/XML保留。Windows独立原58/58及D1复验由协调者提供，最终新head仍需验。
+- 待协调者：最终固定diff质量/S9复验；Windows全量、构建及API18/DEX035/签名/认证/native/helper/六语言/包体门，按授权OSS分发；用户明早实车。Mac不push、不构建最终APK、不云、不操作车机。

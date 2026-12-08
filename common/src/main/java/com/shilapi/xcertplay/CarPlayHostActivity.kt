@@ -546,6 +546,8 @@ class CarPlayHostActivity : ComponentActivity() {
                 override fun handleOnBackPressed() {
                     if (homePhonePicker.visible) {
                         homePhonePicker.cancel()
+                    } else if (connectingView?.diagnosticsVisible == true) {
+                        connectingView?.closeDiagnostics()   // B diagnostics pane: Back returns to the status
                     } else if (menuOpen) {
                         if (safeAreaEditorActive) closeSafeAreaEditor() else cancelSettingsEdits()
                     } else if (shouldRevealProjection()) {
@@ -817,6 +819,7 @@ class CarPlayHostActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        homeShell?.header?.tabs?.select(true, animate = false)
         settingsPageSession?.let { originalSession ->
             if (originalSession != CarPlayBackgroundSession.sessionToken()) {
                 userHoldingHome = true
@@ -4295,6 +4298,7 @@ class CarPlayHostActivity : ComponentActivity() {
         homeIdle = false
         userHoldingHome = false
         retryingConnection = false
+        lastProgressStatus = null
         updateDebugOverlays()
         if (microphonePermissionResolved) requestStartupPrerequisites()
         else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
@@ -4326,6 +4330,7 @@ class CarPlayHostActivity : ComponentActivity() {
         userHoldingHome = false
         retryingConnection = false
         currentConnectionStatus = null
+        lastProgressStatus = null
         showUsbWaitDetails = false
         controller?.sendTouch(emptyList())
         updateDebugOverlays()
@@ -4339,16 +4344,22 @@ class CarPlayHostActivity : ComponentActivity() {
      *  - AND the settings menu is not open (editing settings must not hide/reveal the home or flip bars),
      *  - AND the user is not holding the home (manual return-home keeps the home even while ready),
      *  - AND this is not the idle home.
-     *  - AND this Activity is resumed, with neither an inline phone picker nor its settings sub-page open.
+     *  - AND this Activity is resumed, with neither an inline phone picker, the 诊断说明 pane nor its
+     *    settings sub-page open (closing the pane re-evaluates once, like closing settings).
      * A first MAIN frame is NECESSARY but not SUFFICIENT: it never overrides settings/manual-home. Closing
      * settings (menuOpen -> false) re-evaluates and reveals exactly once if the same session is still ready.
      */
     private fun shouldRevealProjection(): Boolean =
         activityResumed && !homeIdle && !menuOpen && settingsPageSession == null &&
-            !homePhonePicker.visible && !userHoldingHome && sink?.mainVideoReady() == true
+            !homePhonePicker.visible && connectingView?.overlayOpen != true && !userHoldingHome &&
+            sink?.mainVideoReady() == true
 
     /** Selection changes reconnect only after the user requested a connection/switch, never on browsing. */
     private fun onHomePhoneSelected(connectAfterSelection: Boolean) {
+        DiPlayPreferences.phoneName(this)?.takeIf { it.isNotBlank() }?.let { name ->
+            // app.js: 已选择 <name>, names longer than 14 characters end in an ellipsis
+            homeToast(R.string.diplay_b_toast_selected, if (name.length > 14) name.take(14) + "…" else name)
+        }
         if (!connectAfterSelection) return
         val target = CarPlayBackgroundSession.connectionTarget()
         if (target?.wireless == true && target.phoneAddress.equals(DiPlayPreferences.phoneAddress(this), true)) {
@@ -4653,6 +4664,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         val changed = currentConnectionStatus != status
         currentConnectionStatus = status
+        if (status !is CarPlayStatus.Failed) lastProgressStatus = status
         connectionStageView?.text = title
         connectionGuidanceView?.text = guidanceFor(status)
 
@@ -4868,115 +4880,150 @@ class CarPlayHostActivity : ComponentActivity() {
         if (resources.configuration.locale?.language == "zh") chinese else english
 
     /**
-     * Primary single-home-window connecting view. Builds the SHARED [DiPlayConnectionView] once, then
-     * refreshes it from the live [currentConnectionStatus] on every call, so connecting / unlock wait /
-     * failure / retry all render the same home component (A layout: USB/Wi-Fi rail + status + actions),
-     * with no separate bespoke waiting page. The projection is revealed only by the readiness gate.
+     * Primary single-home-window connecting view: the approved B screen (top bar, USB/Wi-Fi tiles, status
+     * panel, picker sheet) built once into [usbWaitingPanel] and refreshed in place from the live
+     * [currentConnectionStatus], so connecting / unlock / failure / retry / cancel / phone selection never
+     * leave this window. The projection is revealed only by the readiness gate (ADR-0014/0015).
      */
     private fun showConnectingPanel(panel: FrameLayout) {
         // Rebuild when first shown OR after a configuration change cleared the panel (removeAllViews),
         // so a rotation / width change never leaves an empty visible home panel.
         if (connectingView == null || panel.childCount == 0) {
             connectingView = null
-            val content = diPlayColumn()
-            content.addView(diPlayPageHeader(
+            val header = diPlayPageHeader(
                 connectionSelected = true,
                 settingsSelected = false,
                 onConnection = {},
                 onSettings = ::openSettingsMenu,
                 onCarHome = { startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)) },
-            ))
+            )
+            val shell = DiPlayScreenShell(this, header)
             val view = DiPlayConnectionView(this) { wireless ->
                 // The visible home rail must share the in-host switch/old-owner drain gate with diagnostics.
                 switchHostTransport(wireless)
-            }.apply {
-                val inset = diPlayDp(if (diPlayLayoutWidth() >= 620) 28 else 12)
-                setPadding(inset, diPlayDp(18), inset, diPlayDp(22))
             }
+            view.onDiagnosticsClosed = ::updateDebugOverlays
+            shell.setContent(view)
             connectingView = view
-            content.addView(ScrollView(this).apply {
-                isFillViewport = true
-                addView(view, FrameLayout.LayoutParams(-1, -2))
-            }, LinearLayout.LayoutParams(-1, 0, 1f))
+            homeShell = shell
             panel.removeAllViews()
-            panel.addView(content, FrameLayout.LayoutParams(-1, -1))
+            panel.addView(shell, FrameLayout.LayoutParams(-1, -1))
             homePhonePicker.rebind()
         }
         refreshConnectingView()
     }
 
-    /** Maps the current CarPlayStatus to the shared DiPlayConnectionView model (status/title/guidance/
-     * tone/actions). Actions keep the connection in the home window: cancel (stop → home), retry,
-     * phone switch, settings, hotspot recovery and (diagnostics build) the advanced panel toggle. */
+    private var homeShell: DiPlayScreenShell? = null
+
+    /** Status that last advanced the connection (drives which step a later failure marks). */
+    private var lastProgressStatus: CarPlayStatus? = null
+
+    private fun homeToast(message: Int, vararg args: Any) {
+        homeShell?.toast(getString(message, *args))
+    }
+
+    private fun cancelFromHome(@androidx.annotation.StringRes toastText: Int) {
+        if (CarPlayBackgroundSession.isStopping()) return
+        CarPlayBackgroundSession.stop {
+            showHostHome()
+            homeToast(toastText)
+        }
+    }
+
+    private fun selectedHomePhoneName(): String? {
+        val useGeelyBt = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(this)
+        if (!DiPlayPreferences.phoneSelectedForTransport(this, useGeelyBt)) return null
+        return DiPlayPreferences.phoneName(this)?.takeIf { it.isNotBlank() }
+    }
+
+    /** Maps the real Host state onto the approved B states (UI derivation only; see DiPlayHomeProgress). */
     private fun refreshConnectingView() {
         val view = connectingView ?: return
         if (homePhonePicker.visible) return
+        view.show(homeModel())
+    }
+
+    private fun homeModel(): DiPlayHomeModel {
         val status = currentConnectionStatus
-        val amber = Color.rgb(243, 206, 139)
-        val failed = status is CarPlayStatus.Failed
-        val waiting = status == CarPlayStatus.WaitingForIphone || status == CarPlayStatus.ControlEnded ||
-            status == CarPlayStatus.WaitingForPairedIphone
-        // Persistent idle home (ADR-0015): no session and not mid-connect => show the READY home (打开连接 /
-        // choose iPhone), NOT the connecting/cancel card. Connecting starts in-place via startConnection().
+        val wireless = wirelessEnabled
+        val phoneName = selectedHomePhoneName()
+        val diagnostics = if (RuntimeDiagnostics.enabled()) DiPlayConnectionView.Action(R.string.diagnostics) {
+            showUsbWaitDetails = true
+            updateDebugOverlays()
+        } else null
+        // The selection is a wireless concept (USB uses whichever iPhone is plugged in), so USB has no row.
+        fun phone(connectAfterSelection: Boolean) = if (!wireless) null
+            else DiPlayHomeModel.Phone(phoneName) { homePhonePicker.open(connectAfterSelection) }
+        // Persistent idle home (ADR-0015): no session and not mid-connect => the READY home, not the
+        // connecting card. Connecting starts in-place via startConnection().
         val idleHome = homeIdle && !CarPlayBackgroundSession.hasSession() && status == null
         if (idleHome) {
-            view.show(
-                wireless = wirelessEnabled,
+            if (wireless && phoneName == null && homePhonePicker.knownEmpty) {
+                return DiPlayHomeModel(
+                    state = DiPlayHomeState.EMPTY, wireless = wireless,
+                    status = getString(R.string.diplay_b_status_empty),
+                    title = getString(R.string.diplay_b_title_empty),
+                    body = getString(R.string.diplay_b_body_empty),
+                    phone = null,
+                    actions = listOf(DiPlayConnectionView.Action(R.string.diplay_b_add_phone, DiPlayButtonStyle.PRIMARY,
+                        DiPlayGlyph.PLUS) { homePhonePicker.openPairing() }),
+                    steps = DiPlayHomeProgress.pairing(),
+                    stepLabels = listOf(getString(R.string.diplay_b_step_pair), getString(R.string.diplay_b_step_choose),
+                        getString(R.string.diplay_b_step_carplay)),
+                    diagnosticsExtra = diagnostics,
+                )
+            }
+            return DiPlayHomeModel(
+                state = DiPlayHomeState.IDLE, wireless = wireless,
                 status = getString(R.string.diplay_disconnected),
-                title = connectionTransportLabel(),
-                guidance = defaultConnectionGuidance(),
-                tone = DiPlayAccent,
-                actions = buildList {
-                    add(DiPlayConnectionView.Action(R.string.diplay_connect_action, DiPlayButtonStyle.PRIMARY) {
-                        startConnection(wirelessEnabled)
-                    })
-                    add(DiPlayConnectionView.Action(R.string.choose_iphone) { homePhonePicker.open(false) })
-                    add(DiPlayConnectionView.Action(R.string.settings, click = ::openSettingsMenu))
-                },
+                title = getString(R.string.diplay_b_title_idle),
+                body = getString(if (wireless) R.string.diplay_b_body_idle_wifi else R.string.diplay_b_body_idle_usb),
+                phone = phone(false),
+                actions = listOf(DiPlayConnectionView.Action(R.string.diplay_connect_action, DiPlayButtonStyle.PRIMARY) {
+                    startConnection(wirelessEnabled)
+                }),
+                diagnosticsExtra = diagnostics,
             )
-            return
         }
+        val stopping = CarPlayBackgroundSession.isStopping()
         // Held connected home (ADR-0015 R2): the user manually returned home while a live session continues.
         // Offer to continue (reveal) or disconnect; a real MAIN frame alone does NOT auto-reveal here.
-        val sessionActive = CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isStopping()
+        val sessionActive = CarPlayBackgroundSession.hasSession() && !stopping
         if (userHoldingHome && sessionActive) {
             val ready = sink?.mainVideoReady() == true
-            view.show(
-                wireless = wirelessEnabled,
-                status = getString(if (ready) R.string.carplay_connected else R.string.connecting_to_your_iphone),
-                title = connectionTransportLabel(),
-                guidance = defaultConnectionGuidance(),
-                tone = if (ready) Color.rgb(166, 238, 197) else DiPlayAccent,
-                actions = buildList {
-                    add(DiPlayConnectionView.Action(
-                        if (ready) R.string.diplay_continue_carplay else R.string.diplay_continue_connection,
-                        DiPlayButtonStyle.PRIMARY,
-                    ) { userHoldingHome = false; updateDebugOverlays() })
-                    if (wirelessEnabled) add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { homePhonePicker.open(true) })
-                    add(DiPlayConnectionView.Action(R.string.disconnect, DiPlayButtonStyle.DISCONNECT) {
-                        if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showHostHome() }
-                    })
-                    add(DiPlayConnectionView.Action(R.string.settings, click = ::openSettingsMenu))
+            val actions = listOf(
+                DiPlayConnectionView.Action(
+                    if (ready) R.string.diplay_continue_carplay else R.string.diplay_continue_connection,
+                    DiPlayButtonStyle.PRIMARY,
+                ) { userHoldingHome = false; updateDebugOverlays() },
+                DiPlayConnectionView.Action(R.string.disconnect, DiPlayButtonStyle.DISCONNECT) {
+                    cancelFromHome(R.string.diplay_b_toast_disconnected)
                 },
             )
-            return
+            return if (ready) DiPlayHomeModel(
+                state = DiPlayHomeState.CONNECTED, wireless = wireless,
+                status = getString(R.string.carplay_connected),
+                title = getString(R.string.diplay_b_title_connected),
+                body = getString(if (wireless) R.string.diplay_via_wifi else R.string.diplay_via_usb),
+                phone = phone(true), actions = actions, transportEnabled = false,
+                diagnosticsExtra = diagnostics, showDiagnostics = false,
+            ) else DiPlayHomeModel(
+                state = DiPlayHomeState.CONNECTING, wireless = wireless,
+                status = getString(R.string.connecting_to_your_iphone),
+                title = getString(R.string.diplay_b_title_connecting),
+                body = status?.let { guidanceFor(it) } ?: defaultConnectionGuidance(),
+                phone = phone(true), actions = actions,
+                steps = DiPlayHomeProgress.connecting(status ?: lastProgressStatus),
+                transportEnabled = false, diagnosticsExtra = diagnostics,
+            )
         }
-        val tone = when {
-            failed -> Color.rgb(255, 192, 177)
-            waiting || retryingConnection -> amber
-            else -> DiPlayAccent
+        val cancel = DiPlayConnectionView.Action(R.string.diplay_cancel_wait, DiPlayButtonStyle.DISCONNECT) {
+            cancelFromHome(R.string.diplay_b_toast_cancelled)
         }
-        val statusText = status?.let { statusTitle(it) } ?: getString(R.string.diplay_opening_carplay)
-        val guidance = status?.let { guidanceFor(it) } ?: defaultConnectionGuidance()
-        val actions = buildList {
-            if (failed) {
-                add(DiPlayConnectionView.Action(R.string.diplay_retry_connection, DiPlayButtonStyle.PRIMARY) {
-                    retryingConnection = true
-                    if (controller == null) maybeStartCarPlay() else restartCarPlay("User requested connection retry")
-                })
-            }
-            if (failed) {
-                when (hotspotRecovery()) {
+        if (status is CarPlayStatus.Failed) {
+            val recovery = hotspotRecovery()
+            val actions = buildList {
+                when (recovery) {
                     HotspotRecovery.OPEN_SETTINGS -> add(DiPlayConnectionView.Action(
                         R.string.open_car_hotspot_settings, DiPlayButtonStyle.PRIMARY,
                     ) { showDiPlayHome("car-hotspot-settings") })
@@ -4985,29 +5032,52 @@ class CarPlayHostActivity : ComponentActivity() {
                     ) { showDiPlayHome("connection") })
                     null -> Unit
                 }
-            }
-            add(DiPlayConnectionView.Action(R.string.diplay_cancel_wait, DiPlayButtonStyle.DISCONNECT) {
-                if (!CarPlayBackgroundSession.isStopping()) CarPlayBackgroundSession.stop { showHostHome() }
-            })
-            if (wirelessEnabled) {
-                // Open the real home phone picker (works even when transport is unchanged).
-                add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { homePhonePicker.open(true) })
-            }
-            add(DiPlayConnectionView.Action(R.string.settings, click = ::openSettingsMenu))
-            if (RuntimeDiagnostics.enabled()) {
-                add(DiPlayConnectionView.Action(R.string.diagnostics) {
-                    showUsbWaitDetails = true
-                    updateDebugOverlays()
+                add(DiPlayConnectionView.Action(R.string.diplay_retry_connection,
+                    if (recovery == null) DiPlayButtonStyle.PRIMARY else DiPlayButtonStyle.NORMAL, DiPlayGlyph.RETRY) {
+                    retryingConnection = true
+                    if (controller == null) maybeStartCarPlay() else restartCarPlay("User requested connection retry")
                 })
+                add(cancel)
+                // Open the real home phone picker (works even when transport is unchanged).
+                if (wireless) add(DiPlayConnectionView.Action(R.string.diplay_switch_phone) { homePhonePicker.open(true) })
             }
+            val reason = failureText(status)
+            val advice = guidanceFor(status)
+            return DiPlayHomeModel(
+                state = DiPlayHomeState.FAILED, wireless = wireless,
+                status = getString(R.string.diplay_b_status_failed),
+                title = getString(when (recovery) {
+                    HotspotRecovery.OPEN_SETTINGS -> R.string.diplay_car_hotspot_off
+                    HotspotRecovery.CONFIGURE -> R.string.diplay_configure_hotspot_title
+                    null -> R.string.diplay_b_title_failed
+                }),
+                body = connectionUiText("$reason。$advice", "$reason. $advice"),
+                phone = phone(true), actions = actions,
+                steps = DiPlayHomeProgress.failed(lastProgressStatus),
+                transportEnabled = !stopping, diagnosticsExtra = diagnostics,
+            )
         }
-        view.show(
-            wireless = wirelessEnabled,
-            status = statusText,
-            title = connectionTransportLabel(),
-            guidance = guidance,
-            tone = tone,
-            actions = actions,
+        if (status == CarPlayStatus.Pairing) {
+            return DiPlayHomeModel(
+                state = DiPlayHomeState.UNLOCK, wireless = wireless,
+                status = getString(R.string.diplay_b_status_unlock),
+                title = getString(R.string.diplay_b_title_unlock),
+                body = getString(R.string.diplay_b_body_unlock),
+                phone = phone(true), actions = listOf(cancel),
+                steps = DiPlayHomeProgress.unlock(),
+                transportEnabled = false, diagnosticsExtra = diagnostics,
+            )
+        }
+        val retrying = retryingConnection || reconnectScheduled
+        return DiPlayHomeModel(
+            state = DiPlayHomeState.CONNECTING, wireless = wireless,
+            status = status?.let { statusTitle(it) }
+                ?: getString(if (retrying) R.string.diplay_reopening_carplay else R.string.diplay_opening_carplay),
+            title = getString(if (retrying) R.string.diplay_reopening_carplay else R.string.diplay_b_title_connecting),
+            body = status?.let { guidanceFor(it) } ?: defaultConnectionGuidance(),
+            phone = phone(true), actions = listOf(cancel),
+            steps = DiPlayHomeProgress.connecting(status),
+            transportEnabled = false, diagnosticsExtra = diagnostics,
         )
     }
 

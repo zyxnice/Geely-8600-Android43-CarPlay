@@ -491,4 +491,7 @@
     <string name="geely_bt_picker_empty_message">Спочатку створіть пару з iPhone на штатному екрані Bluetooth автомобіля, потім поверніться й виберіть його. DiPlay не створює пару автоматично.</string>
     <string name="geely_bt_picker_failed_title">Не вдалося прочитати список спарених телефонів</string>
     <string name="geely_bt_picker_failed_message">Служба Bluetooth H52 не повернула список (%1$s). Перевірте штатний екран Bluetooth автомобіля та повторіть спробу.</string>
+    <string name="diplay_appearance">Вигляд</string>
+    <string name="diplay_simple_mode">Простий режим</string>
+    <string name="diplay_simple_mode_description">Суцільні графітові поверхні без скляного матеріалу. Вимкніть, щоб повернути скло. Діє одразу, з’єднання зберігається.</string>
 </resources>

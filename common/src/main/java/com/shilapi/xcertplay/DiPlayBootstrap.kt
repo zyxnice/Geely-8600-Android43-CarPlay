@@ -76,4 +76,23 @@ internal object DiPlayPreferences {
     fun saveAutoConnect(context: Context, value: Boolean) {
         prefs(context).edit().putBoolean("auto_connect", value).apply()
     }
+
+    /** 简洁模式 (设置 → 显示): graphite surfaces without the glass material; on unless the user turned it off. */
+    const val SIMPLE_MODE = "simple_mode"
+    fun simpleMode(context: Context): Boolean = prefs(context).getBoolean(SIMPLE_MODE, true)
+    fun saveSimpleMode(context: Context, value: Boolean) {
+        prefs(context).edit().putBoolean(SIMPLE_MODE, value).apply()
+    }
+
+    /** Called on the main thread when 简洁模式 changes (the preferences keep listeners weakly: hold it). */
+    class SimpleModeListener(private val onChange: (Boolean) -> Unit) :
+        android.content.SharedPreferences.OnSharedPreferenceChangeListener {
+        override fun onSharedPreferenceChanged(prefs: android.content.SharedPreferences, key: String?) {
+            if (key == SIMPLE_MODE) onChange(prefs.getBoolean(SIMPLE_MODE, true))
+        }
+    }
+    fun listen(context: Context, listener: SimpleModeListener) =
+        prefs(context).registerOnSharedPreferenceChangeListener(listener)
+    fun unlisten(context: Context, listener: SimpleModeListener) =
+        prefs(context).unregisterOnSharedPreferenceChangeListener(listener)
 }

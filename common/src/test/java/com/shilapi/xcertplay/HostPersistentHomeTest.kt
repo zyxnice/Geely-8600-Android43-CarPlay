@@ -78,7 +78,11 @@ class HostPersistentHomeTest {
             t.contains(activity.getString(R.string.diplay_connect_action)))
         assertFalse("no cancel on idle home (nothing to cancel)",
             t.contains(activity.getString(R.string.diplay_cancel_wait)))
-        assertTrue("settings reachable from idle home", t.contains(activity.getString(R.string.settings)))
+        // B: settings is the header's second tab (approved .tabs), not a card action.
+        val settings = (field("homeShell") as DiPlayScreenShell).header.tabs.settingsTab
+        assertEquals("settings reachable from idle home", activity.getString(R.string.settings), settings.text.toString())
+        assertTrue(settings.isEnabled)
+        assertFalse("settings is no longer a card action", t.contains(activity.getString(R.string.settings)))
     }
 
     @Test fun connectingStateShowsCancelNotConnect() {

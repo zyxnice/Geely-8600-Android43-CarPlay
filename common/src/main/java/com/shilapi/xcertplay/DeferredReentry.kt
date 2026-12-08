@@ -16,7 +16,7 @@ internal object DeferredReentry {
 
     /**
      * @param liveSession a session exists and is not stopping.
-     * @param overlayOpen settings or the phone picker is currently open over the home.
+     * @param overlayOpen settings, the phone picker or the 诊断说明 pane is currently open over the home.
      * @param armed a deferred entry was previously armed (an overlay was open over a live session).
      * @param videoReady the current session's main stream has rendered a usable frame.
      * @param resumed the home Activity is in the foreground (resumed); a paused/background home must not

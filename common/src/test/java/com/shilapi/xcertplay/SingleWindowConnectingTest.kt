@@ -6,6 +6,7 @@ import com.shilapi.xcertplay.orchestration.CarPlayStatus
 import java.util.concurrent.ExecutorService
 import org.junit.After
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -73,7 +74,9 @@ class SingleWindowConnectingTest {
         call("refreshConnectingView")
         val titles = buttonTitles(view)
         assertTrue("cancel present", titles.contains(activity.getString(R.string.diplay_cancel_wait)))
-        assertTrue("settings present", titles.contains(activity.getString(R.string.settings)))
+        // B: settings lives in the header tabs of the same shell (approved .tabs), not in the card.
+        val settings = (field("homeShell") as DiPlayScreenShell).header.tabs.settingsTab
+        assertEquals("settings present", activity.getString(R.string.settings), settings.text.toString())
         assertFalse("no retry while connecting", titles.contains(activity.getString(R.string.diplay_retry_connection)))
     }
 
@@ -92,8 +95,9 @@ class SingleWindowConnectingTest {
         setField("currentConnectionStatus", CarPlayStatus.WaitingForIphone)
         val view = connectingView()
         call("refreshConnectingView")
-        val switchPhone = view.buttons().single { it.text == activity.getString(R.string.diplay_switch_phone) }
-        assertTrue("switch-phone must be clickable", switchPhone.performClick())
+        // B: while connecting, the phone is changed from the .phone-row (更换), not a separate action button.
+        assertFalse(buttonTitles(view).contains(activity.getString(R.string.diplay_switch_phone)))
+        assertTrue("switch-phone must be clickable", view.phoneRow.performClick())
 
         val started = org.robolectric.Shadows.shadowOf(activity).nextStartedActivity
         assertTrue("switch-phone must keep the current home", started == null)
@@ -108,5 +112,6 @@ class SingleWindowConnectingTest {
         call("refreshConnectingView")
         assertFalse("no switch-phone on wired",
             buttonTitles(view).contains(activity.getString(R.string.diplay_switch_phone)))
+        assertEquals("no phone row on wired (USB uses the plugged-in iPhone)", android.view.View.GONE, view.phoneRow.visibility)
     }
 }

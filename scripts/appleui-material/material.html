@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- Generation harness only (not shipped). Runs the approved, unmodified glass.js and writes raw pixels
+     as base64 into #out so generate_material.py can store them losslessly. -->
+<meta charset="utf-8">
+<canvas id="env"></canvas>
+<canvas id="glass"></canvas>
+<pre id="out"></pre>
+<script src="glass.js"></script>
+<script>
+(function () {
+  'use strict';
+  const q = new URLSearchParams(location.search);
+  const W = +q.get('W'), H = +q.get('H');
+  const env = GlassKit.buildEnvironment(document.getElementById('env'), W, H);
+  function b64(bytes) {
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  let out;
+  if (q.get('mode') === 'env') {
+    // the exact 8-bit RGB the approved renderer reads back (getImageData), alpha dropped (opaque)
+    const px = document.getElementById('env').getContext('2d').getImageData(0, 0, W, H).data;
+    const rgb = new Uint8Array(W * H * 3);
+    for (let i = 0, j = 0; i < px.length; i += 4, j += 3) { rgb[j] = px[i]; rgb[j + 1] = px[i + 1]; rgb[j + 2] = px[i + 2]; }
+    out = { w: W, h: H, channels: 3, data: b64(rgb) };
+  } else {
+    const rect = { x: +q.get('x'), y: +q.get('y'), w: +q.get('w'), h: +q.get('h') };
+    const cv = document.getElementById('glass');
+    GlassKit.renderGlass(cv, env, rect, +q.get('r'), q.get('variant'));
+    const px = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data;
+    out = { w: cv.width, h: cv.height, channels: 4, data: b64(new Uint8Array(px.buffer)) };
+  }
+  document.getElementById('out').textContent = JSON.stringify(out);
+  document.title = 'MATERIAL DONE';
+})();
+</script>

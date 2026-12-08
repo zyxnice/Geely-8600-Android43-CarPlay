@@ -1,0 +1,17 @@
+{
+  "chrome": "Google Chrome 158.0.8127.108",
+  "inputs": {
+    "scripts/appleui-material/glass.js": "34396f0b1e6916f184f57d3b43a618b8da7c3c39de1b50624be0329475474092",
+    "scripts/appleui-material/material.html": "d71f24f86b0f29f1a9bb9f767c41e1da7d95f045d906ed157bbf75fe99fec33a"
+  },
+  "outputs": {
+    "common/src/main/res/drawable-nodpi/diplay_env_1920x590.png": "ef0998f643fedf5ddcf7014429367fa09c8614fa6c014010eddc7e381c9d7c85",
+    "common/src/main/res/drawable-nodpi/diplay_env_1920x720.png": "d804cbd1d0c452573e4b4a9a88b2dc329faa568cf3c36205558af7684c551b8b",
+    "common/src/test/resources/appleui/glass-control-590-768_18_384_64_32.png": "26a52391d4416d2bb34651e6edbc30bb16bc8995fcce83337d8c4ac05904007b",
+    "common/src/test/resources/appleui/glass-panel-590-1100_150_300_200_32.png": "35cf0ccfdb8ae575d82dd436d00c48880f45d09badb83929819118191a3d0f42",
+    "common/src/test/resources/appleui/glass-sheet-720-900_200_320_220_34.png": "eac2ee597f9ce43f8ce44edc602bcfd3eb5d15154f0eaa718dabdc0917be3855",
+    "common/src/test/resources/appleui/glass-sidebar-590-32_104_400_462_32.png": "b70ed75fe001a8a59d4aded1920cbb3e89644f9adea590c440d563c1bf0a85e7",
+    "common/src/test/resources/appleui/glass-tile-590-32_104_400_223_32.png": "b483390789a017e8de618c6d037bf0dd93206bf4051ee5d3fa36197254e44558",
+    "common/src/test/resources/appleui/glass-tileOn-590-32_343_400_223_32.png": "5cef6fee3c11f710b16d3a57a054f57b94abc4addde133f4f7b394f48b96b8ab"
+  }
+}

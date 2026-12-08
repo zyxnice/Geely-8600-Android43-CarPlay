@@ -124,7 +124,7 @@
     <string name="diplay_configure_hotspot_title">Car hotspot is not configured</string>
     <string name="diplay_configure_hotspot">Configure car hotspot</string>
     <string name="diplay_configure_hotspot_hint">Read or enter the car hotspot details, then try again.</string>
-    <string name="diplay_connect_action">Connect</string>
+    <string name="diplay_connect_action">Start connecting</string>
     <string name="diplay_stop_reconnecting">Stop reconnecting</string>
     <string name="diplay_reconnect_wifi_hint">Keep your iPhone nearby. CarPlay will reopen when the connection is restored.</string>
     <string name="diplay_reconnect_usb_hint">Keep your iPhone unlocked and the USB cable connected.</string>
@@ -132,7 +132,7 @@
     <string name="diplay_opening_carplay">Opening CarPlay</string>
     <string name="diplay_reopening_carplay">Reconnecting CarPlay</string>
     <string name="diplay_connection_failed">Connection needs attention</string>
-    <string name="diplay_retry_connection">Retry connection</string>
+    <string name="diplay_retry_connection">Retry</string>
     <string name="diplay_connection_status">Connection status</string>
     <string name="diplay_usb_mode">Wired connection</string>
     <string name="diplay_wireless_mode">Wireless connection</string>
@@ -141,11 +141,11 @@
     <string name="diplay_waiting_usb">Waiting for iPhone</string>
     <string name="diplay_waiting_device">Waiting for device</string>
     <string name="diplay_usb_insert_hint">Unlock your iPhone and plug it into the car’s USB data port.</string>
-    <string name="diplay_cancel_wait">Cancel waiting</string>
+    <string name="diplay_cancel_wait">Cancel connection</string>
     <string name="diplay_continue_connection">View progress</string>
-    <string name="diplay_continue_carplay">Resume CarPlay</string>
+    <string name="diplay_continue_carplay">Open CarPlay</string>
     <string name="diplay_disconnecting">Disconnecting…</string>
-    <string name="diplay_switch_phone">Switch phone</string>
+    <string name="diplay_switch_phone">Use another iPhone</string>
     <string name="diplay_switch_to_phone">Switch to %1$s</string>
     <string name="diplay_phone_current">Currently connected</string>
     <string name="diplay_phone_selected">Selected</string>
@@ -593,4 +593,7 @@
     <string name="geely_hud_trial_title">Geely HUD navigation trial</string>
     <string name="geely_hud_trial_toggle">Show phone navigation on HUD</string>
     <string name="geely_hud_trial_description">Enabled by default; manual OFF is remembered. Valid CarPlay navigation is sent directly to the HUD without checking factory navigation state.</string>
+    <string name="diplay_appearance">Appearance</string>
+    <string name="diplay_simple_mode">Simple mode</string>
+    <string name="diplay_simple_mode_description">Solid graphite surfaces without the glass material. Turn off for the glass look. Applies at once; the connection is kept.</string>
 </resources>

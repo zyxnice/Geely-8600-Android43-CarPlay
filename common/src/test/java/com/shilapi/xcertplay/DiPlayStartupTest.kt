@@ -316,7 +316,10 @@ class DiPlayStartupTest {
         shadowOf(replacement).setName("Other iPhone")
         shadowOf(adapter).setBondedDevices(setOf(current, replacement))
 
-        click(activity, R.string.diplay_switch_phone)
+        // B: the connected home changes phones from the .phone-row (更换) instead of a 换一台 iPhone action.
+        val phoneRow = views(activity.window.decorView).filterIsInstance<DiPlayPhoneRow>().single()
+        assertTrue(phoneRow.isShown)
+        assertTrue(phoneRow.performClick())
         val dialog = ShadowAlertDialog.getLatestAlertDialog()
         val buttons = views(dialog.window!!.decorView).filterIsInstance<Button>().toList()
         assertTrue(buttons.any { it.text.contains(activity.getString(R.string.diplay_phone_current)) })

@@ -105,7 +105,7 @@ class DiPlayActivity : ComponentActivity() {
     private var settingsCategory = DiPlaySettingsCategory.CONNECTION
     private var pageScroll: ScrollView? = null
     private var scrollKey: String? = null
-    private var geelyHudSwitch: Switch? = null
+    private var geelyHudSwitch: CompoundButton? = null
     private var geelyHudStatus: TextView? = null
     private var geelyHudSyncing = false
     private var pendingWireless = false
@@ -185,7 +185,10 @@ class DiPlayActivity : ComponentActivity() {
         handleWirelessRecovery()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (page != "home") navigateWhenBack()
+                val home = connectionView
+                if (page == "home" && home != null && home.diagnosticsVisible) home.closeDiagnostics()
+                else if (page == "home" && home != null && home.phonePickerVisible) render()   // same as the sheet's 取消
+                else if (page != "home") navigateWhenBack()
                 else { isEnabled = false; onBackPressedDispatcher.onBackPressed(); isEnabled = true }
             }
         })
@@ -248,7 +251,7 @@ class DiPlayActivity : ComponentActivity() {
         // entry that was armed while settings/the picker were open, so an old settings request can never
         // force projection after the user has explicitly routed the home window elsewhere.
         deferredCarPlayReentryArmed = false
-        page = intent.getStringExtra("page") ?: "home"; render()
+        page = intent.getStringExtra("page") ?: "home"; render(keepDiagnostics = false)
         handleWirelessRecovery()
     }
     override fun onSaveInstanceState(outState: Bundle) {
@@ -360,10 +363,17 @@ class DiPlayActivity : ComponentActivity() {
         addView(content, FrameLayout.LayoutParams(-1, -2))
     }
 
-    private fun render() {
+    /**
+     * @param keepDiagnostics a rebuild of the same home (configuration change such as day/night, return to
+     *   this Activity) keeps an open 诊断说明 and its full text, so the deferred entry keeps waiting for the
+     *   user's close. An explicit navigation (onNewIntent) passes false and shows a fresh home.
+     */
+    private fun render(keepDiagnostics: Boolean = true) {
         val newScrollKey = if (page == "settings") "settings:$settingsCategory" else page
         val scrollPosition = if (newScrollKey == scrollKey) pageScroll?.scrollY ?: 0 else 0
         scrollKey = newScrollKey
+        val openDiagnostics = connectionView?.takeIf { keepDiagnostics && page == "home" && it.diagnosticsVisible }
+        val openDiagnosticsText = openDiagnostics?.diagnosticsFullText
         connectionView = null
         renderedConnection = null
         geelyHudSwitch = null
@@ -372,32 +382,24 @@ class DiPlayActivity : ComponentActivity() {
         adbStatus = null
         hotspotToolsStatusView = null
 
-        val root = column().apply { setBackgroundColor(BG) }
-        root.addView(diPlayPageHeader(
+        val root = DiPlayScreenShell(this, diPlayPageHeader(
             connectionSelected = page == "home",
             settingsSelected = page != "home",
             onConnection = { openPage("home") },
             onSettings = { openPage("settings") },
             onCarHome = { startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)) },
-        ))
-        val body = if (page == "settings") {
-            settings()
-        } else {
-            val content = pageContent()
-            if (page != "home") setupError?.let { content.addView(label(it, 16, WARNING)) }
-            when (page) {
-                "connection" -> connectionSetup(content)
-                "about" -> about(content)
-                else -> {
-                    connectionView = DiPlayConnectionView(this, ::selectTransport).also {
-                        content.addView(it, LinearLayout.LayoutParams(-1, -2, 1f))
-                    }
-                }
+        )).apply { setBackgroundColor(BG) }
+        if (page == "home") {
+            pageScroll = null
+            connectionView = DiPlayConnectionView(this, ::selectTransport).also {
+                it.onDiagnosticsClosed = ::refreshStatus
+                root.setContent(it)
             }
-            pageScroll(content).also { pageScroll = it }
+        } else {
+            root.setContent(settings())
         }
-        root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
+        if (openDiagnostics != null) connectionView?.restoreDiagnostics(openDiagnosticsText)   // before re-evaluating entry
         if (scrollPosition > 0) pageScroll?.let { scroll -> scroll.post { scroll.scrollTo(0, scrollPosition) } }
         refreshStatus()
     }
@@ -433,66 +435,63 @@ class DiPlayActivity : ComponentActivity() {
         choosePhone()
     }
 
+    private var settingsHeading: String? = null
+
+    /**
+     * B settings: category sidebar + panel. "connection" / "about" are sub-pages of their category shown in
+     * the same panel with a back head. Every builder below keeps its keys, defaults and callbacks.
+     */
     private fun settings(): View {
-        val wide = diPlayLayoutWidth() >= 820
-        val configuration = resources.configuration
-        // A short viewport must be able to scroll past the categories even with enlarged text.
-        val pinCategories = wide || configuration.screenHeightDp / configuration.fontScale.coerceAtLeast(1f) >= 480
-        val content = pageContent()
-        val controls = if (pinCategories) column() else content
-        val categories = DiPlaySettingsCategory.entries
-        for (group in categories.chunked(if (wide) 1 else 2)) {
-            val buttons = row()
-            group.forEachIndexed { index, category ->
-                val style = if (settingsCategory == category) DiPlayButtonStyle.SELECTED else DiPlayButtonStyle.NORMAL
-                buttons.addView(
-                    diPlayButton(getString(category.title), style) {
-                        if (settingsCategory != category) {
-                            settingsCategory = category
-                            render()
-                        }
-                    }.apply {
-                        if (wide) {
-                            minimumHeight = dp(75)
-                            textSize = 22f
-                            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-                            setPadding(dp(20), dp(8), dp(20), dp(8))
-                        }
-                    },
-                    LinearLayout.LayoutParams(0, -2, 1f).apply {
-                        if (index > 0) marginStart = dp(8)
-                    },
-                )
+        val view = DiPlaySettingsView(this)
+        val glyphs = mapOf(
+            DiPlaySettingsCategory.CONNECTION to DiPlayGlyph.LINK,
+            DiPlaySettingsCategory.DISPLAY to DiPlayGlyph.DISPLAY,
+            DiPlaySettingsCategory.AUDIO to DiPlayGlyph.SOUND,
+            DiPlaySettingsCategory.NAVIGATION to DiPlayGlyph.HUD,
+            DiPlaySettingsCategory.ADVANCED to DiPlayGlyph.SLIDERS,
+        )
+        val shownCategory = when (page) {
+            "connection" -> DiPlaySettingsCategory.CONNECTION
+            "about" -> DiPlaySettingsCategory.ADVANCED
+            else -> settingsCategory
+        }
+        view.setCategories(DiPlaySettingsCategory.entries.map { category ->
+            DiPlaySettingsView.Category(getString(category.title), glyphs.getValue(category), category == shownCategory) {
+                if (settingsCategory != category || page != "settings") {
+                    settingsCategory = category
+                    page = "settings"
+                    render()
+                }
             }
-            controls.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        }
-        if (!pinCategories) content.addView(space(8))
-        when (settingsCategory) {
-            DiPlaySettingsCategory.CONNECTION -> connectionSettings(content)
-            DiPlaySettingsCategory.DISPLAY -> displaySettings(content)
-            DiPlaySettingsCategory.AUDIO -> audioSettings(content)
-            DiPlaySettingsCategory.NAVIGATION -> navigationSettings(content)
-            DiPlaySettingsCategory.ADVANCED -> advancedSettings(content)
-        }
-        val scroll = pageScroll(content).also { pageScroll = it }
-        if (!wide) {
-            if (!pinCategories) return scroll
-            val inset = dp(if (diPlayLayoutWidth() >= 620) 28 else 12)
-            controls.setPadding(inset, dp(12), inset, 0)
-            return column().apply {
-                addView(controls)
-                addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        })
+        val content = view.content
+        when (page) {
+            "connection" -> {
+                settingsHeading = getString(R.string.connection_setup)
+                view.setHeading(settingsHeading!!) { navigateWhenBack() }
+                setupError?.let { content.addView(diPlayNote(it, WARNING)) }
+                connectionSetup(content)
+            }
+            "about" -> {
+                settingsHeading = getString(R.string.about_diplay)
+                view.setHeading(settingsHeading!!) { navigateWhenBack() }
+                setupError?.let { content.addView(diPlayNote(it, WARNING)) }
+                about(content)
+            }
+            else -> {
+                settingsHeading = getString(settingsCategory.title)
+                view.setHeading(settingsHeading!!)
+                when (settingsCategory) {
+                    DiPlaySettingsCategory.CONNECTION -> connectionSettings(content)
+                    DiPlaySettingsCategory.DISPLAY -> displaySettings(content)
+                    DiPlaySettingsCategory.AUDIO -> audioSettings(content)
+                    DiPlaySettingsCategory.NAVIGATION -> navigationSettings(content)
+                    DiPlaySettingsCategory.ADVANCED -> advancedSettings(content)
+                }
             }
         }
-        return row().apply {
-            val sidebar = pageScroll(controls).apply {
-                setPadding(dp(28), dp(18), 0, dp(18))
-                clipToPadding = false
-            }
-            val sidebarWidth = (configuration.screenWidthDp * .24f).toInt().coerceIn(195, 460)
-            addView(sidebar, LinearLayout.LayoutParams(dp(sidebarWidth), -1))
-            addView(scroll, LinearLayout.LayoutParams(0, -1, 1f))
-        }
+        pageScroll = view.scroll
+        return view
     }
 
     private fun connectionSettings(content: LinearLayout) {
@@ -517,14 +516,22 @@ class DiPlayActivity : ComponentActivity() {
                 AirPlayPersistence.saveGeelyBluetoothConnectionEnabled(this, it)
                 refreshStatus()
             }
-            card.addView(diPlayButton(getString(R.string.open_connection_setup)) { openPage("connection") },
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+            // `button.row` navigation row inside the inset group (same callback)
+            card.addView(button(getString(R.string.open_connection_setup), false) { openPage("connection") }, matchButton())
         }
     }
 
     private fun displaySettings(content: LinearLayout) {
-        content.addView(label(getString(R.string.diplay_display_reconnect_hint),
-            15, MUTED).apply { setPadding(0, 0, 0, dp(12)) })
+        // 简洁模式 applies at once (every attached B screen follows the saved choice); no reconnect, no rebuild.
+        section(content, getString(R.string.diplay_appearance)) { card ->
+            toggle(card, getString(R.string.diplay_simple_mode), getString(R.string.diplay_simple_mode_description),
+                DiPlayPreferences.simpleMode(this), compact = true) { DiPlayPreferences.saveSimpleMode(this, it) }
+        }
+        // the reconnect note introduces 显示与性能 (as before): the group gap goes above the note, not the caption
+        content.addView(diPlayNote(getString(R.string.diplay_display_reconnect_hint), MUTED).apply {
+            setPadding(dp(8), dp(26), dp(8), dp(14))
+        })
+        val performanceCaption = content.childCount
         section(content, getString(R.string.display_and_performance), R.drawable.ic_dp_display) { card ->
             toggle(
                 card,
@@ -542,6 +549,7 @@ class DiPlayActivity : ComponentActivity() {
                 AirPlayPersistence.saveHideTopBar(this, it); AirPlayPersistence.saveHideBottomBar(this, it)
             }
         }
+        (content.getChildAt(performanceCaption).layoutParams as? LinearLayout.LayoutParams)?.topMargin = 0
     }
 
     private fun audioSettings(content: LinearLayout) {
@@ -797,14 +805,24 @@ class DiPlayActivity : ComponentActivity() {
             card.addView(button(getString(R.string.wireless_connection_help), false) { wirelessHelp() }, matchButton(10, 60))
         }
         section(content, getString(R.string.about), R.drawable.ic_dp_about) { card ->
-            card.addView(button(getString(R.string.about_diplay), false) { page = "about"; render() }, matchButton(0, 60))
+            // The approved top bar shows only "DiPlay"; the installed version stays one tap away here.
+            val about = DiPlayRow(this).apply {
+                bind(getString(R.string.about_diplay), getString(R.string.diplay_b_version, version()))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { page = "about"; render() }
+                addTrailing(glyphImage(DiPlayGlyph.CHEVRON_RIGHT, 22, 2.4f, DiPlayB.Label3),
+                    LinearLayout.LayoutParams(dp(22), dp(22)))
+            }
+            card.addView(about)
         }
         languageSettings(content)
     }
 
     private fun about(content: LinearLayout) {
-        content.addView(label(getString(R.string.diplay), 40, TEXT, true))
-        content.addView(label(getString(R.string.carplay_at_home_in_your_car), 20, MUTED).apply { setPadding(0, dp(8), 0, dp(24)) })
+        content.addView(diPlayNote(getString(R.string.carplay_at_home_in_your_car), MUTED).apply {
+            setPadding(dp(8), 0, dp(8), dp(14))
+        })
         section(content, "${getString(R.string.about_public_preview_prefix)}${version()}") { card ->
             card.addView(label(getString(R.string.an_independent_carplay_receiver_for_android_head_units_wir), 17, TEXT))
         }
@@ -945,9 +963,13 @@ class DiPlayActivity : ComponentActivity() {
             is CarHotspotActionResult.State -> {
                 val wasEnabled = carHotspotEnabledSnapshot
                 carHotspotEnabledSnapshot = outcome.state?.let { it == CarHotspotState.ENABLED }
-                if (wasEnabled != carHotspotEnabledSnapshot &&
-                    (page == "home" || page == "settings" || page == "connection")) {
-                    render()
+                if (wasEnabled != carHotspotEnabledSnapshot) {
+                    val home = connectionView.takeIf { page == "home" }
+                    // This result arrives at an arbitrary time (onResume's READ_STATE). On the home, update the
+                    // shown view in place (refreshStatus carries hotspotOff), so an open 诊断说明 / picker, its
+                    // full text and focus stay and the deferred entry keeps waiting for the user's close.
+                    if (home != null) refreshStatus()
+                    else if (page == "home" || page == "settings" || page == "connection") render()
                 }
             }
         }
@@ -1032,8 +1054,9 @@ class DiPlayActivity : ComponentActivity() {
     }
 
     private fun connectionSetup(content: LinearLayout) {
-        content.addView(label(getString(R.string.connection_setup), 34, TEXT, true))
-        content.addView(label(getString(R.string.set_up_once_your_details_stay_saved_for_the_next_drive_cha), 17, MUTED).apply { setPadding(0, dp(8), 0, dp(24)) })
+        content.addView(diPlayNote(getString(R.string.set_up_once_your_details_stay_saved_for_the_next_drive_cha), MUTED).apply {
+            setPadding(dp(8), 0, dp(8), dp(14))
+        })
         section(content, getString(R.string.s_1_choose_your_connection)) { card -> wirelessLinkControls(card) }
         section(content, getString(R.string.s_2_pair_your_iphone)) { card ->
             val geelyConnection = AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(this)
@@ -1631,10 +1654,10 @@ class DiPlayActivity : ComponentActivity() {
             .takeIf { DiPlayPreferences.phoneSelectedForTransport(this, geelyBluetooth) }
         val entries = phones.map { it.copy(name = it.name.trim().ifBlank { getString(R.string.paired_device) }) }
         val counts = entries.groupingBy { it.name }.eachCount()
-        val list = column().apply { setPadding(dp(20), dp(10), dp(20), dp(10)) }
+        val inline = connectionView?.takeIf { diPlayLayoutWidth() >= 1000 }
+        val list = column().apply { if (inline == null) setPadding(dp(20), dp(10), dp(20), dp(10)) }
         if (switching) list.addView(label(getString(R.string.diplay_switch_phone_hint), 16, TEXT)
-            .apply { setPadding(0, 0, 0, dp(12)) })
-        val inline = connectionView?.takeIf { diPlayLayoutWidth() >= 860 }
+            .apply { setPadding(dp(if (inline != null) 14 else 0), 0, 0, dp(12)) })
         val dialog = if (inline == null) {
             AlertDialog.Builder(this)
                 .setTitle(R.string.choose_your_iphone)
@@ -1656,11 +1679,11 @@ class DiPlayActivity : ComponentActivity() {
                 else -> name
             }
             val style = if (current || saved) DiPlayButtonStyle.SELECTED else DiPlayButtonStyle.NORMAL
-            val button = diPlayButton(title, style) {
+            val choose = choose@{
                 dialog?.dismiss()
                 if (inline != null) render()
                 if (CarPlayBackgroundSession.isStopping() ||
-                    AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(this) != geelyBluetooth) return@diPlayButton
+                    AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(this) != geelyBluetooth) return@choose
                 DiPlayPreferences.savePhone(this, phone.address, phone.name, geelyBluetooth)
                 render()
                 if (connectAfterSelection) {
@@ -1669,18 +1692,27 @@ class DiPlayActivity : ComponentActivity() {
                         openProjection(true)
                     } else connect(true)
                 }
-            }.apply {
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                if (inline != null) {
-                    textSize = 23f
-                    minimumHeight = dp(68)
+            }
+            if (inline != null) {
+                // B sheet row: name + its real relation to this head unit as the sub line
+                val sub = when {
+                    current -> getString(R.string.diplay_phone_current)
+                    switching -> getString(R.string.diplay_switch_to_phone, name)
+                    saved -> getString(R.string.diplay_phone_selected)
+                    else -> getString(R.string.diplay_b_pick_sub_paired)
                 }
+                list.addView(DiPlayPickRow(this, name, sub, current || saved) { choose() },
+                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
+                continue
+            }
+            val button = diPlayButton(title, style) { choose() }.apply {
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
             }
             list.addView(button, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
         if (inline == null) dialog?.show()
         else inline.showPhonePicker(
-            pageScroll(list),
+            list,
             onCancel = ::render,
             onPair = {
                 render()
@@ -1967,13 +1999,13 @@ class DiPlayActivity : ComponentActivity() {
     )
 
     /**
-     * Deferred-entry coordinator. While settings or the phone picker overlay an active session, arm
+     * Deferred-entry coordinator. While settings, the phone picker or 诊断说明 overlay an active session, arm
      * and wait. Once they close (back on the plain home) and the CURRENT session is genuinely video
      * ready, enter CarPlay exactly once. A stopped/stopping session disarms. Called from refreshStatus.
      */
     private fun updateDeferredCarPlayReentry() {
         val liveSession = CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isStopping()
-        val overlayOpen = page == "settings" || connectionView?.phonePickerVisible == true
+        val overlayOpen = page == "settings" || connectionView?.overlayOpen == true   // picker or 诊断说明
         val currentSession = CarPlayBackgroundSession.sessionToken()
         when (DeferredReentry.decide(
             liveSession = liveSession,
@@ -2041,11 +2073,20 @@ class DiPlayActivity : ComponentActivity() {
         val status = getString(when (phase) {
             HomePhase.READY -> R.string.diplay_disconnected
             HomePhase.PREPARING -> R.string.preparing_mfi_authentication
-            HomePhase.FAILED -> R.string.setup_needs_attention
+            HomePhase.FAILED -> R.string.diplay_connection_failed
             HomePhase.CONNECTING -> R.string.connecting_to_your_iphone
             HomePhase.CONNECTED -> R.string.carplay_connected
             HomePhase.DISCONNECTING -> R.string.diplay_disconnecting
         })
+        val wireless = state.wireless ?: preferredWireless
+        // The phone row replaces the base actions that chose a phone: 选择 iPhone (READY / FAILED, either
+        // transport) and 换一台 iPhone (CONNECTING / CONNECTED, wireless only). Same callback.
+        val phone = when (phase) {
+            HomePhase.READY, HomePhase.FAILED -> DiPlayHomeModel.Phone(state.phone, ::chooseHomePhone)
+            HomePhase.CONNECTING, HomePhase.CONNECTED ->
+                if (state.wireless == true) DiPlayHomeModel.Phone(state.phone, ::chooseHomePhone) else null
+            else -> null
+        }
         val actions = buildList {
             when (phase) {
                 HomePhase.CONNECTED, HomePhase.CONNECTING -> {
@@ -2055,43 +2096,60 @@ class DiPlayActivity : ComponentActivity() {
                     add(DiPlayConnectionView.Action(resumeTitle, DiPlayButtonStyle.PRIMARY) {
                         openProjection(state.wireless ?: AirPlayPersistence.loadWirelessEnabled(this@DiPlayActivity))
                     })
-                    if (state.wireless == true) {
-                        add(DiPlayConnectionView.Action(R.string.diplay_switch_phone, click = ::chooseHomePhone))
-                    }
-                    add(DiPlayConnectionView.Action(R.string.disconnect, DiPlayButtonStyle.DISCONNECT, ::disconnectFromHome))
+                    add(DiPlayConnectionView.Action(R.string.disconnect, DiPlayButtonStyle.DISCONNECT, click = ::disconnectFromHome))
                 }
                 HomePhase.READY -> {
                     if (state.hotspotOff) {
-                        add(DiPlayConnectionView.Action(R.string.open_car_hotspot_settings, DiPlayButtonStyle.PRIMARY, ::openCarWifiSettings))
+                        add(DiPlayConnectionView.Action(R.string.open_car_hotspot_settings, DiPlayButtonStyle.PRIMARY,
+                            click = ::openCarWifiSettings))
                     } else {
                         add(DiPlayConnectionView.Action(R.string.diplay_connect_action, DiPlayButtonStyle.PRIMARY) {
                             connect(preferredWireless)
                         })
                     }
-                    add(DiPlayConnectionView.Action(R.string.choose_iphone, click = ::chooseHomePhone))
                 }
-                HomePhase.FAILED ->
-                    add(DiPlayConnectionView.Action(R.string.choose_iphone, click = ::chooseHomePhone))
+                HomePhase.FAILED -> Unit
                 HomePhase.PREPARING -> if (state.queued) {
                     add(DiPlayConnectionView.Action(R.string.cancel, click = ::disconnectFromHome))
                 } else Unit
                 HomePhase.DISCONNECTING -> Unit
             }
         }
-        val tone = when {
-            phase == HomePhase.CONNECTED -> Color.rgb(166, 238, 197)
-            phase == HomePhase.FAILED || hotspotOff -> WARNING
-            else -> MUTED
+        val homeState = when (phase) {
+            HomePhase.CONNECTED -> DiPlayHomeState.CONNECTED
+            HomePhase.CONNECTING -> DiPlayHomeState.CONNECTING
+            HomePhase.FAILED -> DiPlayHomeState.FAILED
+            // DISCONNECTING has no B state: neutral (no "connecting" rings), the pill says 正在断开…
+            else -> DiPlayHomeState.IDLE
         }
         val title = when {
-            hotspotOff -> getString(R.string.diplay_car_hotspot_off)
-            state.phone != null -> state.phone
-            phase == HomePhase.CONNECTED -> "iPhone"
-            phase == HomePhase.READY -> getString(R.string.connect_phone)
-            else -> null
+            state.hotspotOff -> getString(R.string.diplay_car_hotspot_off)
+            phase == HomePhase.CONNECTED -> getString(R.string.diplay_b_title_connected)
+            phase == HomePhase.CONNECTING -> getString(R.string.diplay_b_title_connecting)
+            // FAILED here is a setup/authentication error (setupError), not a failed connection
+            phase == HomePhase.FAILED -> getString(R.string.setup_needs_attention)
+            // the pill already says 正在断开…; as before, the title names the phone being disconnected
+            phase == HomePhase.DISCONNECTING -> state.phone ?: "iPhone"
+            else -> getString(R.string.diplay_b_title_idle)
         }
-        view.show(state.wireless, status, title, state.guidance, tone, actions,
-            transportEnabled = phase != HomePhase.FAILED && phase != HomePhase.DISCONNECTING)
+        val body = when (phase) {
+            HomePhase.READY, HomePhase.PREPARING -> if (state.hotspotOff) state.guidance
+                else getString(if (wireless) R.string.diplay_b_body_idle_wifi else R.string.diplay_b_body_idle_usb)
+            else -> state.guidance
+        }
+        view.show(DiPlayHomeModel(
+            state = homeState,
+            wireless = state.wireless ?: preferredWireless,
+            status = status,
+            title = title,
+            body = body,
+            phone = phone,
+            actions = actions,
+            // This window has no per-stage status, so it never invents a step position.
+            steps = null,
+            transportEnabled = phase == HomePhase.READY || phase == HomePhase.PREPARING,
+            showDiagnostics = phase != HomePhase.CONNECTED,
+        ))
     }
     private fun reportFileName() = "DiPlay-诊断报告-${SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date())}.txt"
 
@@ -2243,10 +2301,6 @@ class DiPlayActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) imageTintList = ColorStateList.valueOf(color)
     }
 
-    private fun Switch.tintButtonCompat(color: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) buttonTintList = ColorStateList.valueOf(color)
-    }
-
     private fun paintChannel(index: Int, selected: Boolean) {
         val target = channelButtons.getOrNull(index) ?: return
         target.isSelected = selected
@@ -2305,17 +2359,20 @@ class DiPlayActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * One inset group of the B settings list. A caption names the group unless it simply repeats the
+     * panel heading (first group of a category); [icon] belonged to the old card heading and is unused.
+     */
+    @Suppress("UNUSED_PARAMETER")
     private fun section(parent: LinearLayout, title: String, icon: Int? = null, build: (LinearLayout) -> Unit) {
+        val first = (0 until parent.childCount).none { parent.getChildAt(it) is DiPlayGroup }
+        if (!(first && title == settingsHeading)) {
+            parent.addView(diPlayGroupCaption(title).apply { tag = SECTION_CAPTION },
+                LinearLayout.LayoutParams(-1, -2).apply { if (!first) topMargin = dp(26) })
+        }
         val card = card()
-        val heading = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(16)) }
-        if (icon != null) heading.addView(ImageView(this).apply {
-            setImageResource(icon); tintCompat(ACCENT)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(dp(28), dp(28)).apply { marginEnd = dp(12) })
-        heading.addView(label(title, 22, TEXT, true), LinearLayout.LayoutParams(0, -2, 1f))
-        card.addView(heading)
         build(card)
-        parent.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(18) })
+        parent.addView(card, LinearLayout.LayoutParams(-1, -2))
     }
     private fun geelyPerformanceControls(card: LinearLayout) {
         val settings = com.shilapi.xcertplay.compat.GeelyMediaPerformance
@@ -2335,7 +2392,7 @@ class DiPlayActivity : ComponentActivity() {
         }
         if (options.stage == "C") {
             var queueEnabled = options.videoQueue
-            lateinit var recoverySwitch: Switch
+            lateinit var recoverySwitch: CompoundButton
             toggle(card, "画面接收优化（实验）", "限制画面积压，关闭可对照原版接收方式。$nextConnection", options.videoQueue) {
                 queueEnabled = it
                 settings.save(this, settings.VIDEO_QUEUE, it)
@@ -2354,55 +2411,55 @@ class DiPlayActivity : ComponentActivity() {
         title: String,
         description: String,
         value: Boolean,
-        compact: Boolean = false,
+        @Suppress("UNUSED_PARAMETER") compact: Boolean = false,
         save: (Boolean) -> Unit,
-    ): Switch {
-        val inset = dp(if (compact) 4 else 12)
-        val line = row().apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, inset, 0, inset) }
-        val text = column(); text.addView(label(title, 18, TEXT, true)); text.addView(label(description, 14, MUTED).apply { setPadding(0, dp(6), dp(16), 0) })
-        line.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
-        val control = Switch(this).apply {
+    ): CompoundButton {
+        val line = DiPlayRow(this).apply { bind(title, description) }
+        val control = DiPlaySwitch(this).apply {
             contentDescription = title
             isChecked = value
-            minHeight = dp(56)
-            if (compact) styleConnectionSwitch(this) else tintButtonCompat(ACCENT)
             setOnCheckedChangeListener { _, checked -> save(checked) }
         }
-        line.addView(control)
+        line.addTrailing(control)
+        // the whole row is the target, as an iOS settings row
+        line.label.setOnClickListener { if (control.isEnabled) control.performClick() }
+        line.desc.setOnClickListener { if (control.isEnabled) control.performClick() }
         parent.addView(line)
-        if (compact) {
-            text.setOnClickListener { if (control.isEnabled) control.performClick() }
-            parent.addView(View(this).apply { setBackgroundColor(BORDER) }, LinearLayout.LayoutParams(-1, dp(1)))
-        }
         return control
     }
 
-    private fun styleConnectionSwitch(control: Switch) {
-        fun track(color: Int) = GradientDrawable().apply {
-            setColor(color)
-            cornerRadius = dp(16).toFloat()
-            setSize(dp(64), dp(32))
-        }
-        fun thumb(color: Int) = InsetDrawable(GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(color)
-            setSize(dp(24), dp(24))
-        }, dp(4))
-        control.textOn = ""
-        control.textOff = ""
-        control.switchMinWidth = dp(64)
-        control.thumbDrawable = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_checked), thumb(Color.rgb(23, 60, 61)))
-            addState(intArrayOf(), thumb(TEXT))
-        }
-        control.trackDrawable = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_checked), track(ACCENT))
-            addState(intArrayOf(), track(BORDER))
-        }
-    }
-
+    /**
+     * Choice row: a segmented control when the options are few and short (as the approved 分辨率/帧率/
+     * 音乐缓冲), otherwise a value row opening the same single-choice dialog. Saving, the reconnect
+     * confirmation for a live session and the reconnect itself are unchanged.
+     */
     private fun choice(parent: LinearLayout, title: String, options: List<String>, current: Int, reconnects: Boolean = true, save: (Int) -> Unit) {
         var selection = current
+        val short = options.map { it.substringBefore(" · ").trim() }
+        val qualifier = { index: Int -> options[index].substringAfter(" · ", "").trim().ifEmpty { null } }
+        val segmented = options.size in 2..3 && short.all { it.length <= 10 } &&
+            diPlayLayoutWidth() >= 1000
+        if (segmented) {
+            val line = DiPlayRow(this).apply { bind(title, qualifier(selection)) }
+            lateinit var control: DiPlaySegmented
+            control = DiPlaySegmented(this, short, selection) { index ->
+                fun apply() {
+                    selection = index
+                    control.select(index)
+                    save(index)
+                    line.bind(title, qualifier(index))
+                    if (reconnects && CarPlayBackgroundSession.hasSession()) connect(AirPlayPersistence.loadWirelessEnabled(this))
+                }
+                if (reconnects && CarPlayBackgroundSession.hasSession()) {
+                    AlertDialog.Builder(this).setTitle(title).setMessage(options[index])
+                        .setPositiveButton(getString(R.string.apply_and_reconnect)) { _, _ -> apply() }
+                        .setNegativeButton(getString(R.string.cancel), null).show()
+                } else apply()
+            }.apply { contentDescription = title }
+            line.addTrailing(control)
+            parent.addView(line)
+            return
+        }
         val button = button("$title · ${options[selection]}", false) {}
         button.setOnClickListener {
             var pendingSelection = selection
@@ -2419,9 +2476,9 @@ class DiPlayActivity : ComponentActivity() {
                     }
                 }.setNegativeButton(getString(R.string.cancel), null).show()
         }
-        parent.addView(button, matchButton(0, 60)); parent.addView(space(12))
+        parent.addView(button, matchButton(0, 60))
     }
-    private fun card() = column().apply { background = rounded(SURFACE, BORDER); setPadding(dp(24), dp(24), dp(24), dp(24)) }
+    private fun card(): LinearLayout = DiPlayGroup(this)
     private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; layoutParams = LinearLayout.LayoutParams(-1, -2) }
     private fun row() = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = LinearLayout.LayoutParams(-1, -2) }
     private var TextView.trackedSpacing: Float
@@ -2433,24 +2490,27 @@ class DiPlayActivity : ComponentActivity() {
         } else {
             content
         }
-    private fun label(value: String, size: Int, color: Int, bold: Boolean = false) = TextView(this).apply {
-        text = value; textSize = size.toFloat(); setTextColor(color); gravity = Gravity.CENTER_VERTICAL
-        typeface = if (bold) Typeface.create("sans-serif-medium", Typeface.NORMAL) else Typeface.create("sans-serif", Typeface.NORMAL)
-        setLineSpacing(dp(3).toFloat(), 1f)
-    }
-    private fun button(title: String, primary: Boolean, click: () -> Unit) = Button(this).apply {
-        text = title; isAllCaps = false; textSize = 18f; setTextColor(if (primary) BG else TEXT)
-        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-        background = ripple(rounded(if (primary) ACCENT else SURFACE, if (primary) ACCENT else BORDER))
-        setPadding(dp(16), 0, dp(16), 0); minHeight = dp(56)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) stateListAnimator = null
+    /** Old card labels: sub-headings become 25/600 row titles, the rest `.row-desc`-style notes. */
+    private fun label(value: String, size: Int, color: Int, bold: Boolean = false): TextView =
+        if (bold && size >= 20) bText(value, 25f, 600, DiPlayB.Label, 1.3f).apply {
+            setPadding(0, dp(22), dp(20), dp(8))
+        } else diPlayNote(value, when (color) {
+            WARNING -> WARNING
+            TEXT -> DiPlayB.Label
+            else -> DiPlayB.Label2
+        })
+    /** Old full-width buttons become `button.row` navigation rows; [primary] keeps a blue label. */
+    private fun button(title: String, primary: Boolean, click: () -> Unit): Button = DiPlayNavRow(this, primary).apply {
+        text = title
         setOnClickListener { click() }
     }
     private fun rounded(color: Int, stroke: Int) = GradientDrawable().apply { setColor(color); cornerRadius = dp(20).toFloat(); setStroke(dp(1), stroke) }
-    private fun matchButton(top: Int = 0, height: Int = 68) = LinearLayout.LayoutParams(
-        -1, if (resources.configuration.fontScale > 1.15f) -2 else dp(height),
-    ).apply { topMargin = dp(top) }
-    private fun space(height: Int) = View(this).apply { layoutParams = LinearLayout.LayoutParams(1, dp(height)) }
+    @Suppress("UNUSED_PARAMETER")
+    private fun matchButton(top: Int = 0, height: Int = 68) = LinearLayout.LayoutParams(-1, -2)
+    private fun space(height: Int) = View(this).apply {
+        tag = DiPlayGroup.SPACER
+        layoutParams = LinearLayout.LayoutParams(1, dp(height))
+    }
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
     companion object {
         private val hotspotOperationBusy = AtomicBoolean(false)
@@ -2471,6 +2531,7 @@ class DiPlayActivity : ComponentActivity() {
         private val ACCENT = DiPlayAccent
         private val TEXT = DiPlayText
         private val MUTED = DiPlayMuted
-        private val WARNING = Color.rgb(255, 196, 128)
+        private val WARNING = DiPlayB.OrangeText
+        private const val SECTION_CAPTION = "diplay-section-caption"
     }
 }

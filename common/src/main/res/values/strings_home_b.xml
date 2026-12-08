@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copy of the approved mac-b-refined home (app.js STATES / DIAG). zh-CN is the approved wording. -->
+<resources>
+    <string name="diplay_b_title_idle">Connect iPhone to use CarPlay</string>
+    <string name="diplay_b_body_idle_wifi">Turn on Wi-Fi and Bluetooth on your iPhone, bring it into the car, then tap “Start connecting”.</string>
+    <string name="diplay_b_body_idle_usb">Connect your iPhone to the car’s USB port with a data cable, then tap “Start connecting”.</string>
+    <string name="diplay_b_title_connecting">Connecting to iPhone</string>
+    <string name="diplay_b_title_unlock">Unlock your iPhone and allow CarPlay</string>
+    <string name="diplay_b_body_unlock">Tap “Allow” when your iPhone asks. If you don’t see a prompt, unlock your iPhone first.</string>
+    <string name="diplay_b_status_unlock">Waiting for iPhone</string>
+    <string name="diplay_b_title_failed">Couldn’t connect to this iPhone</string>
+    <string name="diplay_b_status_failed">Not connected</string>
+    <string name="diplay_b_title_connected">CarPlay is ready</string>
+    <string name="diplay_b_title_empty">Add an iPhone first</string>
+    <string name="diplay_b_body_empty">Pair your iPhone in the car’s Bluetooth settings, then come back here to choose it.</string>
+    <string name="diplay_b_status_empty">No paired iPhone</string>
+    <string name="diplay_b_add_phone">Car Bluetooth</string>
+    <string name="diplay_b_diagnostics">Troubleshooting</string>
+    <string name="diplay_b_change">Change</string>
+    <string name="diplay_b_choose">Choose</string>
+    <string name="diplay_b_phone_none">No iPhone selected</string>
+    <string name="diplay_b_phone_row_a11y">Current iPhone: %1$s. Change</string>
+    <string name="diplay_b_back">Back</string>
+    <string name="diplay_b_step_discover">Find iPhone</string>
+    <string name="diplay_b_step_wireless">Wireless connection</string>
+    <string name="diplay_b_step_usb">USB connection</string>
+    <string name="diplay_b_step_carplay">Start CarPlay</string>
+    <string name="diplay_b_step_pair">Pair in car Bluetooth</string>
+    <string name="diplay_b_step_choose">Choose it in DiPlay</string>
+    <string name="diplay_b_step_done">Done</string>
+    <string name="diplay_b_step_active">In progress</string>
+    <string name="diplay_b_step_todo">Not started</string>
+    <string name="diplay_b_step_wait">Waiting</string>
+    <string name="diplay_b_step_fail">Not finished</string>
+    <string name="diplay_b_steps_label">Connection progress</string>
+    <string name="diplay_b_diag_usb_title">USB connection</string>
+    <string name="diplay_b_diag_usb_body">Use a cable that supports data and the head unit’s data USB port.</string>
+    <string name="diplay_b_diag_wifi_title">Wireless connection</string>
+    <string name="diplay_b_diag_wifi_body">Turn on Wi-Fi and Bluetooth on the iPhone. The first time, confirm pairing on the iPhone.</string>
+    <string name="diplay_b_diag_phone_title">Choosing a phone</string>
+    <string name="diplay_b_diag_phone_body">Pair in the car’s Bluetooth settings first, then come back to DiPlay and choose the paired iPhone.</string>
+    <string name="diplay_b_diag_retry_title">Still not connecting</string>
+    <string name="diplay_b_diag_retry_body">Restart the iPhone and try again. If it keeps happening, note the time and contact support.</string>
+    <string name="diplay_b_dg_idle">iPhone is not connected yet; it will use %1$s</string>
+    <string name="diplay_b_dg_connecting">iPhone is connecting over %1$s</string>
+    <string name="diplay_b_dg_unlock">Waiting for the iPhone to unlock and allow</string>
+    <string name="diplay_b_dg_failed">The %1$s connection with the iPhone did not succeed</string>
+    <string name="diplay_b_dg_connected">iPhone is connected over %1$s</string>
+    <string name="diplay_b_dg_empty">No paired iPhone yet</string>
+    <string name="diplay_b_toast_cancelled">Connection cancelled</string>
+    <string name="diplay_b_toast_disconnected">Disconnected</string>
+    <string name="diplay_b_toast_selected">Selected %1$s</string>
+    <string name="diplay_b_picker_reload">Read again</string>
+    <string name="diplay_b_pick_sub_paired">Paired</string>
+    <string name="diplay_b_version">Version %1$s</string>
+    <string name="diplay_b_more">More</string>
+</resources>

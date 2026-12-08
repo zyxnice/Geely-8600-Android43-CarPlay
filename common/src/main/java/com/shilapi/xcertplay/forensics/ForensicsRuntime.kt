@@ -130,11 +130,15 @@ class ForensicsRuntime private constructor(
         worker?.let(LockSupport::unpark)
         try { done.await(2, TimeUnit.SECONDS) }
         catch (error: InterruptedException) {
-            synchronized(gate) { abandoned = true }
-            // A delivered result also remains registered until the disk worker revokes it.
-            result?.let { output -> diskRequests.offer { runCatching { output.stream.close() } }; worker?.let(LockSupport::unpark) }
-            Thread.currentThread().interrupt()
-            throw IOException("diagnostic_admission_interrupted", error)
+            val delivered = synchronized(gate) { abandoned = true; result }
+            // This caller is guaranteed to be a background report thread. Necessary close cannot
+            // be submitted to the bounded business queue: it may already be full. If delivery has
+            // not happened, the worker observes abandoned and closes its output instead.
+            val failure = IOException("diagnostic_admission_interrupted", error)
+            try { delivered?.stream?.close() }
+            catch (closeError: Throwable) { Log.w(TAG, "interrupted report close unconfirmed; adapter retains debt generation=$generation", closeError) }
+            finally { Thread.currentThread().interrupt() }
+            throw failure
         }
         synchronized(gate) {
             result?.let { return it }

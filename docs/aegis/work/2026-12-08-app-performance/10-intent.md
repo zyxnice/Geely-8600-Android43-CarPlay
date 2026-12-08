@@ -132,3 +132,9 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 ## S8质量复核：公开BLOCKED时的同步重入
 
 根因假设：初次waitfalse把blockClose通知先发出，observer可在UI任务执行前资源已完整成功时同步recheck/completeStop(true)，抢先复活原超时stop续程。先按三条真实Host路径（disconnect/restart/shutdown）、真实location latch、实际onStart observer及暂停UI时序RED；最小修复应在同一PendingClose状态转换内先将原失败批次以false结束，再公开可触发recheck的通知，并守住回调重入仍看到阻断态。不放宽Controller最终结果，不新增owner。
+
+## S9取消清理与启动重放独立复核
+
+根因假设（取消）：报告result已交付、worker在真实Store扫描阻塞期间，32个audio业务请求填满队列；中断caller后其cleanup offer失败被忽略，已登记writer无调用方直到stop。真实临时文件/Store/consumer回调RED为writers=1。Decision: code-change，后台caller直接关闭已交付输出，不把必要关闭放进可拒绝队列；未交付沿abandoned握手在worker关闭，close失败原债务仍可见。
+
+根因假设（StartupRace）：基线RUNNING只表示setUp完成而非front consumer barrier；本轮loop先做请求/状态扫描扩大旧测试立即断言重放的窗口，Windows稳定RED、Mac调度下通过。保留RUNNING语义；loop先消费缓冲事实，setup末首次budget sample后下一采样延后5秒；测试等待实际earlySignalsReplayed条件，原bundle/probe/丢失内容断言全部保留。此项独立commit，不引入固定sleep或放宽断言。

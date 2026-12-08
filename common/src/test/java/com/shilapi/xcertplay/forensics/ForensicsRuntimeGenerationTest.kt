@@ -6,6 +6,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -107,8 +108,12 @@ class ForensicsRuntimeGenerationTest {
         assertTrue(entered.await(5,TimeUnit.SECONDS))
         val returned = CountDownLatch(1)
         val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val delivered = CountDownLatch(1)
+        val provider = runtime.audioCaptureProvider()
         val setup = pool.submit<com.shilapi.xcertplay.airplay.AudioPacketCapture> {
-            com.shilapi.xcertplay.airplay.AudioPacketCapture(audio,100,provider=runtime.audioCaptureProvider()).also { returned.countDown() }
+            com.shilapi.xcertplay.airplay.AudioPacketCapture(audio,100,provider=com.shilapi.xcertplay.airplay.AudioCaptureOutputProvider { dir,type,audioType,bytes,ready ->
+                provider.request(dir,type,audioType,bytes) { output -> try { ready(output) } finally { delivered.countDown() } }
+            }).also { returned.countDown() }
         }
         try {
             assertTrue("real capture construction in onAudio must not wait for disk before listen/SETUP response",returned.await(500,TimeUnit.MILLISECONDS))
@@ -116,7 +121,8 @@ class ForensicsRuntimeGenerationTest {
             capture.record(byteArrayOf(1),null,null,null) // no buffered packets before admission
             capture.close() // late readiness must close rather than resurrect this capture
             release.countDown()
-            await { queue.isEmpty() && adapter.describe().contains("writers=0") }
+            assertTrue("late ready callback really finished",delivered.await(5,TimeUnit.SECONDS))
+            assertTrue(adapter.describe().contains("writers=0"))
         } finally {
             release.countDown()
             runCatching { setup.get(4,TimeUnit.SECONDS).close() }
@@ -164,6 +170,50 @@ class ForensicsRuntimeGenerationTest {
             await { adapter.describe().contains("writers=0") }
         } finally {
             release.countDown();ForensicsRuntime.stop();await { !ForensicsRuntime.ownerPresent() };directory.deleteRecursively()
+        }
+    }
+
+    @Test fun interruptedDeliveredReportClosesEvenWhenBusinessRequestQueueIsFull() {
+        val runtime = ForensicsRuntime.start(app)!!
+        await { runtime.startupStatus == "RUNNING" }
+        val directory = java.nio.file.Files.createTempDirectory("report-interrupted").toFile().canonicalFile
+        val audio = File(directory,"audio")
+        val store = runtime.storeForTest!!
+        val blockNextScan = java.util.concurrent.atomic.AtomicBoolean(false)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val producerField = ForensicsStore::class.java.getDeclaredField("producers").apply { isAccessible=true }
+        @Suppress("UNCHECKED_CAST") val existing = producerField.get(store) as List<ExternalProducer>
+        producerField.set(store,existing + ExternalProducer("interrupt-history",listOf(directory),{0L},"controlled_actual",{ block ->
+            if (blockNextScan.get()) { entered.countDown();release.await(5,TimeUnit.SECONDS) }
+            LegacyProducers.strictSize(directory,block)
+        }))
+        val adapter = ExternalDiagnosticOutputs(store,listOf(audio),directory,{ FreeSpace { Long.MAX_VALUE/4 } },openFile = { file ->
+            java.io.FileOutputStream(file).also { blockNextScan.set(true) }
+        })
+        ForensicsRuntime::class.java.getDeclaredField("externalOutputs").apply { isAccessible=true }.set(runtime,adapter)
+        var failed: Throwable? = null
+        val caller = Thread { try { runtime.openReport("${LegacyProducers.REPORT_PREFIX}cancel.txt",32) } catch (error: Throwable) { failed=error } }
+        val finished = CountDownLatch(32)
+        try {
+            caller.start()
+            assertTrue("result delivered before worker enters refresh scan",entered.await(5,TimeUnit.SECONDS))
+            repeat(32) { runtime.audioCaptureProvider().request(audio,100,"queued-$it",64) { out -> try { out?.stream?.close() } finally { finished.countDown() } } }
+            caller.interrupt()
+            // Old cleanup returns with the writer leaked; fixed close waits for the Store scan lock.
+            // Observe that handling began before freeing a slot, without a scheduling sleep.
+            await { !caller.isAlive || caller.state == Thread.State.BLOCKED }
+            release.countDown()
+            caller.join(5000)
+            assertFalse(caller.isAlive)
+            assertTrue(failed is java.io.IOException)
+            assertTrue(finished.await(5,TimeUnit.SECONDS))
+            assertTrue("delivered report has no abandoned registered writer: ${adapter.describe()}",adapter.describe().contains("writers=0"))
+        } finally {
+            release.countDown();caller.join(5000)
+            adapter.revokeAll();ForensicsRuntime.stop();await { !ForensicsRuntime.ownerPresent() }
+            producerField.set(store,existing)
+            directory.deleteRecursively()
         }
     }
 

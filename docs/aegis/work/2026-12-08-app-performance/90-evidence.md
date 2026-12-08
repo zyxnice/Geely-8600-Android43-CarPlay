@@ -177,3 +177,7 @@ P2 锁内 TRACE、P3 Media3/语言裁剪、P4 缓存键、诊断预算收口、�
 - 最小修复在BackgroundSession.blockClose：先设置原PendingClose BLOCKED，再false结束失败stop批次与直接完成，最后changed通知。回调重入stop已看到BLOCKED且得到false；observer随后可确认原Controller成功回idle，但不能复活旧批次。最终失败/executor超时仍保门，没有修改clear/store或资源租约。
 - 新鲜完整Mac回归：common549项，0失败36跳过；D1 15/15。shared962项仅2个已知Mac dalvik_cache_alias失败、4跳过；未放宽路径安全。mobile:lintGeelyUsb通过。命令/结果原件task/output/final-full-modules.log、final-full-modules-results.zip。全命令因shared两项失败返回失败，不能称整套命令成功。
 - 仍待Windows最终全量/API18/签名/包体、独立质量/S9取消边界复验与真实H53验收。root另在Windows调查StartupRace的运行时发布/重放时序；本次Mac该类全过，不代替其独立证据。
+
+## S9最终取消边界
+
+满队列+result交付后中断的真实RED为writers=1 promised=8192（report-interrupt-red.log/xml），没有因暂时无写而当作已关闭。后台报告caller直接关闭已交付output，不向可拒绝业务队列提交必要close；未交付由abandoned握手在worker关闭。close失败记录原异常并保原adapter债务；不直接使用API19 Throwable.addSuppressed，保持API18引用边界。忙worker/满队列回归用真实consumer完成latch，避免poll后open前的queue-empty空窗。RuntimeGeneration9 + adapter15，共24项GREEN（report-interrupt-green.log），最终全量仍复跑。

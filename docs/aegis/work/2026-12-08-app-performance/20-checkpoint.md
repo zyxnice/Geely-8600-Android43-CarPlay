@@ -1,0 +1,48 @@
+# 进度与续接
+
+更新时间：2026-12-08（第一批）。分支 `codex/app-performance-20261208`，基线 `166e9b3`。未 push，未联系车机，未构建 APK。
+
+## 已提交切片
+
+| commit | 切片 | 内容 |
+|---|---|---|
+| f85659b | S0 | 需求/架构/计划（10-intent） |
+| 29fef02 | S1 | D1 复现测试（生产路径，死局成立） |
+| 621a999 | S3a | 会话日志轮转改 rename 级联 + 真实类测试 |
+| a9ddff3 | S4 | 玻璃 light 模糊去掉全尺寸定点临时数组 + 逐字节等价测试 |
+| 4107ee8 | S6（部分） | Picnic 三个数据文件对所有 geelyUsb 包排除 |
+| 18e3ce6 | S9（部分） | `scripts/geely-perf-51.init.gradle`（51 / 1.2.18-PERF） |
+| 895446f | — | 90-evidence 首批证据 |
+| 本次 | S2 | D1 交互方案 + 590/720 原型用例；本文件 |
+
+## 当前状态
+
+- D1：已复现；交互方案和原型已出，**等待 Windows Gate1 视觉审核**。业务未接入，复现测试里的 DEAD END 断言仍然成立（缺陷仍在）。Gate1 为实现者自查之外的独立审核，尚未执行。
+- P1：轮转已改。音频线程和主线程剩余同步写未改（见 90-evidence）。
+- P4：light 模糊已改。缓存键未动。
+- P3：Picnic 已改构建定义，中间产物已核对。Media3、语言裁剪未做。
+- P2、诊断预算收口、四项新增调查：未开始。
+
+## 本批实际跑过的测试（Mac，主机）
+
+- `UncleanTeardownDeadEndReproTest` 3、`SessionLogRotationTest` 8、`AsyncDiagnosticLogTest` 2、`CarPlayCloseGateTest` 2：通过。
+- `DiPlayGlass*` 13 个类（含新 `DiPlayGlassBlurEquivalenceTest` 4）：通过，`DiPlayGlassCancelProbe` 2 项按设计跳过。
+- `DiPlayNativeRenderCapture`：设置 `DIPLAY_RENDER_OUT` 时 11 项选中用例通过并出图；不设置时整类跳过。
+- `:mobile:mergeGeelyUsbJavaResource`、`:mobile:help`（含 51 init script）：成功。
+- **没有跑**：完整 `:shared:testDebugUnitTest`、完整 `:common:testDebugUnitTest`、lint、`assemble`。shared 两项 `/var` 旧失败未核对。
+
+## 下一步（按顺序）
+
+1. 跑完整 common/shared 单测，与基线核对 shared 两项旧失败。
+2. S7 四项新增定向调查，各自成节写入 90-evidence：开机无线连接分段、帧率（宣告 `maxFPS`/解码/投递）、音画同步时间基、USB 建立（`GeelyUsbRuntimeHelper` 固定等待是否在已就绪路径上）。
+3. S3b：音频线程剩余同步写；先用真实类确认“入队后 close 丢行”，再决定异步化方式。
+4. S5：P2 锁内 TRACE，保持日志语义。
+5. S6：Media3 变体清单移除、语言过滤（保留六语言）。
+6. Gate1 通过后 S8：D1 业务接入，把复现测试的 DEAD END 断言换成恢复契约，补晚完成/永久失败/配置变化/取消/重复/后台停止回调/代次失效。
+7. S9：P4 缓存键评估、诊断预算、README/BUILD/变更说明。
+
+## 已知注意事项
+
+- `CarPlayBackgroundSession.stopping` 是进程级且 `clear()` 不复位；涉及它的测试要自己复位（见复现测试 `resetStopGate`）。
+- Gradle 不把环境变量当测试输入：换 `DIPLAY_RENDER_MODE` 重渲染要加 `--rerun`。
+- Mac 上 `gradlew` 无执行位，用 `bash ./gradlew --offline`，环境变量指定 SDK，不建 local.properties。

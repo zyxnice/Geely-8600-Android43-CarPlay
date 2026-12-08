@@ -147,6 +147,47 @@ class DiPlayNativeRenderCapture {
     @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
     @Test fun homeConnected720() = homeShot("home-connected-720", "connected", height = 720)
 
+    // ---- Gate-1 PROTOTYPE (docs/aegis/work/2026-12-08-app-performance): the home after an old connection
+    // could not be released. Display data only: no Host state feeds these yet, and the two button labels are
+    // proposed copy written onto the existing buttons, not string resources.
+
+    private fun teardownPrototype(state: String, wireless: Boolean): Pair<DiPlayHomeModel, Map<Int, String>> {
+        // No phone row: 更换 would start a connection, which is exactly what is paused here.
+        val phone: DiPlayHomeModel.Phone? = null
+        return if (state == "releasing") DiPlayHomeModel(DiPlayHomeState.CONNECTING, wireless,
+            "正在断开", "正在断开上一次连接", "完成后可以重新连接。", phone, emptyList(), transportEnabled = false) to emptyMap()
+        else DiPlayHomeModel(DiPlayHomeState.FAILED, wireless, "连接已暂停", "上一次连接还没有完全断开",
+            "为避免两个连接同时占用${if (wireless) "车机热点" else " USB"}，DiPlay 暂时不会重新连接。可以再检查一次；仍未断开时，请重启 DiPlay。",
+            phone, listOf(action(R.string.diplay_retry_connection, DiPlayButtonStyle.PRIMARY),
+                action(R.string.diplay_cancel_wait)), transportEnabled = false) to
+            mapOf(R.string.diplay_retry_connection to "重启 DiPlay", R.string.diplay_cancel_wait to "再检查一次")
+    }
+
+    private fun teardownShot(name: String, state: String, wireless: Boolean, height: Int = 590) {
+        val h = home()
+        val (model, labels) = teardownPrototype(state, wireless)
+        h.view.show(model)
+        val buttons = views(h.view).filterIsInstance<android.widget.Button>().toList()
+        for ((id, text) in labels) buttons.single { it.isShown && it.text.toString() == s(id) }.text = text
+        capture(name, h.shell, height, reference = "none")
+    }
+
+    @Test fun prototypeBlockedUsb590() = teardownShot("proto-blocked-usb-590", "blocked", wireless = false)
+    @Test fun prototypeBlockedWifi590() = teardownShot("proto-blocked-wifi-590", "blocked", wireless = true)
+    @Test fun prototypeReleasingUsb590() = teardownShot("proto-releasing-usb-590", "releasing", wireless = false)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun prototypeBlockedUsb720() = teardownShot("proto-blocked-usb-720", "blocked", wireless = false, height = 720)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun prototypeBlockedWifi720() = teardownShot("proto-blocked-wifi-720", "blocked", wireless = true, height = 720)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun prototypeReleasingUsb720() = teardownShot("proto-releasing-usb-720", "releasing", wireless = false, height = 720)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun homeFailedUsb720() = homeShot("home-failed-720", "failed", wireless = false, height = 720)
+
     @Test fun homeFailedLargeFont590() {
         val app = RuntimeEnvironment.getApplication()
         val large = app.createConfigurationContext(Configuration(app.resources.configuration).apply { fontScale = 1.3f })

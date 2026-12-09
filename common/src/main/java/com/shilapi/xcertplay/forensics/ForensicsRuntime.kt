@@ -351,7 +351,7 @@ class ForensicsRuntime private constructor(
                 else -> capture!!.status()
             })
         externalOutputs = ExternalDiagnosticOutputs(store,
-            listOfNotNull(File(filesDir, LegacyProducers.AUDIO_CAPTURE_DIRECTORY), external?.let { File(it, LegacyProducers.AUDIO_CAPTURE_DIRECTORY) }),
+            listOf(File(filesDir, LegacyProducers.AUDIO_CAPTURE_DIRECTORY), File(external, LegacyProducers.AUDIO_CAPTURE_DIRECTORY)),
             storage.reportRoot, { target -> StatFsFreeSpace(target, strictBlock = true) },
             { target -> target.canWrite() && (target.absolutePath.startsWith(filesDir.absolutePath + File.separator) || target == filesDir || Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) })
         refreshBudgetState()
@@ -360,7 +360,7 @@ class ForensicsRuntime private constructor(
     }
 
     /** Budget inputs of one generation, fixed only after every producer scan of them succeeded. */
-    private class KnownStorage(val store: ForensicsStore, val external: File?, val reportRoot: File, val waited: String)
+    private class KnownStorage(val store: ForensicsStore, val external: File, val reportRoot: File, val waited: String)
 
     /**
      * Nothing on disk starts before the external history is KNOWN. Until the shared volume is mounted and
@@ -389,7 +389,14 @@ class ForensicsRuntime private constructor(
                 // Only the root the platform itself reports is resolved (its own alias, e.g. /sdcard to the
                 // mount point). Every link below that root is still refused by the scans and by admission.
                 val reportRoot = Environment.getExternalStorageDirectory().canonicalFile
-                val external = runCatching { appContext.getExternalFilesDir(null) }.getOrNull()
+                // Capture and trace history live under the app directory of that volume. When the platform
+                // cannot name it (null or a failing call) that history is unknown, not empty: wait as for
+                // the root. The path is never guessed, and writers use this same platform answer.
+                val external = try {
+                    appContext.getExternalFilesDir(null)
+                } catch (error: Exception) {
+                    throw IOException("SCAN_UNKNOWN:external_files_dir:${error.javaClass.simpleName}")
+                } ?: throw IOException("SCAN_UNKNOWN:external_files_dir:unavailable")
                 // Existing diagnostic producers (files/logs, frame-trace, audio-captures, reports) are charged
                 // at max(actual, normal bound) and never written or deleted here. The helper's program files
                 // (dex, VM cache, leases) are code, outside the diagnostic cap, but checked against the floor.

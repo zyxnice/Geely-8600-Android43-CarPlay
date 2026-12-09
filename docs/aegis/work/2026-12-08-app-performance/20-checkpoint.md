@@ -5,6 +5,7 @@
 | 切片 | 状态 | 内容 |
 |---|---|---|
 | A1 | 已提交（见 `git log`，主题 “fix: wait for known storage…”） | P1-1：取证 runtime 等预算输入已知后才开始磁盘侧工作；平台根别名；未挂载不当 0；说明性字段不再中断初始化或事件包提交。真实 `setUp` 接线测试 7 项先 RED 后 GREEN。 |
+| A1b | 已提交（主题 “fix: treat an unanswerable app external directory…”） | A1 独立审查的条件性 P1：已挂载但 `getExternalFilesDir` 返回 null 或抛错时不再按“无外部历史”启动，改为具名未知并等待。真实接线测试先 RED 后 GREEN。 |
 | A2 | 待做 | P2-1 报告失败原因（Host 与设置页两个入口，六语言）。 |
 | A3 | 待做 | P2-2 周期扫描：先测量再收敛。 |
 | A5 | 待做 | P3-2/P3-3 音频 capture 关闭路径。 |
@@ -13,7 +14,7 @@
 
 A1 实际跑过的检查（Mac，主机）：定向 14 个类 99 项先行通过；最终源码完整 `:common:testDebugUnitTest` 558 项、0 失败、0 错误、36 跳过，`:mobile:lintGeelyUsb` 通过。shared 本片未改动、未重跑，此前两项 Mac `dalvik_cache_alias` 失败的事实不变。没有 API18 设备或 H53 结果。
 
-A1 装车后第一步只读核对（由协调者在获得停车确认后执行，本会话不操作车机）：能力报告里 `startup=RUNNING`、`storageWait` 为 `attempts=1`、`budgetState` 不是 `SCAN_UNKNOWN`；并记录 `EXTERNAL_STORAGE`、`/sdcard` 是否为链接及 `Environment` 状态。如果 H53 的主存储长期报告非 `mounted`，52 会停在 `WAITING_STORAGE` 而 51 会直接运行，这是本片引入的行为差异，需要实车事实确认。
+A1 装车后第一步只读核对（由协调者在获得停车确认后执行，本会话不操作车机）：能力报告里 `startup=RUNNING`、`storageWait` 为 `attempts=1`、`budgetState` 不是 `SCAN_UNKNOWN`；并记录 `EXTERNAL_STORAGE`、`/sdcard` 是否为链接及 `Environment` 状态。如果 H53 的主存储长期报告非 `mounted`，52 会停在 `WAITING_STORAGE` 而 51 会直接运行，这是本片引入的行为差异，需要实车事实确认。A1b 之后同理：若 H53 在已挂载时 `getExternalFilesDir(null)` 长期返回 null，52 会停在 `WAITING_STORAGE:SCAN_UNKNOWN:external_files_dir:unavailable`；装车后只读核对时一并看 `startup` 字段。
 
 # 当前增量：43后测试隔离修补（2026-12-09）
 

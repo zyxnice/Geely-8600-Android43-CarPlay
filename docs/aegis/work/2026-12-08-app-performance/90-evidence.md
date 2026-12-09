@@ -235,3 +235,29 @@ Mac相邻41项0失败0错误0跳过（29s）：HostReveal7、HostStartup9、PmHo
 - 通过门之后、`RUNNING` 之前再次失效时，应急日志、黑匣子、抓包按既有“启动时被拒”显示 SKIPPED，本代不重试这些部件。
 - 外部应用目录下的音频抓取目录没有做根别名处理，别名 ROM 上仍被 `symlink_ancestor` 拒绝（与 51 相同）。
 - 每次 reserve 现在多读几次 `Environment` 挂载状态（binder 调用），H53 上的耗时未测；P2-2 的周期扫描在 A3 处理。
+
+## 52 续接 A1b：已挂载但应用外部目录不可知（A1 独立审查，2026-12-09，Mac）
+
+来源：任务目录 `inputs/NATIVE-REPAIR-A1-INDEPENDENT-REVIEW.md`。审查没有跑 RED，复现由本片完成。
+
+测试（加在 `ForensicsStorageWiringTest`，现共 9 项）：
+
+- `aMountedVolumeWhoseAppDirectoryCannotBeNamedIsUnknownHistoryNotZero`：真实 `ForensicsRuntime.start`→`setUp`；传入一个 `ContextWrapper`，只让 `getExternalFilesDir` 的平台回答可控（null / 抛 `IllegalStateException` / 真实值），其余全部走真实应用上下文、`Environment` 与 `StatFs`。共享根已挂载，平台为本应用给出的外部目录下预置 `audio-captures`（一个 10,000 字节文件）与 `frame-trace`（一个 5,000 字节文件）。没有用反射替换 Store 或 producer。
+- `producersBuiltWithoutTheAppDirectoryDoNotSeeItsHistory`：同一块磁盘，`LegacyProducers.of(files, external, …)` 计入 16,384 字节，`LegacyProducers.of(files, null, …)` 计入 0，说明 null 进入 producer 列表的代价。它描述的是 `LegacyProducers` 的既有行为，修复前后都通过，不算 RED。
+
+RED（`ecbb4cb` 的产品代码，任务目录 `output/slice-a1b/red.log`、`red.xml`）：9 项 1 失败。平台回答为 null 时 `startupStatus` 是 `RUNNING`，producer 报告为 `audio_captures:actual=0`、`frame_trace:actual=0`，外部目录下 28,672 字节的既有历史没有进入预算，且列表里没有 `frame_trace_fallback`（内部目录被当成了活动路径）。
+
+GREEN（`output/slice-a1b/green-target.log`）：forensics 包与 `DiagnosticExport*` 共 17 个类 136 项，0 失败 0 错误 0 跳过。新用例确认的事实：
+
+- 回答为 null：`WAITING_STORAGE:SCAN_UNKNOWN:external_files_dir:unavailable`，没有 Store、`files/forensics` 不存在、后端调用 0、心跳 0，报告被拒。
+- 回答改为抛错：下一次重试后状态为 `…external_files_dir:IllegalStateException`，仍然没有 Store 和后端调用，报告被拒。
+- 回答恢复：同一代进入 `RUNNING`，债务恢复、抓包创建与启动各恰好 1 次、心跳 1 个；producer 报告含 `audio_captures:actual=16384` 与 `frame_trace:actual=12288`（外部目录为活动路径），报告保存成功。
+
+回归：本片改了 `ForensicsRuntime`，所以完整 `:common:testDebugUnitTest` 重跑一次：560 项、0 失败、0 错误、36 跳过（A1 为 558 项，本片新增 2 项），`:mobile:lintGeelyUsb` 通过（`output/slice-a1b/common-full.log`、`common-full-summary.json`）。shared 未改动、未重跑。
+
+未覆盖与限制：
+
+- 没有 H53 的 `getExternalFilesDir` 实际读数；API18 的真实实现（目录不存在且创建失败时返回 null）在主机上由 shadow 代替。
+- 只读挂载且应用外部目录从未创建过的设备上，API18 会一直返回 null，52 会一直等待；这种情况下外部目录确实不存在，但本片不猜路径去证明它不存在。
+- 本代启动后平台又答不出外部目录、`AndroidMediaSink` 退到内部 `frame-trace` 的情况没有改动，见 10-intent 的 A1b 说明。
+

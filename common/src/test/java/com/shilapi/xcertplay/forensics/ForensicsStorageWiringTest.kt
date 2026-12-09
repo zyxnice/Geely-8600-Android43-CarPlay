@@ -278,6 +278,86 @@ class ForensicsStorageWiringTest {
         assertEquals(1, heartbeats())
     }
 
+    /**
+     * The app as the runtime sees it, with only the platform answer for the app-specific external directory
+     * made controllable. Everything else (files, StatFs, Environment, the runtime's own calls) stays real.
+     */
+    private class AppDirectoryAnswers(base: Context) : android.content.ContextWrapper(base) {
+        @Volatile var answer = "real"
+        val calls = AtomicInteger()
+        override fun getApplicationContext(): Context = this
+        override fun getExternalFilesDir(type: String?): File? {
+            calls.incrementAndGet()
+            return when (answer) {
+                "null" -> null
+                "throws" -> throw IllegalStateException("mount service not answering")
+                else -> super.getExternalFilesDir(type)
+            }
+        }
+    }
+
+    /** Independent review of A1: mounted shared root, but the app-specific external directory is not answerable. */
+    @Test fun aMountedVolumeWhoseAppDirectoryCannotBeNamedIsUnknownHistoryNotZero() {
+        volume.mkdirs()
+        mount()
+        // History of the two producers that live under the app-specific external directory, at the path
+        // the platform itself names for this app on the mounted volume.
+        val externalFiles = app.getExternalFilesDir(null)!!
+        assertTrue("on the mounted volume: $externalFiles", externalFiles.canonicalPath.startsWith(volume.canonicalPath + File.separator))
+        File(externalFiles, LegacyProducers.AUDIO_CAPTURE_DIRECTORY).mkdirs()
+        File(externalFiles, "${LegacyProducers.AUDIO_CAPTURE_DIRECTORY}/audio-1-type-102.xcap").writeBytes(ByteArray(10_000))
+        File(externalFiles, "frame-trace").mkdirs()
+        File(externalFiles, "frame-trace/trace-old.bin").writeBytes(ByteArray(5_000))
+        val context = AppDirectoryAnswers(app).apply { answer = "null" }
+        val backends = CountingBackends()
+
+        val runtime = ForensicsRuntime.start(context, backends)!!
+        await { runtime.startupStatus != "STARTING" }
+        assertTrue("a null app directory on a mounted volume is not 'no history': ${runtime.startupStatus} " +
+            "producers=${runtime.storeForTest?.producerReport()}", runtime.startupStatus.startsWith("WAITING_STORAGE:"))
+        assertTrue(runtime.startupStatus, runtime.startupStatus.contains("external_files_dir"))
+        assertNull(runtime.storeForTest)
+        assertEquals(0, backends.total())
+        assertEquals(0, heartbeats())
+        assertFalse(File(app.filesDir, "forensics").exists())
+        assertTrue(save("${LegacyProducers.REPORT_PREFIX}null.txt", "x").isFailure)
+
+        context.answer = "throws"
+        val seen = context.calls.get()
+        await { context.calls.get() > seen }
+        await { runtime.startupStatus.contains("IllegalStateException") }
+        assertTrue(runtime.startupStatus, runtime.startupStatus.startsWith("WAITING_STORAGE:"))
+        assertNull(runtime.storeForTest)
+        assertEquals(0, backends.total())
+        assertTrue(save("${LegacyProducers.REPORT_PREFIX}throws.txt", "x").isFailure)
+
+        context.answer = "real"
+        await { runtime.startupStatus == "RUNNING" }
+        assertSame("the same generation continued", runtime, ForensicsRuntime.current())
+        assertEquals(1, backends.restores.get())
+        assertEquals(1, backends.captures.get())
+        assertEquals(1, backends.captureStarts.get())
+        assertEquals(1, heartbeats())
+        val report = runtime.storeForTest!!.producerReport()
+        // directory block + 10 000 B rounded to 4 KiB blocks; the internal directory does not exist yet.
+        assertTrue("external capture history is charged: $report", report.contains("audio_captures:actual=${4096 + 12288},"))
+        // directory block + 5 000 B rounded; charged as the ACTIVE trace directory, with its 64 MiB bound.
+        assertTrue("external trace history is charged: $report", report.contains("frame_trace:actual=${4096 + 8192},"))
+        assertEquals("ok", save("${LegacyProducers.REPORT_PREFIX}ok.txt", "ok").getOrThrow().readText())
+    }
+
+    /** What the gap costs: the same disk, listed with and without the app directory. */
+    @Test fun producersBuiltWithoutTheAppDirectoryDoNotSeeItsHistory() {
+        volume.mkdirs()
+        val externalFiles = File(volume, "Android/data/diplay/files")
+        File(externalFiles, LegacyProducers.AUDIO_CAPTURE_DIRECTORY).mkdirs()
+        File(externalFiles, "${LegacyProducers.AUDIO_CAPTURE_DIRECTORY}/audio-1-type-102.xcap").writeBytes(ByteArray(10_000))
+        fun charged(external: File?) = LegacyProducers.of(app.filesDir, external, false, volume)
+            .filter { it.name == "audio_captures" }.sumOf { it.actual(4096) }
+        assertEquals(4096L + 12288L, charged(externalFiles))
+        assertEquals("this is why null must never reach the producer list while the volume is mounted", 0L, charged(null))
+    }
+
     private fun await(condition: () -> Boolean) {
         val deadline = System.nanoTime() + 20_000_000_000L
         while (!condition()) {

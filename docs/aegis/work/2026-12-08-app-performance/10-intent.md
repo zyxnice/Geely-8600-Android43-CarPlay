@@ -181,8 +181,17 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
   3. 只把 `Environment` 报告的根解析为规范路径（平台自己的别名，如 `/sdcard`），根以下的任何链接照旧拒绝；`saveLegacy` 的目的地核对按同一规范路径比较。外部应用目录下的音频目录不做别名处理，别名 ROM 上仍按原逻辑拒绝。
   4. 仅供说明的字段（能力报告、事件元数据、债务日志行）遇到未知扫描时写出 `SCAN_UNKNOWN` 文本或 -1，不再中断 `setUp` 或事件包提交；准入判定不读这些字段。
 - 保留的行为：未知时拒绝一切新增；运行中失效不退出本代，恢复后自动继续；等待期间报告与音频准入拒绝；`stop()` 可随时取消等待并交接下一代。
-- 已知限制：等待期间事实只在内存，队列 4096 满后计数丢弃；通过门之后到 `RUNNING` 之间若再次失效，应急日志/黑匣子/抓包按既有“启动时被拒”路径显示 SKIPPED，本代不再重试这些部件（与既有空间不足启动一致）。`getExternalFilesDir` 在已挂载时仍返回 null 的设备沿用原来的仅内部 producer 行为。
+- 已知限制：等待期间事实只在内存，队列 4096 满后计数丢弃；通过门之后到 `RUNNING` 之间若再次失效，应急日志/黑匣子/抓包按既有“启动时被拒”路径显示 SKIPPED，本代不再重试这些部件（与既有空间不足启动一致）。`getExternalFilesDir` 在已挂载时返回 null 或抛错的情况，A1 提交时沿用了原来的仅内部 producer 行为；独立审查指出这等于把外部应用目录的历史当 0，结论成立，已在下文 A1b 改为等待。
 - 验证：`ForensicsStorageWiringTest`（真实 `start`→`setUp`、`Environment`/`StatFs` shadow、真实 `saveLegacy`），先 RED 后 GREEN；邻近 `ForensicsRuntimeGenerationTest`、`StartupRaceTest`、`RuntimeDebtOrderTest`、`GeelyForensicsBackendsTest`、`ExternalDiagnosticOutputsTest`、`LegacyProducerBudgetTest`、`ForensicsStoreTest`、`DiagnosticExportStoreTest`、`IncidentRecorderTest`。Robolectric 默认外部存储状态是 `removed`，启动真实 runtime 的既有夹具需要显式声明已挂载，这是前提声明，不是放宽断言。
+
+### A1b：已挂载但应用外部目录不可知（A1 独立审查的条件性 P1）
+
+- 审查结论我同意，代码证据一致：`awaitKnownStorage` 用 `runCatching{getExternalFilesDir(null)}.getOrNull()` 把“平台答不出”与“没有外部目录”合并成 null，`LegacyProducers.of(files, null, …)` 于是只列内部目录，外部 `audio-captures`、`frame-trace` 的既有历史不进预算；这一代之后 `AndroidMediaSink` 重新取到外部目录时还会往未被列为活动路径的目录写 frame-trace。51 基线已有此行为，A1 没有引入但也没有覆盖。
+- 根因假设：存储门只验证了共享根，把应用外部目录这个预算输入的“未知”当成了“不存在”。
+- Decision: `code-change`。最小边界只在 `awaitKnownStorage`：已挂载状态下 `getExternalFilesDir(null)` 抛错或返回 null 时抛出具名 `SCAN_UNKNOWN:external_files_dir:<异常类名|unavailable>`，走已有的等待与退避；拿到平台给出的真实路径、并且全部 producer 严格扫描通过后才固定本代 Store。不猜路径、不把未知计 0、不另开内部预算。`KnownStorage.external` 因此不再可空，音频目录白名单固定包含外部目录。
+- 与生产 writer 的路径一致性：Host 的一次性音频抓取目录和 `AndroidMediaSink` 的 frame-trace 目录都直接用 `getExternalFilesDir(null)` 的返回值，Store 的 producer 与音频白名单用的是同一个平台返回值（不做 canonical 改写），两边指向同一路径。扫描只拒绝叶子本身是链接的情况，平台在祖先上的别名不影响扫描；音频写入的 `requireSafeAncestors` 对祖先别名仍会拒绝，这是 A1 已列的既有限制，结果是拒写而不是漏计。
+- 保留的既有设计：外部目录在本代启动时已知、之后某次 decoder 创建时平台又返回 null，`AndroidMediaSink` 会退到内部 `frame-trace`。该目录在 Store 里一直按实际大小计入（`frame_trace_fallback`，每次 reserve 重新扫描），但没有预先承诺 64MiB 上界，这是 49 起的既定取舍（`LegacyProducerBudgetTest` 有对应断言），本片不改。
+- 行为差异（需实车事实）：API18 的 `getExternalFilesDir` 在目录不存在且创建失败时返回 null。如果 H53 上该调用在已挂载时长期返回 null，52 会一直停在 `WAITING_STORAGE:SCAN_UNKNOWN:external_files_dir:unavailable`，而 51 会以仅内部预算运行。应用声明了 `WRITE_EXTERNAL_STORAGE`，Host 现有的一次性外部抓取标记也依赖该目录可用，但本轮没有 H53 的直接读数。
 
 ### 切片顺序
 

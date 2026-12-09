@@ -62,21 +62,11 @@ Wi-Fi 的 5GHz 和 4G SIM 上网是两条链路，维护功能不改 SIM 的 4G 
 
 ## 实机截图
 
-以下 4 张均为 **2026-12-09** 从本车采集的 **51 / `1.2.18-PERF`** 原始 PNG，分辨率 **1920×720**，未经裁剪或重绘；地图位置、联系人和消息正文未选入。
-
-
-
 ![玻璃模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-glass.png)
-
-
 
 ![石墨简洁模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-graphite.png)
 
-
-
 ![高级设置中的流畅度与解密选项](docs/images/2026-12-09/settings-performance.png)
-
-
 
 ![无线 CarPlay 实际投影的应用列表](docs/images/2026-12-09/carplay-apps.png)
 

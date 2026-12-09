@@ -183,3 +183,8 @@ S9本地946a659；两个D1生产P2已通过真实RED→12项GREEN，源码仅补
 - 唯一真实producer现第4换手机用例，在旧After未等Host teardown/UI release时留PendingClose。受控暂停真实Host单线程清理任务，旧After后置断言确定1/1 RED；原应用断言未改。
 - fixture先关闭/确认Controller；对本次Host graceful shutdown执行器（Paused先runAll）并await真实结束，再idle main执行completeClose/stop结果/recreate；若替换Host存在，同样确认其资源/worker后销毁；最后才clear测试绑定。保留PendingClose/isStopping/hasSession无残留断言，不强制null生产字段，不延长2秒、不fork。
 - Mac host-reveal-fixture-green.log：HostReveal7、HostStartup9、PmHostReady6、ManualHotspot4、UncleanTeardown15，共41/41，0skip。原件host-reveal-fixture-red.log/xml及green-results.zip。Windows完整新鲜验证与独立test review待root执行，主机结果不代替实车。
+
+
+## Windows 52 交付（2026-12-09）
+
+M5 最终构建源 `17fc4d1` 已在 Windows 构建验包，shared1014/common593 零失败、47跳过，Lint零错误6警告；源码已推送对应开发分支，实际 APK `2adc4a62ac67` 已上传 OSS，匿名完整下载核验通过。完整身份、兼容性检查范围和待验项目见[52 发布记录](../../../RELEASE-52-20261209.md)。之后仅更新交付文档，不改变已构建产品。52 未装车；上述 M5 阶段的“未构建/未推送”按当时状态保留。

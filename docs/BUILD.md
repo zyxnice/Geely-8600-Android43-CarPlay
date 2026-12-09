@@ -2,9 +2,9 @@
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
-## 52 / 1.2.19-NATIVEFIX 源码候选（未构建、未装车）
+## 52 / 1.2.19-NATIVEFIX 测试包（已构建，未装车）
 
-52 的版本身份由 `scripts/geely-nativefix-52.init.gradle` 固定：versionCode 52，versionName `1.2.19-NATIVEFIX`。源码在分支 `codex/native-repair-av-perf-20261209`，起点是 51 的 `43819d1`。Mac 上只做了实现和主机测试，没有产出 APK；最终构建、验包、推送和分发都在 Windows 上做：
+52 的版本身份由 `scripts/geely-nativefix-52.init.gradle` 固定：versionCode 52，versionName `1.2.19-NATIVEFIX`。源码在分支 `codex/native-repair-av-perf-20261209`，起点是 51 的 `43819d1`。Mac 上只做了实现和主机测试，没有产出 APK；Windows 已完成最终构建、验包、推送和 OSS 分发，实际包身份见[52 发布记录](RELEASE-52-20261209.md)。复现构建命令：
 
 ```powershell
 .\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-nativefix-52.init.gradle --console=plain

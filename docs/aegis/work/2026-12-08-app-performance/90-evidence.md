@@ -576,3 +576,8 @@ lint：0 错误、6 条警告。此前在 B2 和 B1b 提交时各完整跑过一
 带 52 的 recipe 处理 `geelyUsb` 清单（`output/final/recipe-52-manifest.log`），合并后的清单是 versionCode 52、versionName `1.2.19-NATIVEFIX`。没有执行打包任务，`mobile/build/outputs/apk` 不存在。
 
 这些都是 M5 主机上的结果：Robolectric sdk 29，不是 API18 的 Dalvik，也不是 H53。跳过的用例没有逐项列出原因，数量与此前各次记录一致（shared 4、common 36）。没有 APK，所以签名、DEX 版本、受保护内容和包体都没有在这一侧核对。
+
+
+## Windows 52 交付（2026-12-09）
+
+M5 最终构建源 `17fc4d1` 已在 Windows 构建验包，shared1014/common593 零失败、47跳过，Lint零错误6警告；源码已推送对应开发分支，实际 APK `2adc4a62ac67` 已上传 OSS，匿名完整下载核验通过。完整身份、兼容性检查范围和待验项目见[52 发布记录](../../../RELEASE-52-20261209.md)。之后仅更新交付文档，不改变已构建产品。52 未装车；上述 M5 阶段的“未构建/未推送”按当时状态保留。

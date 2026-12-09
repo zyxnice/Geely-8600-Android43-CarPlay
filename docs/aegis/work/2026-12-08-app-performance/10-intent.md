@@ -202,6 +202,13 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 - 既有断言的变更：`LegacyProducerBudgetTest.frameTraceAndAudioCaptureBoundsFollowTheirProducers` 里“备用目录只按实际大小计”的断言记录的正是被判定为缺口的行为，改为断言备用目录带同样的上界，并补一条“关闭时两个目录都不预留”。其余断言未动。
 - 顺带处理 A3 独立审查的 P3 排版项：`ForensicsStore` 新增的两个计数器声明拆成一项一行。
 
+### A1d：去重不能吞掉被链接的帧日志目录（A1c 复审的新 P2）
+
+来源：任务目录 `inputs/NATIVE-REPAIR-A1C-REVIEW.md`。我同意：A1c 里 `sameDirectory` 直接比较两个 `frame-trace` 候选的 canonical 路径，`files/frame-trace` 若是指向正常 `external/frame-trace` 的符号链接，两者 canonical 相同，备用 producer 被去掉，原来会拒绝这个链接的严格扫描就不再执行。这是我在 A1c 引入的回归。它不等于证明物理占用会越过 3,000,000,000B（目标目录没变，只被计一次），问题在于“producer 子目录是链接就拒绝”这条既有契约被绕开了。
+
+- 根因假设：去重看的是解析后的最终目标，没有先看候选目录自身是不是链接。
+- Decision: `code-change`，只改 `sameDirectory`：任一候选自身是符号链接就不合并，两个 producer 都保留，由既有的 `strictSize` 拒绝；其余情况照旧按 canonical 比较，所以同一路径、经 `.`、经平台根别名到达的同一目录仍然只计一次。两个独立目录各自的完整上界、关闭时只计实际、单一 Store 都没有动。
+
 ### A2：报告保存失败的原因（P2-1）
 
 - 根因假设：拒绝发生在预算属主（`saveLegacy`、`ForensicsRuntime.diskOutput`、`ExternalDiagnosticOutputs.open`），但它们只抛带内部代码的 `IOException`；两个入口拿不到“是哪一类失败”，Host 只能显示异常类名，设置页对所有原因都显示同一句“根目录不可用或不可写”。

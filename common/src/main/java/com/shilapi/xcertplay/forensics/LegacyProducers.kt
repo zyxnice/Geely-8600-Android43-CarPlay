@@ -124,9 +124,15 @@ object LegacyProducers {
         return producers
     }
 
-    /** One physical directory, whatever name reaches it; an unresolvable path is compared as written. */
-    private fun sameDirectory(first: File, second: File): Boolean =
-        runCatching { first.canonicalFile == second.canonicalFile }.getOrDefault(first.absoluteFile == second.absoluteFile)
+    /**
+     * One physical directory reached by two spellings of its PARENT (the same path, `.`, a platform alias of
+     * the root); an unresolvable path is compared as written. A directory that is itself a symbolic link is
+     * never merged with its target: it keeps its own producer, whose strict scan refuses the link.
+     */
+    private fun sameDirectory(first: File, second: File): Boolean {
+        if (FileSafety.isSymlink(first) || FileSafety.isSymlink(second)) return false
+        return runCatching { first.canonicalFile == second.canonicalFile }.getOrDefault(first.absoluteFile == second.absoluteFile)
+    }
 
     const val REPORT_PREFIX = "DiPlay-诊断报告-"
 

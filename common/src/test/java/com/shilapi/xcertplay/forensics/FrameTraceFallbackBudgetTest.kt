@@ -163,4 +163,32 @@ class FrameTraceFallbackBudgetTest {
         granted!!.release()
         assertFalse(enabledStore.chargedBytes() > enabledStore.limitBytes)
     }
+
+    /**
+     * A1c review P2: `files/frame-trace` is a symbolic link to the ordinary `external/frame-trace`. Merging the
+     * two names by their canonical path dropped the fallback producer, and with it the strict scan that
+     * refuses a linked producer directory. The link must still be refused; the same holds the other way round.
+     */
+    @Test fun aLinkedTraceDirectoryIsRefusedByTheScanNotMergedAway() {
+        for (linkIsInternal in listOf(true, false)) for (enabled in listOf(true, false)) {
+            val layout = layout()
+            val (link, target) = if (linkIsInternal) layout.internalTrace to layout.externalTrace else layout.externalTrace to layout.internalTrace
+            history(target, 1)
+            java.nio.file.Files.createSymbolicLink(link.toPath(), target.toPath())
+            val what = "link=${if (linkIsInternal) "internal" else "external"} enabled=$enabled"
+            // The Store refuses at its first strict scan: when it is initialized, or else at the reservation.
+            val refusal = try {
+                val store = store(layout, null, enabled)
+                val result = store.reserve(block, emptyList(), "with-a-linked-trace-directory", evictable = false)
+                assertNull("nothing is admitted while a trace directory is a link, $what (charged=${store.chargedBytes()})", result.reservation)
+                "${result.refusal}:${result.detail}"
+            } catch (error: java.io.IOException) {
+                "initialize:${error.message}"
+            }
+            assertTrue("$what: $refusal", refusal.contains("SCAN_UNKNOWN:symlink:frame-trace"))
+            val names = LegacyProducers.of(layout.files, layout.external, enabled).map { it.name }.filter { it.startsWith("frame_trace") }
+            assertEquals("both directories keep their producer, $what", listOf("frame_trace", "frame_trace_fallback"), names)
+            assertEquals("the linked history is untouched, $what", 1, target.listFiles()!!.size)
+        }
+    }
 }

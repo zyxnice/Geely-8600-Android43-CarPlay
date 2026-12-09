@@ -365,3 +365,16 @@ GREEN（`output/slice-a5/green-target.log`、`green-xml/`）：forensics 包、`
 - 原有的关闭失败、撤销、迟到写入、并发准入等用例未改、全部通过。
 
 未覆盖与限制：H53 上一次预算扫描实际多长没有现场数据（主机上约 35ms，Windows 主机测到过 526ms），所以这项修复在车上能减少多少音频停顿没有实测；51 的现场日志里也没有把某次音频间隙归因到 capture 关闭的证据。capture 只在用户打开音频抓包标记时存在，关闭时接收线程上仍有它自己文件的一次 flush 与 close（单个文件的 IO，不是扫描）。完整 common 与 shared 在 A 段末尾统一再跑。
+
+## 52 续接 A1d：被链接的帧日志目录（A1c 复审新 P2，2026-12-09，Mac）
+
+新增用例 `FrameTraceFallbackBudgetTest.aLinkedTraceDirectoryIsRefusedByTheScanNotMergedAway`：真实 `LegacyProducers.of`、真实 `ForensicsStore`、磁盘上真实的符号链接；四种布局（内部目录链接到外部、外部目录链接到内部，各分帧日志开与关）。
+
+RED（A1c 的去重，`output/slice-a1d/red.log`、`red.xml`，5 项中 1 项失败）：内部 `files/frame-trace` 链接到带一个 8MiB 历史文件的 `external/frame-trace` 时，Store 准入了新的预留（`charged=76,083,200`），没有任何拒绝。
+
+GREEN（`output/slice-a1d/green-target.log`、`green-xml/`）：本类 5 项通过；forensics 包、`DiagnosticExport*`、报告原因与预算复现共 22 个类 161 项，0 失败 0 错误 0 跳过。确认的事实：
+
+- 四种布局下两个 producer 都在，Store 以 `SCAN_UNKNOWN:symlink:frame-trace` 拒绝，被链接的历史文件原样保留。修复后拒绝发生得更早，在 Store 初始化的第一次严格扫描就抛出；用例在 RED 之后改为接受“初始化时拒绝”或“预留时拒绝”两种位置，准入断言本身没有变。
+- A1c 的四项用例未改、全部通过：无外部目录、外部目录等于 files、经 `.` 到达时仍只有一个 producer 和一份上界；两个独立目录仍各有完整上界；关闭时为 0。
+
+未覆盖与限制：去重在构造 producer 列表时判定一次；之后才被换成链接的目录由各自 producer 每次扫描时的 `strictSize` 拒绝，这条路径没有单独加用例。

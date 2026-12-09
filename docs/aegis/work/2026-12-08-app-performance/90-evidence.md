@@ -404,3 +404,21 @@ GREEN（`output/slice-a4/green-target.log`、`green-rebuild.log`、`green-xml/`�
 - 既有的阻塞、复查、迟到清理、重入 stop 等 15 项用例未改、全部通过。
 
 未覆盖与限制：全部是 Robolectric sdk 29 上的主机结果；H53 上语言切换、字体缩放等真实重建没有现场验证。替换 Host 的画面是否如预期需要 52 的实机 Gate 2。旧 Host 在自己已被销毁之后继续重连是既有设计（会话比界面活得久，由新 Host 接管），本片没有改它，也没有为它补用例。
+
+## 52 续接 A5b：停止前最后的故障与已关闭采集的预留（A5 独立审查 P2，2026-12-09，M5）
+
+从本节起主机是 M5（Mac17,16）。Gradle 命令沿用任务目录 `tools/gt.sh`，加了协调者提供的 init 脚本，它只把主机测试 JVM 的临时目录指到一个不经过 `/var` 别名的真实路径；产品的路径校验没有为此改动。
+
+新增 `common/src/test/.../forensics/FinalFaultAfterClosedCaptureTest.kt` 2 项，`ExternalDiagnosticOutputsTest.releasingClosedPromisesNeverReleasesAnOpenOrUnconfirmedWriter` 1 项。
+
+复现用真实运行中的 `ForensicsRuntime`、它的 Store、它的 capture provider 和真实 `AudioPacketCapture`（生产默认的 16MiB 承诺，写入 8 个包），产品对象没有被替换，也没有用反射改 Store 或输出适配器。预算收紧的方式是向同一个 Store 申请一笔合法的不可驱逐预留，留下不到 1MiB（记录器最小事件包的大小）。时序用平台安排：一个 `StatFs` shadow 让取证 worker 的某一次块大小读取等待（相当于文件系统慢了一下），worker 因此停在本轮“归还已关闭预留”之后、tick 之前的状态扫描里；这段时间内测试线程依次正常关闭 capture、发出一次故障、停止 runtime，然后放行。所有等待都有正数超时。
+
+RED（修复前，`output/slice-a5b/red.log`、`red-xml/`）：2 项中 1 项失败。capture 已关闭并确认（状态为 `writers=0`、`promised` 不为 0），最后的故障被拒绝：`SKIPPED_NO_SPACE trigger=HANDLER_STALL refusal=QUOTA:charged=267911168 request=1048576 limit=268435456`，没有任何事件包。去掉修复那一行后又连跑 3 次（`red-repeat-1..3.log`），3 次都是同一失败，合计 4 次。
+
+GREEN（`output/slice-a5b/green-target.log`、`green-xml/`）：forensics 包、`DiagnosticExport*`、报告原因与预算复现共 23 个类 164 项，0 失败 0 错误 0 跳过；新用例与 A5 真实链路用例另连跑 3 次（`green-repeat-1..3.log`）全部通过。确认的事实：
+
+- 同样的时序下最后的故障开出并提交了一个完整的事件包（有 manifest，含这次触发），没有 `SKIPPED_NO_SPACE` 记录；capture 文件保留，按实际大小计费；另一笔预留自始至终没有被动过；总计费不超过额度。预算仍然紧张，这个事件包用的是记录器的最小额度而不是常规的 24MiB。
+- 对照（修复前后都通过）：capture 还在写的时候停止，它的承诺没有被提前归还，最后的故障照旧因空间被拒绝并留下一条 `SKIPPED_NO_SPACE`，没有事件包；之后由撤销关闭这个写入者，承诺才归还。
+- 属主层：一个正常关闭、一个关闭未确认、一个仍打开的三个写入者，`releaseClosed()` 只归还第一个的承诺（恰好一份，重复调用不再多还），其余两个的承诺和登记都在，`revokeAll()` 返回 false。
+
+未覆盖与限制：关闭未确认的写入者在真实 runtime 停止路径上的表现没有新增用例，沿用既有的 `closeFailureRetainsDebtAndBlocksGenerationHandover` 与代次用例；真实磁盘上的关闭失败无法在主机上制造，只能用会失败的流代替。H53 上没有出现过这个时序的现场记录。

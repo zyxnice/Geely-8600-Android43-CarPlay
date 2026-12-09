@@ -257,6 +257,10 @@ class ForensicsRuntime private constructor(
                 }
                 LockSupport.parkNanos(this, TICK_NANOS)
             }
+            // A stop can land before the tick that would have returned the promises of captures that are
+            // already closed and confirmed. Return those now, so the last facts are not refused for space
+            // that only finished files still held. Open or unconfirmed writers keep theirs (see revokeAll).
+            runCatching { externalOutputs?.releaseClosed() }
             runCatching { front.drainTo(consumer::record) }
             runCatching { recorder?.shutdown("runtime_stopped") }
         } finally {

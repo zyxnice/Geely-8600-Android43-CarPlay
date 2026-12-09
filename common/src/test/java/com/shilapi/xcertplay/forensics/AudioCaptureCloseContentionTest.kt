@@ -67,6 +67,7 @@ class AudioCaptureCloseContentionTest {
     private val control = Executors.newSingleThreadExecutor()
     private var session: AirPlaySession? = null
     private var engine: CarPlayMediaEngine? = null
+    private val streams = ArrayList<Stream>()
 
     @Before fun setUp() {
         app = RuntimeEnvironment.getApplication()
@@ -86,6 +87,8 @@ class AudioCaptureCloseContentionTest {
     @After fun tearDown() {
         scanMayFinish.countDown()
         control.shutdownNow()
+        control.awaitTermination(5, TimeUnit.SECONDS)
+        streams.forEach { runCatching { it.close() } } // also when an assertion failed half way
         runCatching { session?.let { engine?.onSessionClosed(it) } }
         runCatching { session?.close() }
         ForensicsRuntime.stop()
@@ -116,6 +119,7 @@ class AudioCaptureCloseContentionTest {
         private val socket = DatagramSocket()
         private var port = 0
         var sent = 0; private set
+        init { streams += this }
 
         fun setup() {
             val response = engine!!.onAudio(session!!, type, mapOf("audioType" to audioType, "audioFormat" to 0x8000L, "streamConnectionID" to connectionId))
@@ -198,7 +202,6 @@ class AudioCaptureCloseContentionTest {
         engine!!.onTeardown(session!!, 102)
         await("all capture writers closed and released: ${outputs(runtime)}") { outputs(runtime).contains("writers=0 promised=0") }
         await("the Store no longer holds the capture promises") { store.chargedBytes() <= chargedWithTwoCaptures }
-        music.close(); guidance.close(); siri.close()
     }
 
     @Test fun repeatedSetupAndTeardownLeaveNoWriterOrPromiseBehind() {
@@ -221,7 +224,6 @@ class AudioCaptureCloseContentionTest {
         assertEquals(6, files.size)
         val actual = files.sumOf { maxOf(4096L, (it.length() + 4095) / 4096 * 4096) } + 4096
         await("only actual bytes stay charged") { store.chargedBytes() == before + actual }
-        stream.close()
     }
 
     /** Record count of a capture file, by its documented format. */

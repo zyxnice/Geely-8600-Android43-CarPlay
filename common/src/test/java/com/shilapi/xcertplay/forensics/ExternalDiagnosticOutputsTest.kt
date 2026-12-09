@@ -164,6 +164,37 @@ class ExternalDiagnosticOutputsTest {
         assertEquals("a later revocation does not close the descriptor twice", 1, rawCloses)
     }
 
+    /** A5 review P2 boundary: the worker's release returns ONLY promises of confirmed-closed files. */
+    @Test fun releasingClosedPromisesNeverReleasesAnOpenOrUnconfirmedWriter(): Unit = Fixture().use { f ->
+        val outputs = f.outputs(opener = { file ->
+            val real = java.io.FileOutputStream(file)
+            object : OutputStream() {
+                override fun write(b: Int) = real.write(b)
+                override fun write(b: ByteArray, off: Int, len: Int) = real.write(b, off, len)
+                override fun close() { real.close(); if (file.name.contains("unconfirmed")) throw IOException("close unconfirmed") }
+            }
+        })
+        val baseline = f.store.chargedBytes()
+        val finished = outputs.openReport(report("finished"), 64 * 1024)
+        val unconfirmed = outputs.openReport(report("unconfirmed"), 64 * 1024)
+        val open = outputs.openReport(report("open"), 64 * 1024)
+        listOf(finished, unconfirmed, open).forEach { it.stream.write(1) }
+        finished.stream.close()
+        assertThrows(IOException::class.java) { unconfirmed.stream.close() }
+        val held = f.store.chargedBytes()
+        outputs.releaseClosed()
+        outputs.releaseClosed() // repeating it releases nothing more
+        val promise = 64L * 1024 + 4096 // payload + one file entry; the directory already existed
+        assertEquals("exactly the finished file's promise came back", held - promise, f.store.chargedBytes())
+        assertTrue(outputs.describe(), outputs.describe().contains("writers=2 promised=${2 * promise}"))
+        // The unconfirmed and the open writer still hold everything, and the generation cannot be handed over.
+        assertThrows(IOException::class.java) { unconfirmed.stream.write(1) }
+        open.stream.write(2)
+        assertFalse(outputs.revokeAll())
+        assertTrue(outputs.describe(), outputs.describe().contains("writers=1 promised=$promise"))
+        assertTrue(f.store.chargedBytes() >= baseline + promise)
+    }
+
     @Test fun openWriteAndFlushFailuresKeepPartialsCounted(): Unit = Fixture().use { f ->
         val openFail = f.outputs(opener = { throw IOException("open failed") })
         assertThrows(IOException::class.java) { openFail.openReport(report("open"), 2) }

@@ -489,6 +489,8 @@ GREEN（`output/slice-b1b/green-target.log`、`green-xml/`、`green-repeat-1..3.
 - 容量变化：重建后仍是 `platform:100ms`；两次容量读数不一致时本次为 0 并写 `buffer_changing`，下一次读数稳定后恢复；容量读不到时为 0，报告的是原始播放头。
 - B1 原有用例的断言没有改。夹具有两处随产品变化：建轨后的测量函数不再接收容量参数；需要精确数值的旧用例把渲染器的时间源固定住，避免主机卡顿时“经过的时间”被计入。两个从 RED 沿用下来的用例仍用真实时间。
 
+复审（`inputs/b1b-independent-review-20261209-ad54de28cc7b`）的结论是两项 P2 在代码和主机范围内闭环，没有新的 P1/P2。它指出一个不升级的限制，这里照录：容量、总延迟、容量这三次读取不是底层音轨同一代次的原子快照，极窄的时间窗里两次容量可能都是旧值而总延迟已经是新的；现在的做法能发现读得到的变化并保守处理，不能说成绝对一致。
+
 没有证明的：H53 上暂停后输出通路是否真的继续放完（厂商实现）；H53 会不会、何时重建底层音轨；这两处对实际口型的影响。它们都只在平台报告了大于 0 的输出延迟时才有作用。审查指出的另一点也保留：延迟读数变大时位置只是保持不退，一条 `platform:NNms` 不能当作那一刻已经平移了 NN 毫秒的证明。
 
 ## 52 续接 B：51 晚间基线与更正（2026-12-09，协调者采集）
@@ -560,14 +562,14 @@ GREEN（`output/slice-b2b/green-target.log`、`green-xml/`）：shared 的 media
 
 ## 52 续接：最终源码上的完整主机检查（2026-12-09，M5）
 
-在 B1b 提交的源码上（之后的提交只有文档和版本 recipe），一次调用跑完 shared、common 的全部单元测试和 Geely 变体的 lint，日志 `output/final/full-verification.log`，结果 XML 在 `output/final/full-xml-shared/`、`full-xml-common/`：
+在 B2b 提交的源码上（之后只有文档提交），一次调用跑完 shared、common 的全部单元测试和 Geely 变体的 lint，日志 `output/final/full-verification.log`，结果 XML 在 `output/final/full-xml-shared/`、`full-xml-common/`：
 
 | | 类 | 用例 | 失败 | 错误 | 跳过 |
 |---|---:|---:|---:|---:|---:|
-| shared | 177 | 1011 | 0 | 0 | 4 |
+| shared | 177 | 1014 | 0 | 0 | 4 |
 | common | 94 | 593 | 0 | 0 | 36 |
 
-lint：0 错误、6 条警告。B2 提交时也完整跑过一次（`output/final/b2-full-verification.log`：shared 176 个类 996 项、common 94 个类 593 项，同样 0 失败），两次之间 shared 多出的 15 项是 B1b 新增的用例。
+lint：0 错误、6 条警告。此前在 B2 和 B1b 提交时各完整跑过一次（`output/final/b2-full-verification.log`：shared 176 个类 996 项；`b1b-full-verification.log`：shared 177 个类 1011 项；common 两次都是 94 个类 593 项），都是 0 失败。shared 逐次多出的 15 项和 3 项分别是 B1b 和 B2b 新增的用例。
 
 带 52 的 recipe 处理 `geelyUsb` 清单（`output/final/recipe-52-manifest.log`），合并后的清单是 versionCode 52、versionName `1.2.19-NATIVEFIX`。没有执行打包任务，`mobile/build/outputs/apk` 不存在。
 

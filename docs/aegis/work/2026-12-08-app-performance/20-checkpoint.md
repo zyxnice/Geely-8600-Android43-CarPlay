@@ -23,18 +23,20 @@
 
 ## 52 源码候选的收口状态（2026-12-09，M5）
 
-代码在 B1b 的提交处定稿，之后只有文档和版本 recipe 的提交。没有推送、没有上传、没有构建 APK、没有连接或操作车机；车上仍是 51。
+代码在 B2b 的提交（“fix: count an extra picture only when it is really submitted”）处定稿，之后只有文档提交。没有推送、没有上传、没有构建 APK、没有连接或操作车机；车上仍是 51。
 
 最终源码上的完整主机检查（M5，JDK 25，Robolectric sdk 29，日志和结果在任务 `output/final/`）：
 
-- `:shared:testDebugUnitTest`：177 个类 1011 项，0 失败、0 错误、4 跳过。
+- `:shared:testDebugUnitTest`：177 个类 1014 项，0 失败、0 错误、4 跳过。
 - `:common:testDebugUnitTest`：94 个类 593 项，0 失败、0 错误、36 跳过。
 - `:mobile:lintGeelyUsb`：0 错误，6 条警告（与之前记录的数量相同，本轮没有逐条比对内容）。
 - 版本 recipe：带 `scripts/geely-nativefix-52.init.gradle` 处理 `geelyUsb` 清单，得到 versionCode 52、versionName `1.2.19-NATIVEFIX`。只处理了清单，没有打包。
 
 shared 的测试在 M5 上通过，依赖主机测试用的 init 脚本把测试 JVM 的临时目录指到一个不经过符号链接的路径；产品里的路径校验没有为此改动。旧 Mac 上两项 `dalvik_cache_alias` 失败的历史记录不变。
 
-交给 Windows 的事项，按顺序：核对并转推这个分支；用 52 的 recipe 完整构建；按既有门禁验包（同签名、API18、DEX035、78 项受保护内容、三个 helper）；独立审查 B1b 与 B2；分发。这些都没有在 Mac 上做。
+独立审查的情况：B1 的两项 P2 已修（B1b），复审结论是在代码和主机范围内闭环、没有新的 P1/P2；B2 的一项 P2 和一项记录 P3 已修（B2b），这次修改还没有被复审。A4 的审查没有 P1/P2。
+
+交给 Windows 的事项，按顺序：核对并转推这个分支；用 52 的 recipe 完整构建；按既有门禁验包（同签名、API18、DEX035、78 项受保护内容、三个 helper）；复审 B2b；分发。这些都没有在 Mac 上做。
 
 装车之后才能回答的问题，都还没有答案：
 

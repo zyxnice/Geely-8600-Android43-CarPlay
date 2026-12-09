@@ -2,7 +2,19 @@
 
 DiPlay 让星越 2019 款原厂 8600 车机（Android 4.3 / API18）使用 USB 或无线 CarPlay，并提供连接管理、音乐与导航音频、HUD 导航和故障诊断。
 
-只适用于这一种车机：GEELY NL5QJ，BOARD `C3ALFUS`，固件 `06.03.08600.H53.00060`。其他固件没有做过兼容验收；博瑞 H52、BYD 和通用 Android 设备不在支持范围内。应用包名为 `com.shihab.diplay.repair1.geely8600`。
+只适用于这一种车机：GEELY NL5QJ，BOARD `C3ALFUS`，固件 `06.03.08600.H53.00060`。应用包名为 `com.shihab.diplay.repair1.geely8600`。
+
+
+## 实机截图
+
+![玻璃模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-glass.png)
+
+![石墨简洁模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-graphite.png)
+
+![高级设置中的流畅度与解密选项](docs/images/2026-12-09/settings-performance.png)
+
+![无线 CarPlay 实际投影的应用列表](docs/images/2026-12-09/carplay-apps.png)
+
 
 ## 现在的情况
 
@@ -59,16 +71,6 @@ Wi-Fi 的 5GHz 和 4G SIM 上网是两条链路，维护功能不改 SIM 的 4G 
 ```
 
 49 交付前在 Windows 上完整构建过，单元测试、WSL root 平台测试、独立代码审查和 APK 验包都已通过，具体数字和中途出现过的失败见[变更记录](docs/CHANGES-20261208.md)。环境变量、验包步骤和旧版本的构建方式见[构建说明](docs/BUILD.md)，实车测试项见[车测清单](docs/TESTING.md)，全部文档见[文档导航](docs/README.md)。
-
-## 实机截图
-
-![玻璃模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-glass.png)
-
-![石墨简洁模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-graphite.png)
-
-![高级设置中的流畅度与解密选项](docs/images/2026-12-09/settings-performance.png)
-
-![无线 CarPlay 实际投影的应用列表](docs/images/2026-12-09/carplay-apps.png)
 
 ## 历史版本与来源
 

@@ -139,6 +139,31 @@ class ExternalDiagnosticOutputsTest {
         assertThrows(IOException::class.java) { out.stream.write(1) }
     }
 
+    /** Native review P3-3: the last flush of a real capture fails (disk full). The descriptor must not leak. */
+    @Test fun aFailedLastFlushStillClosesTheFileAndKeepsDebtAndGeneration(): Unit = Fixture().use { f ->
+        var rawCloses = 0
+        val outputs = f.outputs(opener = { file ->
+            val real = java.io.FileOutputStream(file)
+            object : OutputStream() {
+                override fun write(b: Int) = real.write(b)
+                // The 24-byte capture header fits; the buffered record that follows does not.
+                override fun write(b: ByteArray, off: Int, len: Int) { if (len > 24) throw IOException("ENOSPC") else real.write(b, off, len) }
+                override fun close() { rawCloses++; real.close() }
+            }
+        })
+        val capture = AudioPacketCapture(f.audio, 100, maxPackets = 1, maxBytes = 4096,
+            provider = AudioCaptureOutputProvider { dir, type, audioType, bytes, ready -> ready(outputs.openAudio(dir, type, audioType, bytes)) }, audioType = "media")
+        val charged = f.store.chargedBytes()
+        capture.record(ByteArray(64), null, null, null) // the packet limit closes the capture; its flush fails
+        assertEquals("the file descriptor is closed even though the flush failed", 1, rawCloses)
+        assertEquals("only the header reached the file", 24L, capture.file.length())
+        // Unconfirmed close: the writer, its whole promise and the generation stay held, as before.
+        assertTrue(outputs.describe(), outputs.describe().contains("writers=1") && outputs.describe().contains("closeFailure=IOException:ENOSPC"))
+        assertTrue(f.store.chargedBytes() >= charged)
+        assertFalse(outputs.revokeAll())
+        assertEquals("a later revocation does not close the descriptor twice", 1, rawCloses)
+    }
+
     @Test fun openWriteAndFlushFailuresKeepPartialsCounted(): Unit = Fixture().use { f ->
         val openFail = f.outputs(opener = { throw IOException("open failed") })
         assertThrows(IOException::class.java) { openFail.openReport(report("open"), 2) }

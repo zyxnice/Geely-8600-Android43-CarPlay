@@ -13,6 +13,12 @@ import java.util.UUID
  * runtime owns this adapter; every admission uses its same Store and a non-evicting reservation.
  * Historical actual bytes remain in producer scans, including active files (conservative double count).
  * Admission/scans/revocation run on the runtime disk worker, not the UI or packet callback.
+ *
+ * Closing a writer is the one thing media threads do here (packet limit on the audio receive thread,
+ * SETUP/TEARDOWN on the control thread). It therefore never waits for an admission or a Store scan: it
+ * finishes its own file, moves its reservation to [closedUnreleased] under the memory-only [registry]
+ * lock, and the disk worker hands the reservation back to the Store ([releaseClosed]). Until then the
+ * promise stays charged in the Store and deducted from the target partition, which is the safe side.
  */
 internal class ExternalDiagnosticOutputs(
     private val store: ForensicsStore,
@@ -22,9 +28,15 @@ internal class ExternalDiagnosticOutputs(
     private val writable: (File) -> Boolean = { it.canWrite() },
     private val openFile: (File) -> OutputStream = { FileOutputStream(it, false) },
 ) {
+    /** One admission at a time, held across its scans. Never taken by [Writer.close]. Order: admission, then registry. */
     private val admission = Any()
+    /** Guards [writers], [closedUnreleased] and the counters. Held for memory operations only: no IO, no Store call. */
+    private val registry = Any()
     @Volatile private var accepting = true
     private val writers = LinkedHashSet<Writer>()
+    /** Closed files whose reservation the worker has not yet returned to the Store; at most one per admitted writer. */
+    private val closedUnreleased = ArrayList<Reservation>()
+    @Volatile private var releasePending = false
     @Volatile private var writerCount = 0
     @Volatile private var promisedBytes = 0L
     @Volatile var lastRefusal = ""; private set
@@ -40,6 +52,7 @@ internal class ExternalDiagnosticOutputs(
 
     private fun open(directory: File, name: String, bytes: Long, purpose: String, audio: Boolean): AudioCaptureOutput = synchronized(admission) {
         try {
+            releaseClosed() // promises of already closed files do not count against this request
             if (!accepting) refuse(DiagnosticSaveFailure.TRY_LATER, "generation_not_accepting")
             if (bytes < 0 || bytes > store.limitBytes) refuse(DiagnosticSaveFailure.OTHER, "invalid_payload_length")
             if (name != File(name).name || name == "." || name == ".." ||
@@ -68,7 +81,10 @@ internal class ExternalDiagnosticOutputs(
                 // Deduct FULL external promises even when a stale snapshot includes some realized bytes.
                 // All producers are deducted conservatively, including those on another partition.
                 val available = targetSpace.availableBytes()
-                val outstanding = writers.sumOf { it.reservation.reservedBytes } + store.producerPromiseBytes()
+                // A writer closing during this admission moves between the two lists; both are deducted.
+                val outstanding = synchronized(registry) {
+                    writers.sumOf { it.reservation.reservedBytes } + closedUnreleased.sumOf { it.reservedBytes }
+                } + store.producerPromiseBytes()
                 if (available < 0 || available - outstanding - charge < store.freeReserveBytes)
                     refuse(if (available < 0) DiagnosticSaveFailure.STORAGE_NOT_READY else DiagnosticSaveFailure.LOW_SPACE,
                         "TARGET_LOW_SPACE_OR_UNKNOWN:available=$available outstanding=$outstanding request=$charge")
@@ -94,9 +110,11 @@ internal class ExternalDiagnosticOutputs(
                 // Nothing deletes even our own partial: failures remain visible in the dynamic actual scan.
                 val raw = openFile(created)
                 val writer = Writer(raw, reserved, bytes)
-                writers.add(writer) // registered before any header/payload can be written
-                writerCount = writers.size
-                promisedBytes += reserved.reservedBytes
+                synchronized(registry) {
+                    writers.add(writer) // registered before any header/payload can be written
+                    writerCount = writers.size
+                    promisedBytes += reserved.reservedBytes
+                }
                 return@synchronized AudioCaptureOutput(created, writer)
             } catch (error: Throwable) {
                 reserved.release() // no stream has escaped / no buffered writer exists on this path
@@ -111,16 +129,32 @@ internal class ExternalDiagnosticOutputs(
     /** No OWNER_LOCK held. A blocked/failed close retains this generation and its complete debt. */
     fun revokeAll(): Boolean {
         accepting = false
-        val snapshot = synchronized(admission) { writers.toList() }
+        // Waits for an admission in flight, so a writer it is about to register cannot be missed.
+        val snapshot = synchronized(admission) { synchronized(registry) { writers.toList() } }
         snapshot.forEach { runCatching { it.close() } }
-        return synchronized(admission) { writers.isEmpty() }
+        releaseClosed()
+        return synchronized(registry) { writers.isEmpty() }
     }
 
-    /** Memory-only status; producer scans are performed only by the disk worker. */
+    /**
+     * Disk worker only (each tick, each admission, revocation): returns the reservations of closed files to
+     * the Store. This is the call that may wait for the Store's lock; one volatile read when nothing is pending.
+     */
+    fun releaseClosed() {
+        if (!releasePending) return
+        val closed = synchronized(registry) {
+            releasePending = false
+            closedUnreleased.toList().also { closedUnreleased.clear() }
+        }
+        closed.forEach { it.release() }
+        synchronized(registry) { promisedBytes -= closed.sumOf { it.reservedBytes } }
+    }
+
+    /** Memory-only status; producer scans are performed only by the disk worker. `promised` includes closed files not yet released. */
     fun describe(): String =
         "accepting=$accepting writers=$writerCount promised=$promisedBytes lastRefusal=$lastRefusal closeFailure=$closeFailure"
 
-    private inner class Writer(raw: OutputStream, val reservation: Reservation, private val maxPayload: Long) : OutputStream() {
+    private inner class Writer(private val raw: OutputStream, val reservation: Reservation, private val maxPayload: Long) : OutputStream() {
         // This is the OUTERMOST buffer. Shared uses only an unbuffered DataOutputStream above us.
         private val output = BufferedOutputStream(raw)
         private var written = 0L
@@ -144,21 +178,27 @@ internal class ExternalDiagnosticOutputs(
             if (failedClose) throw IOException("diagnostic_close_unconfirmed")
             // BufferedOutputStream.close flushes before closing. Any failure retains the reservation,
             // blocks late writes and prevents runtime generation handover; never pretend it released.
+            var flushed = false
             try {
                 output.flush()
+                flushed = true
                 output.close()
             }
             catch (error: Throwable) {
                 failedClose = true
                 closeFailure = "${error.javaClass.simpleName}:${error.message}"
+                // A failed flush must not also leak the descriptor (output.close was never reached). The close
+                // stays unconfirmed: bytes may be missing, so the writer, its promise and the generation remain held.
+                if (!flushed) runCatching { raw.close() }
                 throw error
             }
             closed = true
-            synchronized(admission) {
+            // Memory only: the caller may be the audio receive thread. The worker releases the reservation.
+            synchronized(registry) {
                 writers.remove(this)
                 writerCount = writers.size
-                promisedBytes -= reservation.reservedBytes
-                reservation.release()
+                closedUnreleased.add(reservation)
+                releasePending = true
             }
         }
     }

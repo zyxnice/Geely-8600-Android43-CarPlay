@@ -246,6 +246,7 @@ class ForensicsRuntime private constructor(
                     // Buffered fault facts take priority over optional output admissions/status scans.
                     front.drainTo(consumer::record, 4096)
                     drainDiskRequests()
+                    externalOutputs?.releaseClosed() // closes on media threads leave the Store release to this thread
                     if (budgetSampleWanted) {
                         budgetSampleWanted = false
                         refreshBudgetState()

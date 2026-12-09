@@ -124,7 +124,13 @@ class AudioPacketCapture(
         if (!closed.compareAndSet(false, true)) return
         val output = output
         try {
-            output?.flush()
+            // A failed flush still closes: the provider's stream releases its file and keeps its own account
+            // of the unconfirmed bytes. Skipping close here left the descriptor open until the runtime stopped.
+            try {
+                output?.flush()
+            } catch (error: Exception) {
+                Log.w(TAG, "audio capture flush failed type=$streamType", error)
+            }
             output?.close()
         } catch (error: Exception) {
             Log.w(TAG, "audio capture close failed type=$streamType", error)

@@ -342,3 +342,26 @@ GREEN（`output/slice-a2b/green-target.log`、`green-xml/`）：forensics 包、
 - 页面销毁后失败：没有过期对话框，runtime 仍是同一代，日志恰好一条，含 `entry=host|settings`、`kind=BUSY`、`worker_timeout`，并带原始 `DiagnosticSaveException` 对象。
 
 未覆盖与限制：队列满导致的繁忙与 worker 超时走同一类别和同一句话，界面层只测了超时这一种；真实渲染与六语言观感仍待 Gate 2；四种非中英文的“繁忙”译文未经母语者校对。
+
+## 52 续接 A5：音频 capture 关闭路径（P3-2、P3-3，2026-12-09，Mac）
+
+新增用例：`common/src/test/.../forensics/AudioCaptureCloseContentionTest.kt` 2 项，`ExternalDiagnosticOutputsTest.aFailedLastFlushStillClosesTheFileAndKeepsDebtAndGeneration` 1 项。
+
+P3-2 的复现走生产链路：真实 `CarPlayMediaEngine.onAudio`（SETUP）建立三路音频流，真实 `airplay-audio-rx` 线程经回环 UDP 收到按会话密钥加密的 RTP 包，真实 `AudioPacketCapture` 的 512 包上限，真实 `onTeardown`，真实运行中的 `ForensicsRuntime`、它的 capture provider、Store 和外部输出。唯一的安排是让某一次历史扫描耗时变长（往 Store 的 producer 列表里加一个扫描时等待的 producer，相当于一块慢盘）；所有等待都有正数超时。capture 目录用应用外部目录：这台 Mac 的内部 files 目录在 `/var` 符号链接之后，生产的祖先检查会拒绝它，这是主机环境的事实，与车机无关。
+
+RED（修复前，`output/slice-a5/red.log`、`red-xml/`，19 项中 2 项失败）：
+
+- 第三路流的准入扫描进行期间，音乐流到达包上限：接收线程在 3 秒内只交付了 540 包中的 511 包，即第 512 包的关闭把接收线程停住，后面的音频包不再送往解码；同一时间控制线程的 TEARDOWN 在 3 秒内没有返回。扫描结束后两者才继续。
+- 最后一次 flush 失败（底层写入报 ENOSPC）后，底层文件的关闭次数是 0。
+
+只改 `Writer.close()` 之后，P3-2 的用例通过，而 P3-3 的用例仍然是 0 次关闭；由此确认 `AudioPacketCapture.close()` 在 flush 抛错后不再调用 close，这一层也需要补。这次中间运行的日志被最终运行覆盖，没有单独保留。
+
+GREEN（`output/slice-a5/green-target.log`、`green-xml/`）：forensics 包、`DiagnosticExport*`、报告原因与预算复现共 22 个类 160 项，0 失败 0 错误 0 跳过；shared 里音频与媒体引擎相关的 4 个类 10 项通过（`green-shared-audio.log`）。确认的事实：
+
+- 扫描进行期间，接收线程把越过包上限之后的包照常交付，TEARDOWN 立即返回。
+- capture 文件完整，恰好 512 条记录；全部关闭后 worker 归还预留，状态回到 `writers=0 promised=0`，Store 的计费不高于关闭之前。
+- 同一路流重复 SETUP 六次后 TEARDOWN：六个文件都留在磁盘上，没有遗留的写入者或承诺，Store 只按这些文件的实际大小计费。
+- flush 失败后底层文件恰好关闭一次；写入者仍在登记表，`closeFailure` 写明原因，预留仍然计费，撤销返回 false，之后的撤销不会再关第二次。
+- 原有的关闭失败、撤销、迟到写入、并发准入等用例未改、全部通过。
+
+未覆盖与限制：H53 上一次预算扫描实际多长没有现场数据（主机上约 35ms，Windows 主机测到过 526ms），所以这项修复在车上能减少多少音频停顿没有实测；51 的现场日志里也没有把某次音频间隙归因到 capture 关闭的证据。capture 只在用户打开音频抓包标记时存在，关闭时接收线程上仍有它自己文件的一次 flush 与 close（单个文件的 IO，不是扫描）。完整 common 与 shared 在 A 段末尾统一再跑。

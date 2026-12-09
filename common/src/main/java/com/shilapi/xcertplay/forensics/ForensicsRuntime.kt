@@ -262,17 +262,9 @@ class ForensicsRuntime private constructor(
         val budget = ForensicsBudget.load(File(root, "config.properties"))
         val freeSpace = StatFsFreeSpace(filesDir)
         val logs = File(filesDir, "logs")
-        // Existing diagnostic producers (files/logs, frame-trace, audio-captures) are charged at
-        // max(actual, normal bound) and never written or deleted here. The helper's program files
-        // (dex, VM cache, leases) are code, outside the diagnostic cap, but checked against the floor.
-        val external = runCatching { appContext.getExternalFilesDir(null) }.getOrNull()
-        val frameTrace = runCatching {
-            com.shilapi.xcertplay.compat.RuntimeDiagnostics.enabled() &&
-                com.shilapi.xcertplay.compat.GeelyMediaPerformance.load(appContext).stage == "B"
-        }.getOrDefault(true) // unknown -> assume the producer may run (charge its bound)
-        val store = ForensicsStore(root, budget, freeSpace, producers = LegacyProducers.of(filesDir, external, frameTrace, Environment.getExternalStorageDirectory(), { path ->
-            StatFsFreeSpace(if (path.exists()) path else path.parentFile ?: path, strictBlock = true).blockSize()
-        }))
+        val storage = awaitKnownStorage(filesDir, root, budget, freeSpace)
+        val store = storage.store
+        val external = storage.external
         store.initialize()
         storeRef = store
         checkRunning()
@@ -338,9 +330,10 @@ class ForensicsRuntime private constructor(
             .put("storeFreeReserveBytes", store.freeReserveBytes)
             .put("storeConfig", budget.configNote)
             .put("storeBlockBytes", store.blockBytes)
-            .put("legacyProducers", store.producerReport())
+            .put("storageWait", storage.waited)
+            .put("legacyProducers", store.describe(store::producerReport))
             .put("restoredDebts", debtLog.joinToString(";"))
-            .put("overLimitBytesAtStart", store.overLimitBytes())
+            .put("overLimitBytesAtStart", store.describe(store::overLimitBytes))
             .put("hardCapGuarantee", "API18_KNOWN_PATHS_ADMISSION_BUDGET;historical_excess_retained;MediaStore_SAF_outside_guarantee")
             .put("programAreaBytes", "${FileSafety.sizeOf(GeelyForensicsBackends.privateDirectory(filesDir), blockBytes = store.blockBytes)} (code; outside the diagnostic cap, floor-checked)")
             .put("recovery", recovery.joinToString(";"))
@@ -359,11 +352,73 @@ class ForensicsRuntime private constructor(
             })
         externalOutputs = ExternalDiagnosticOutputs(store,
             listOfNotNull(File(filesDir, LegacyProducers.AUDIO_CAPTURE_DIRECTORY), external?.let { File(it, LegacyProducers.AUDIO_CAPTURE_DIRECTORY) }),
-            Environment.getExternalStorageDirectory(), { target -> StatFsFreeSpace(target, strictBlock = true) },
+            storage.reportRoot, { target -> StatFsFreeSpace(target, strictBlock = true) },
             { target -> target.canWrite() && (target.absolutePath.startsWith(filesDir.absolutePath + File.separator) || target == filesDir || Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) })
         refreshBudgetState()
         nextBudgetSampleNs = System.nanoTime() + 5_000_000_000L
         startupStatus = "RUNNING"
+    }
+
+    /** Budget inputs of one generation, fixed only after every producer scan of them succeeded. */
+    private class KnownStorage(val store: ForensicsStore, val external: File?, val reportRoot: File, val waited: String)
+
+    /**
+     * Nothing on disk starts before the external history is KNOWN. Until the shared volume is mounted and
+     * every producer scans strictly, this generation keeps only its memory front (hub, watchdog, bounded
+     * facts) and reports WAITING_STORAGE: no Store directory, debt restore, emergency log, black box,
+     * helper, capture or heartbeat exists yet, so a retry has nothing of its own to tear down and the one
+     * Store that is ever initialized is the one returned here. Unknown history is never charged as zero and
+     * never bypassed by an internal-only budget; it only delays this generation's disk side.
+     */
+    private fun awaitKnownStorage(filesDir: File, root: File, budget: ForensicsBudget, freeSpace: FreeSpace): KnownStorage {
+        val frameTrace = runCatching {
+            com.shilapi.xcertplay.compat.RuntimeDiagnostics.enabled() &&
+                com.shilapi.xcertplay.compat.GeelyMediaPerformance.load(appContext).stage == "B"
+        }.getOrDefault(true) // unknown -> assume the producer may run (charge its bound)
+        val startedNs = System.nanoTime()
+        var delayNs = STORAGE_RETRY_MIN_NANOS
+        var attempts = 0
+        var lastReason = ""
+        while (true) {
+            checkRunning()
+            attempts++
+            try {
+                // Early in boot the mount service may not answer at all; that is "not known yet", not a failure.
+                val state = runCatching { Environment.getExternalStorageState() }.getOrNull()
+                if (!LegacyProducers.scannable(state)) throw IOException("SCAN_UNKNOWN:storage_state:$state")
+                // Only the root the platform itself reports is resolved (its own alias, e.g. /sdcard to the
+                // mount point). Every link below that root is still refused by the scans and by admission.
+                val reportRoot = Environment.getExternalStorageDirectory().canonicalFile
+                val external = runCatching { appContext.getExternalFilesDir(null) }.getOrNull()
+                // Existing diagnostic producers (files/logs, frame-trace, audio-captures, reports) are charged
+                // at max(actual, normal bound) and never written or deleted here. The helper's program files
+                // (dex, VM cache, leases) are code, outside the diagnostic cap, but checked against the floor.
+                // A candidate Store is memory only until initialize(); a refused candidate leaves no trace.
+                val store = ForensicsStore(root, budget, freeSpace, producers = LegacyProducers.of(filesDir, external, frameTrace, reportRoot,
+                    reportRootState = { runCatching { Environment.getExternalStorageState() }.getOrNull() },
+                    blockSizeForPath = { path ->
+                        StatFsFreeSpace(if (path.exists()) path else path.parentFile ?: path, strictBlock = true).blockSize()
+                    }))
+                store.producerPromiseBytes() // the same strict scan every later reserve repeats
+                val waitedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                if (attempts > 1) Log.i(TAG, "forensics storage known generation=$generation attempts=$attempts waitedMs=$waitedMs")
+                return KnownStorage(store, external, reportRoot,
+                    "attempts=$attempts waitedMs=$waitedMs" + if (lastReason.isEmpty()) "" else " lastUnknown=$lastReason")
+            } catch (error: IOException) {
+                val reason = error.message ?: error.javaClass.simpleName
+                if (reason != lastReason) Log.w(TAG, "forensics waiting for storage generation=$generation reason=$reason")
+                lastReason = reason
+                startupStatus = "WAITING_STORAGE:$reason"
+            }
+            // Facts and stop() unpark this worker; neither may turn into an immediate rescan.
+            val untilNs = System.nanoTime() + delayNs
+            while (running) {
+                val leftNs = untilNs - System.nanoTime()
+                if (leftNs <= 0) break
+                LockSupport.parkNanos(this, leftNs)
+            }
+            delayNs = minOf(delayNs * 2, STORAGE_RETRY_MAX_NANOS)
+        }
     }
 
     private fun tearDown() {
@@ -395,6 +450,8 @@ class ForensicsRuntime private constructor(
     companion object {
         private const val TAG = "DiPlayForensics"
         private const val TICK_NANOS = 250_000_000L
+        private const val STORAGE_RETRY_MIN_NANOS = 1_000_000_000L
+        private const val STORAGE_RETRY_MAX_NANOS = 15_000_000_000L
         private val OWNER_LOCK = Any()
         private var active: ForensicsRuntime? = null
         private var pending: ForensicsRuntime? = null

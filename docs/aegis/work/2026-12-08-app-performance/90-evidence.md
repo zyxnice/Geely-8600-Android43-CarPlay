@@ -201,3 +201,37 @@ root Windows43 common550中22失败40skip；shared962零失败6skip、Geely lint
 最小修复只改该fixture After：Controller close/原2秒确认；Host真实单线程worker优雅shutdown+原2秒终止确认，Paused先runAll；worker完成后idle主线程发布completeClose，再处理可能recreate的新Host资源、销毁，最后才clear。断言pending/stopping/旧owner均无残留，保留受控暂停有效回归和全部原业务断言；不反射强清门、不取消未执行清理、不放宽production clear/store、不fork隔离。
 
 Mac相邻41项0失败0错误0跳过（29s）：HostReveal7、HostStartup9、PmHostReady6、ManualHotspot4、UncleanTeardown15，原件host-reveal-fixture-green.log、host-reveal-fixture-green-results.zip。当前只证明确定窗口修好；原Windows22失败是否全部消除由root按原完整门验证，独立test review尚待，产品43及APK契约未变。
+
+## 52 续接 A1：取证 runtime 对外部存储根的依赖（P1-1，2026-12-09，Mac）
+
+测试：`common/src/test/.../forensics/ForensicsStorageWiringTest.kt`，7 项。全部经真实 `ForensicsRuntime.start`→`setUp`；根目录、挂载状态和应用外部目录由 `Environment`（Robolectric shadow）给出，空间与块大小来自 `StatFs`，报告走真实 `DiagnosticExportStore.saveLegacy`。没有用反射替换 `externalOutputs`、`producers` 或磁盘队列。
+
+基线 `43819d1` 上的 RED（任务目录 `output/slice-a1/p1-red.log`、`p1-red.xml`）：7 项中 6 项失败。
+
+- 卷不存在、根目录不可读、`Environment` 根本身是链接：`startupStatus` 为 `FAILED:IOException:SCAN_UNKNOWN:report_root`，本代退出，没有任何重试者。
+- 挂载点存在但未挂载（可读空目录）：直接 `RUNNING`，外部历史按 0 计。这一条不是 runtime 退出，而是“未知当 0”。
+- 运行中卷消失后停止：已打开的事件包留在 `.tmp-incident-*`，没有由属主提交。原因是 `metadata()` 里仅供说明的 `storeChargedBytes` 触发扫描并抛出。
+- 运行中卷消失再回来、期间不停止：基线也通过（每次 reserve 重新扫描），作为保护项保留。
+
+修复后的 GREEN（`output/slice-a1/p1-green.log`、`green-xml/`）：7 项全过。覆盖的事实：
+
+- 等待期间本代仍是属主，hub 仍指向它的内存前端；计数后端的 `restoreDebts`/`privileged`/`capture`/`start` 都是 0，没有心跳线程，没有 Store，`files/forensics` 目录不存在；报告被拒且卷上没有新文件。
+- 挂载后同一代进入 `RUNNING`：上述后端各恰好 1 次、心跳线程 1 个、Store 实例不变；挂载后才可见的旧报告被计入（`legacy_reports:actual=4096`）；等待期间缓冲的触发被回放并打开事件包；报告保存成功且写在卷根。
+- 根别名：`Environment` 根是指向真实目录的链接时正常运行，报告写到真实目录；在根内放一个带报告前缀的链接后，reserve 与报告都被拒，链接目标内容未变；移除链接后恢复。
+- 运行中失效：reserve 以 `SCAN_UNKNOWN` 拒绝，本代保持 `RUNNING`；停止后事件包已提交、无 `.tmp-`/`.incomplete`，抓包 `stop` 1 次、心跳 0；失效期间新启动的一代进入等待且没有第二次 `capture`；卷回来后继续，reserve 与报告恢复。
+- 等待中 `stop()`：`CANCELLED_DURING_SETUP`，后端调用 0，hub 清空；下一代正常启动。
+
+另加 `ForensicsStoreTest.anUnknownProducerScanRefusesEveryAdmissionAndIsNamedInDiagnosticsWithoutThrowing`：未知扫描下 `reserve` 拒绝、`checkOutsideBudget` 返回原因、`describe` 给出 `SCAN_UNKNOWN` 文本，恢复后三者正常。这一项依赖新增的 `describe`，在基线上不能编译，不算基线 RED。
+
+夹具变化：`ForensicsRuntimeGenerationTest`、`StartupRaceTest`、`RuntimeDebtOrderTest`、`GeelyForensicsBackendsTest` 的 `@Before` 各加一行声明外部存储已挂载。Robolectric 默认状态是 `removed`，不声明时真实 runtime 会按新规则等待；原有断言一条未改。
+
+回归：定向 14 个类 99 项 0 失败 0 跳过；最终源码完整 `:common:testDebugUnitTest` 558 项、0 失败、0 错误、36 跳过（51 最终为 550 项，本片新增 8 项），`:mobile:lintGeelyUsb` 通过（`output/slice-a1/common-full.log`、`common-full-summary.json`）。shared 未改动、未重跑。
+
+未覆盖与限制：
+
+- 没有 API18/H53 结果。H53 的 `EXTERNAL_STORAGE`、`/sdcard` 是否链接、开机挂载时序和 `Environment` 状态取值都未取证；主机上的 `Environment` 是 shadow。
+- `StatFs` 对根目录失败（块大小未知）没有单独用例：Robolectric 的 `StatFs` shadow 块大小固定 4096。该条件与其他未知走同一个 `SCAN_UNKNOWN`→等待路径，路径本身已覆盖。
+- 等待期间事实只在内存（4096 条，满后计数丢弃）；长时间等待会丢后到的事实。
+- 通过门之后、`RUNNING` 之前再次失效时，应急日志、黑匣子、抓包按既有“启动时被拒”显示 SKIPPED，本代不重试这些部件。
+- 外部应用目录下的音频抓取目录没有做根别名处理，别名 ROM 上仍被 `symlink_ancestor` 拒绝（与 51 相同）。
+- 每次 reserve 现在多读几次 `Environment` 挂载状态（binder 调用），H53 上的耗时未测；P2-2 的周期扫描在 A3 处理。

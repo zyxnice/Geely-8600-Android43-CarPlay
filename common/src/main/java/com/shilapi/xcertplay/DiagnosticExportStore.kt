@@ -35,7 +35,8 @@ internal object DiagnosticExportStore {
         val runtime = ForensicsRuntime.current() ?: throw IOException("Diagnostic storage owner unavailable")
         val opened = runtime.openReport(fileName, bytes)
         // The only production root is Environment's shared root; never accept arbitrary alternate roots.
-        if (opened.file.parentFile?.absoluteFile != directory.absoluteFile) {
+        // The owner resolves the platform's own alias of that root (e.g. /sdcard), so compare resolved paths.
+        if (!runCatching { opened.file.parentFile?.canonicalFile == directory.canonicalFile }.getOrDefault(false)) {
             opened.stream.close()
             throw IOException("Diagnostic report destination changed")
         }

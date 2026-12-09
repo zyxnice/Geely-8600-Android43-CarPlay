@@ -2,6 +2,8 @@
 
 本目录是本轮唯一的过程记录：`10-intent.md`（需求/架构/计划/验收）、`20-checkpoint.md`（切片进度与续接）、`90-evidence.md`（复现、探针和测试证据）。任务目录里的 handoff 只做索引。
 
+> **2026-12-09 续接（52 候选，原生 Mac Fable 实施）**：用户新目标是修复独立审查列出的问题，并实际确认/提高流畅度和有效帧率、解决“口型或节奏与声音不同步”及声音延迟。分支 `codex/native-repair-av-perf-20261209`，起点 `43819d1`（51 / 1.2.18-PERF 最终候选）。与 51 历史的区别：51 是按评估报告落实 D1、P1–P4 和统一预算；本轮是对 51 的审查问题做实际修复（切片 A），再按 Windows 采集的 51 实车基线做画面与音画修复（切片 B）。51 分支、APK 和下文全部历史段落保留原样，本轮内容集中在文末“52 续接”一节，仍用这三份文件，不另建台账。
+
 ## 基线、参照与授权
 
 - 基线：`166e9b36aed65f45cb129bbcc2509474178e07e2`（50 / 1.2.17-UIFIX，业务 9e6cf04），分支 `codex/app-performance-20261208`，隔离 worktree。
@@ -146,3 +148,42 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 ## 43最终全量后的测试隔离小切片
 
 根因假设：HostRevealReevaluationTest换手机走真实shutdown后，旧After先销毁/clear再关闭Controller，没有等待Host teardown与主线程成功release，故PendingClose在fixture后残留并污染同SDK后类。只改该测试及本10/20/90，不动43冻结产品。先在现有真实换手机用例注入成熟PausedExecutorService控制Host cleanup，在旧After增加PendingClose/isStopping后置断言取得确定RED；再真实drain/await Controller、Host worker及main release后才clear/销毁，保留原全部业务断言及有效回归。不延长2秒求绿、不强制null全局字段、不改production clear/store、不fork隔离。
+
+## 52 续接：审查问题修复与实测驱动的音画优化（2026-12-09，原生 Mac Fable）
+
+### 需求与边界
+
+- 授权：修改本 App 必要源码、有效回归测试、既有文档和 52 构建 recipe，在本分支分切片本地提交。不 push、不上传、不建 PR、不合 main；不连接/安装/重启/操控车机，不切热点/USB/导航音量/HUD/4G；不装新工具或依赖。唯一产品与 Git 写入者是本会话。
+- 不变量：3,000,000,000B 硬上限、默认 256MiB、512MiB 空间底线；未知外部历史不当 0；关闭未确认保留债务与代次；旧报告/音频/日志不删不改；API18、单 DEX035、同签名、78 asset/native 保护、永久 5GHz 维护、USB guard、HUD、导航/音乐独立音量、焦点语义、AAC 质量、USB/NCM 配置。
+- 证据口径：Windows 全量 1512 项零失败/46 跳过是协调者提供的证据。Mac 上 shared 两项 `dalvik_cache_alias` 路径别名失败原样保留，不写成零失败。主机测试不等于实车改善。
+
+### 上一轮审查逐项处置
+
+| 项 | 处置 | 依据与计划 |
+|---|---|---|
+| P1-1 外部扫描未知使 runtime 退出 | **确认缺陷**（已经真实 `setUp` 接线复现） | 见下文 A1。复现还暴露两处同源问题：未挂载的空挂载点被当成 0 历史；存储在运行中失效时，已预留的事件包因一个仅供说明的元数据字段抛错而无法提交。 |
+| P2-1 报告失败原因不可见 | **确认缺陷**（实现缺口）；多条件准入本身是 S9 的既定设计 | A2：在错误属主保留类型化原因，Host 与设置页两个入口给出可行动的六语言提示，原异常照常记录。Host 自检失败时 runtime 未启动这一条在 A2 核对后单独给结论。 |
+| P2-2 每 5 秒全量扫描 | **待测假设** | A3：先在主机量化真实扫描调用数与文件系统操作数，再改为按需/低频；reserve 与 target floor 的新鲜检查不动，状态旧值不参与配额判定。 |
+| P3-1 RELEASING 期间 Host 重建后不重绘 | **待测假设** | A4：能稳定复现才修；最终 false 门、旧失败续程不复活、明确新连接才有新 owner 三条保持。 |
+| P3-2 音频 capture close 等扫描锁 | **待测假设** | A5：沿真实 `media.onAudio` 的重复 SETUP/TEARDOWN/512 包上限复现后修；不新增无界队列、每包扫描或常驻线程。 |
+| P3-3 flush 失败不关底层流 | **确认缺陷**（静态成立，A5 取运行证据） | A5：flush 失败后仍关闭底层流；关闭未确认继续保留债务与旧代，不提前 release。 |
+| P3-4 pendingClose 期间 intent 丢弃 | **倾向既有设计限制**，A6 核对契约后定 | 既有契约是“取消、返回及重复启动请求不自动重连”，重放 USB intent 可能复活旧失败连接或抢旧 owner；没有充分证据不扩大连接状态机。 |
+| P3-5 测试覆盖缺口 | **确认** | 随各切片补：A1 补真实 `setUp` 接线与真实 `saveLegacy` 入口；其余随 A2–A5。 |
+
+### A1 架构结论与 Change Necessity
+
+- 属主：预算输入是否“已知”由扫描属主 `LegacyProducers` 判定；何时开始磁盘侧工作由 `ForensicsRuntime.setUp`（worker 线程）决定；额度仍只有 `ForensicsStore` 一个 owner。Host 入口不变，仍只调用一次 `startForensics`。
+- 根因假设：`setUp` 把“外部历史暂时不可知”当成不可恢复的初始化错误，并且在知道预算输入之前就已开始磁盘侧工作，所以一次未知既让整代退出，又没有任何重试者。
+- Decision: `code-change`。不改代码时，开机自启早于挂载、根目录不可读或 ROM 把根做成链接，都会让整段行程没有取证和手动报告。只加 `try/catch` 让 runtime 继续则会在未知历史下放行内部写入，违反 3GB 上限，不采用。
+- 最小边界：
+  1. `setUp` 最前面增加“等预算输入已知”一步：`Environment` 状态为已挂载（或只读挂载）且全部 producer 严格扫描成功之前，本代只保留内存前端（hub、watchdog、有界事实队列），状态为 `WAITING_STORAGE:<原因>`，不建 Store 目录、不恢复债务、不建应急日志/黑匣子、不起 helper、抓包和心跳。之后退避重试（1 秒起、上限 15 秒）。通过后把原有 `setUp` 执行一次。因为等待期间没有启动任何磁盘侧部件，重试不存在“旧 helper/writer/心跳未收尾”的问题，测试用计数后端和线程名证明。
+  2. 未挂载判定进入 `legacy_reports` 扫描本身，运行中卸载（挂载点变成可读空目录）同样是 `SCAN_UNKNOWN`，所有 reserve 继续由 Store 拒绝。
+  3. 只把 `Environment` 报告的根解析为规范路径（平台自己的别名，如 `/sdcard`），根以下的任何链接照旧拒绝；`saveLegacy` 的目的地核对按同一规范路径比较。外部应用目录下的音频目录不做别名处理，别名 ROM 上仍按原逻辑拒绝。
+  4. 仅供说明的字段（能力报告、事件元数据、债务日志行）遇到未知扫描时写出 `SCAN_UNKNOWN` 文本或 -1，不再中断 `setUp` 或事件包提交；准入判定不读这些字段。
+- 保留的行为：未知时拒绝一切新增；运行中失效不退出本代，恢复后自动继续；等待期间报告与音频准入拒绝；`stop()` 可随时取消等待并交接下一代。
+- 已知限制：等待期间事实只在内存，队列 4096 满后计数丢弃；通过门之后到 `RUNNING` 之间若再次失效，应急日志/黑匣子/抓包按既有“启动时被拒”路径显示 SKIPPED，本代不再重试这些部件（与既有空间不足启动一致）。`getExternalFilesDir` 在已挂载时仍返回 null 的设备沿用原来的仅内部 producer 行为。
+- 验证：`ForensicsStorageWiringTest`（真实 `start`→`setUp`、`Environment`/`StatFs` shadow、真实 `saveLegacy`），先 RED 后 GREEN；邻近 `ForensicsRuntimeGenerationTest`、`StartupRaceTest`、`RuntimeDebtOrderTest`、`GeelyForensicsBackendsTest`、`ExternalDiagnosticOutputsTest`、`LegacyProducerBudgetTest`、`ForensicsStoreTest`、`DiagnosticExportStoreTest`、`IncidentRecorderTest`。Robolectric 默认外部存储状态是 `removed`，启动真实 runtime 的既有夹具需要显式声明已挂载，这是前提声明，不是放宽断言。
+
+### 切片顺序
+
+A1 取证存储就绪门（本节）→ A2 报告失败原因 → A3 周期扫描测量与收敛 → A5 音频 capture 关闭路径 → A4 重建重绘 → A6 intent 契约结论 → B 音画（Windows 51 基线到达后按证据定；到达前审计接收→解码→提交→纹理与音频到包→解码→AudioTrack 调用链并建立主机最小复现）。每片单独提交并在 20/90 记录。A1 提交后输出 `SLICE-A-READY.json` 供协调者独立审查。

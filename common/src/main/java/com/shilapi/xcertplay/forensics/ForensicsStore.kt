@@ -275,6 +275,13 @@ class ForensicsStore(
     }
 
     /**
+     * For diagnostic text only (capability report, incident metadata, log lines): the value, or the named
+     * unknown when a producer scan cannot be completed. Admission never reads this; [reserve] and
+     * [checkOutsideBudget] rescan and refuse on their own.
+     */
+    fun describe(read: () -> Any): Any = try { read() } catch (error: Exception) { "SCAN_UNKNOWN:${error.message}" }
+
+    /**
      * Free-space check for writes that are deliberately OUTSIDE the diagnostic budget (program code such
      * as the helper dex and its VM cache): they must still leave the partition floor intact, after all
      * open promises and producer headroom. Returns null if allowed, else the reason.
@@ -282,7 +289,10 @@ class ForensicsStore(
     fun checkOutsideBudget(bytes: Long): String? = synchronized(lock) {
         val available = runCatching { freeSpace.availableBytes() }.getOrDefault(-1L)
         if (available < 0) return@synchronized "free_space_unknown"
-        val outstanding = open.values.sumOf { it.reservedBytes } + producerPromiseBytes()
+        // An unknown producer scan is a refusal with its reason, like in reserve; never an exception.
+        val outstanding = open.values.sumOf { it.reservedBytes } + try { producerPromiseBytes() } catch (error: Exception) {
+            return@synchronized "SCAN_UNKNOWN:${error.javaClass.simpleName}:${error.message}"
+        }
         if (available - outstanding - bytes < budget.freeReserveBytes)
             "LOW_SPACE:available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}" else null
     }

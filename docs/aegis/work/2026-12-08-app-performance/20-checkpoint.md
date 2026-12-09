@@ -1,3 +1,20 @@
+# 52 续接（2026-12-09，原生 Mac Fable；当前状态以本节为准）
+
+分支 `codex/native-repair-av-perf-20261209`，起点 `43819d1`。只在本地提交，未 push、未构建分发 APK、未联系车机或云。需求、逐项处置和计划在 `10-intent.md` 文末“52 续接”，证据在 `90-evidence.md` 文末同名各节。下方所有 51 段落是各自提交时的历史记录。
+
+| 切片 | 状态 | 内容 |
+|---|---|---|
+| A1 | 已提交（见 `git log`，主题 “fix: wait for known storage…”） | P1-1：取证 runtime 等预算输入已知后才开始磁盘侧工作；平台根别名；未挂载不当 0；说明性字段不再中断初始化或事件包提交。真实 `setUp` 接线测试 7 项先 RED 后 GREEN。 |
+| A2 | 待做 | P2-1 报告失败原因（Host 与设置页两个入口，六语言）。 |
+| A3 | 待做 | P2-2 周期扫描：先测量再收敛。 |
+| A5 | 待做 | P3-2/P3-3 音频 capture 关闭路径。 |
+| A4 / A6 | 待做 | P3-1 重建重绘复现；P3-4 intent 契约结论。 |
+| B | 证据已到，分析中 | Windows 51 实车基线 12 个文件已在任务 `inputs/field51`，SHA 与清单一致。结论与改动另记。 |
+
+A1 实际跑过的检查（Mac，主机）：定向 14 个类 99 项先行通过；最终源码完整 `:common:testDebugUnitTest` 558 项、0 失败、0 错误、36 跳过，`:mobile:lintGeelyUsb` 通过。shared 本片未改动、未重跑，此前两项 Mac `dalvik_cache_alias` 失败的事实不变。没有 API18 设备或 H53 结果。
+
+A1 装车后第一步只读核对（由协调者在获得停车确认后执行，本会话不操作车机）：能力报告里 `startup=RUNNING`、`storageWait` 为 `attempts=1`、`budgetState` 不是 `SCAN_UNKNOWN`；并记录 `EXTERNAL_STORAGE`、`/sdcard` 是否为链接及 `Environment` 状态。如果 H53 的主存储长期报告非 `mounted`，52 会停在 `WAITING_STORAGE` 而 51 会直接运行，这是本片引入的行为差异，需要实车事实确认。
+
 # 当前增量：43后测试隔离修补（2026-12-09）
 
 root追加授权仅修改HostRevealReevaluationTest及唯一10/20/90。43产品源码继续冻结。本次已用现有真实换手机动作+PausedExecutorService取得旧After确定RED（业务断言通过，收尾PendingClose非空），随后只修fixture资源/worker/UI-release屏障，原业务断言全部保留。Mac本类与相邻生命周期41项0失败0跳过；root将按原Windows完整路径重跑，并安排独立test review。不能据此把原Windows550/22fail/40skip直接记为已全部消除。

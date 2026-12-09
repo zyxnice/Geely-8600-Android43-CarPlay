@@ -526,7 +526,8 @@ class IncidentRecorder(
         .put("storeLimitBytes", store.limitBytes)
         .put("storeFreeReserveBytes", store.freeReserveBytes)
         .put("storeConfig", store.configNote)
-        .put("storeChargedBytes", store.chargedBytes())
+        // Informational: an unknown scan is written as such and never keeps a reserved bundle from committing.
+        .put("storeChargedBytes", store.describe(store::chargedBytes))
         .put("clock", JSONObject().put("monotonicNs", monotonic()).put("wallMs", wall()))
 
     private fun triggerJson(trigger: ForensicTrigger, signal: Signal) = JSONObject()

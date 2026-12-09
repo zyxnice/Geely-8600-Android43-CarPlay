@@ -78,10 +78,19 @@ object LegacyProducers {
     }
 
     /**
+     * Mount states in which the shared volume can really be listed (Environment.MEDIA_MOUNTED and
+     * MEDIA_MOUNTED_READ_ONLY). In any other state the report root may be a missing path or an empty
+     * mount point: its history is unknown, never zero.
+     */
+    fun scannable(state: String?): Boolean = state == "mounted" || state == "mounted_ro"
+
+    /**
      * @param filesDir app files directory; @param externalDir getExternalFilesDir(null) (may be null)
      * @param frameTraceEnabled stage B media performance with runtime diagnostics (the B+LOG candidate)
+     * @param reportRootState current mount state of the volume holding [reportRoot]; read on every scan
      */
-    fun of(filesDir: File, externalDir: File?, frameTraceEnabled: Boolean, reportRoot: File? = null, blockSizeForPath: ((File) -> Long)? = null): List<ExternalProducer> {
+    fun of(filesDir: File, externalDir: File?, frameTraceEnabled: Boolean, reportRoot: File? = null,
+           reportRootState: (() -> String?)? = null, blockSizeForPath: ((File) -> Long)? = null): List<ExternalProducer> {
         fun chargeBlock(path: File, storeBlock: Long): Long {
             val target = blockSizeForPath?.invoke(path) ?: storeBlock
             if (target !in 512L..65536L) throw java.io.IOException("SCAN_UNKNOWN:block_size:${path.name}")
@@ -103,7 +112,10 @@ object LegacyProducers {
         producers += ExternalProducer("audio_captures", audioDirectories, { 0L }, "actual_plus_per_setup_store_reservation",
             { block -> audioDirectories.sumOf { strictSize(it, chargeBlock(it, block)) } })
         if (reportRoot != null) producers += ExternalProducer("legacy_reports", emptyList(), { 0L }, "actual_plus_per_export_store_reservation",
-            { block -> reportBytes(reportRoot, chargeBlock(reportRoot, block)) })
+            { block ->
+                if (reportRootState != null) reportRootState().let { if (!scannable(it)) throw java.io.IOException("SCAN_UNKNOWN:storage_state:$it") }
+                reportBytes(reportRoot, chargeBlock(reportRoot, block))
+            })
         return producers
     }
 

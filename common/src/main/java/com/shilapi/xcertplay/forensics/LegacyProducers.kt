@@ -11,7 +11,7 @@ import java.io.File
  * |-------------------|----------------------------------|----------------------------------------------------------|
  * | session logs      | files/logs (diplay.log + 7 arch.) | sum_i max(a_i, slot) + one rotation copy (see logsBound)   |
  * | Wi-Fi disconnects | files/logs/wifi-disconnects.jsonl | AtomicFile backup + new: 2 x max(actual, 500 x 4 KiB)      |
- * | frame trace (B)   | <external or files>/frame-trace   | 64 MiB directory cap + 9 B (stage B + diagnostics only)   |
+ * | frame trace (B)   | external AND files /frame-trace   | each: 64 MiB directory cap + 9 B (stage B + diagnostics)  |
  * | audio captures    | files/ and external/audio-captures| actual + each active Store reservation                  |
  *
  * Report/audio history is read-only and scanned on every admission. New writers are bounded by the
@@ -100,14 +100,19 @@ object LegacyProducers {
         val producers = ArrayList<ExternalProducer>()
         producers += ExternalProducer("logs", listOf(logs), { block -> logsBound(logs, block) },
             "per_slot_session_logs+wifi_atomicfile+unknown_actual")
-        // AndroidMediaSink writes to external/frame-trace when external storage is available, else files/.
+        // AndroidMediaSink chooses the trace directory again for every decoder: external/frame-trace when
+        // the platform names the external directory at that moment, else files/frame-trace. The writer
+        // admits itself by that directory's own 64 MiB rule and never asks the Store, so EACH directory
+        // it can pick is promised its full bound in advance while the writer can run. The same directory
+        // reached by two names is one producer; a disabled writer promises nothing (actual only).
+        fun traceProducer(name: String, directory: File, enabledNote: String) = ExternalProducer(name, listOf(directory),
+            { block -> if (frameTraceEnabled) FRAME_TRACE_DIRECTORY_BYTES + (FRAME_TRACE_FILES + 1) * chargeBlock(directory, block) else 0L },
+            if (frameTraceEnabled) enabledNote else "disabled_actual_only",
+            { block -> strictSize(directory, chargeBlock(directory, block)) })
         val activeTrace = File(externalDir ?: filesDir, "frame-trace")
-        val inactiveTrace = if (externalDir != null) File(filesDir, "frame-trace") else null
-        producers += ExternalProducer("frame_trace", listOf(activeTrace),
-            { block -> if (frameTraceEnabled) FRAME_TRACE_DIRECTORY_BYTES + (FRAME_TRACE_FILES + 1) * chargeBlock(activeTrace, block) else 0L },
-            if (frameTraceEnabled) "stage_b_enabled" else "disabled_actual_only",
-            { block -> strictSize(activeTrace, chargeBlock(activeTrace, block)) })
-        if (inactiveTrace != null) producers += ExternalProducer("frame_trace_fallback", listOf(inactiveTrace), { 0L }, "actual_only", { block -> strictSize(inactiveTrace, chargeBlock(inactiveTrace, block)) })
+        val fallbackTrace = File(filesDir, "frame-trace").takeIf { externalDir != null && !sameDirectory(it, activeTrace) }
+        producers += traceProducer("frame_trace", activeTrace, "stage_b_enabled")
+        if (fallbackTrace != null) producers += traceProducer("frame_trace_fallback", fallbackTrace, "stage_b_enabled_fallback_directory")
         val audioDirectories = listOfNotNull(File(filesDir, AUDIO_CAPTURE_DIRECTORY), externalDir?.let { File(it, AUDIO_CAPTURE_DIRECTORY) })
         producers += ExternalProducer("audio_captures", audioDirectories, { 0L }, "actual_plus_per_setup_store_reservation",
             { block -> audioDirectories.sumOf { strictSize(it, chargeBlock(it, block)) } })
@@ -118,6 +123,10 @@ object LegacyProducers {
             })
         return producers
     }
+
+    /** One physical directory, whatever name reaches it; an unresolvable path is compared as written. */
+    private fun sameDirectory(first: File, second: File): Boolean =
+        runCatching { first.canonicalFile == second.canonicalFile }.getOrDefault(first.absoluteFile == second.absoluteFile)
 
     const val REPORT_PREFIX = "DiPlay-诊断报告-"
 

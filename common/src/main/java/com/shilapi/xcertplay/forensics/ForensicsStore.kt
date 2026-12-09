@@ -263,8 +263,13 @@ class ForensicsStore(
      * shared-storage root) and how many recursive scans of the forensics root this Store has done. Plain
      * counters for measurement; nothing decides on them.
      */
-    @Volatile var producerScanPasses = 0L; private set
-    @Volatile var rootScans = 0L; private set
+    @Volatile
+    var producerScanPasses = 0L
+        private set
+
+    @Volatile
+    var rootScans = 0L
+        private set
 
     fun externalBytes(): Long = countedExternal.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) } +
         producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }.also { producerScanPasses++ }

@@ -190,8 +190,17 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 - 根因假设：存储门只验证了共享根，把应用外部目录这个预算输入的“未知”当成了“不存在”。
 - Decision: `code-change`。最小边界只在 `awaitKnownStorage`：已挂载状态下 `getExternalFilesDir(null)` 抛错或返回 null 时抛出具名 `SCAN_UNKNOWN:external_files_dir:<异常类名|unavailable>`，走已有的等待与退避；拿到平台给出的真实路径、并且全部 producer 严格扫描通过后才固定本代 Store。不猜路径、不把未知计 0、不另开内部预算。`KnownStorage.external` 因此不再可空，音频目录白名单固定包含外部目录。
 - 与生产 writer 的路径一致性：Host 的一次性音频抓取目录和 `AndroidMediaSink` 的 frame-trace 目录都直接用 `getExternalFilesDir(null)` 的返回值，Store 的 producer 与音频白名单用的是同一个平台返回值（不做 canonical 改写），两边指向同一路径。扫描只拒绝叶子本身是链接的情况，平台在祖先上的别名不影响扫描；音频写入的 `requireSafeAncestors` 对祖先别名仍会拒绝，这是 A1 已列的既有限制，结果是拒写而不是漏计。
-- 保留的既有设计：外部目录在本代启动时已知、之后某次 decoder 创建时平台又返回 null，`AndroidMediaSink` 会退到内部 `frame-trace`。该目录在 Store 里一直按实际大小计入（`frame_trace_fallback`，每次 reserve 重新扫描），但没有预先承诺 64MiB 上界，这是 49 起的既定取舍（`LegacyProducerBudgetTest` 有对应断言），本片不改。
+- A1b 提交时把“启动后平台又答不出外部目录、`AndroidMediaSink` 退到内部 `frame-trace`”记成了保留的既有设计。复审（P1-FALLBACK）指出这是硬预算缺口而不是可以只记录的限制，结论成立，已在下文 A1c 修复；这里的原判断作废。
 - 行为差异（需实车事实）：API18 的 `getExternalFilesDir` 在目录不存在且创建失败时返回 null。如果 H53 上该调用在已挂载时长期返回 null，52 会一直停在 `WAITING_STORAGE:SCAN_UNKNOWN:external_files_dir:unavailable`，而 51 会以仅内部预算运行。应用声明了 `WRITE_EXTERNAL_STORAGE`，Host 现有的一次性外部抓取标记也依赖该目录可用，但本轮没有 H53 的直接读数。
+
+### A1c：frame-trace 备用目录的未来增长没有预留（复审 P1-FALLBACK）
+
+- 来源：任务目录 `inputs/NATIVE-REPAIR-A1B-REVIEW.md`。我同意：`LegacyProducers` 给外部 `frame-trace` 计 `max(actual, 64MiB+块开销)`，给内部 `files/frame-trace` 只计实际大小；而帧日志的写入者每建一个 decoder 都重新选目录，只按所选目录自己的 64MiB 规则放行，不经过 Store。外部目录已满时 Store 会把剩余额度承诺给别的诊断，之后写入者改写内部目录，总量就超过承诺；配置到 3,000,000,000B 时会越过硬上限。
+- 根因假设：预算只给“启动时认定的活动目录”预留了帧日志的未来增长，而写入者实际可写的是两个目录。
+- Decision: `code-change`。最小边界只在 `LegacyProducers.of`：帧日志可运行（阶段 B 且诊断开启）时，外部与内部两个 `frame-trace` 目录各自计 `max(actual, 64MiB + 9 个块)`；两个名字指向同一物理目录（没有外部目录，或外部目录就是 files）时只算一个；帧日志不可运行时两个目录都只计实际大小。写入者、Store、属主、3GB/256MiB/512MiB 三个数值都不动，不删旧文件。
+- 代价：默认 256MiB 额度下，阶段 B 加诊断的构建现在为帧日志预留约 128MiB（原来 64MiB），日志约 9MiB，留给抓包环、事件包和报告的额度相应减少约 64MiB。这是保证上限所必须的；需要更多事件留存时可以调高配置额度（上限仍是 3,000,000,000B）。
+- 既有断言的变更：`LegacyProducerBudgetTest.frameTraceAndAudioCaptureBoundsFollowTheirProducers` 里“备用目录只按实际大小计”的断言记录的正是被判定为缺口的行为，改为断言备用目录带同样的上界，并补一条“关闭时两个目录都不预留”。其余断言未动。
+- 顺带处理 A3 独立审查的 P3 排版项：`ForensicsStore` 新增的两个计数器声明拆成一项一行。
 
 ### A2：报告保存失败的原因（P2-1）
 

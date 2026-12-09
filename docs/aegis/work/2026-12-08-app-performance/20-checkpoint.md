@@ -6,6 +6,7 @@
 |---|---|---|
 | A1 | 已提交（见 `git log`，主题 “fix: wait for known storage…”） | P1-1：取证 runtime 等预算输入已知后才开始磁盘侧工作；平台根别名；未挂载不当 0；说明性字段不再中断初始化或事件包提交。真实 `setUp` 接线测试 7 项先 RED 后 GREEN。 |
 | A1b | 已提交（主题 “fix: treat an unanswerable app external directory…”） | A1 独立审查的条件性 P1：已挂载但 `getExternalFilesDir` 返回 null 或抛错时不再按“无外部历史”启动，改为具名未知并等待。真实接线测试先 RED 后 GREEN。 |
+| A1c | 已提交（主题 “fix: promise the frame trace its bound in both directories…”） | 复审 P1-FALLBACK：帧日志可写的两个目录都预留 64MiB 上界，同目录去重，关闭时只计实际。真实 producer 工厂、真实 Store 准入、真实帧日志写入者，先 RED 后 GREEN。 |
 | A2 | 已提交（主题 “fix: tell the user why a report was not saved…”） | P2-1：属主给出失败类别，Host 与设置页两个入口显示原因和下一步，六语言；原异常进日志。真实 Activity 与真实 `saveLegacy` 测试先 RED 后 GREEN。Gate 2 渲染验收待做。 |
 | A3 | 已提交（主题 “perf: sample the budget status on demand…”） | P2-2：先测量（空闲 11.5 秒 4 遍 producer 扫描、2 次根扫描；生产中无读者），再把状态采样改为按需；准入的新鲜扫描不变。 |
 | A5 | 待做 | P3-2/P3-3 音频 capture 关闭路径。 |

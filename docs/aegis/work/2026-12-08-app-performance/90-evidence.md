@@ -301,3 +301,25 @@ GREEN（`output/slice-a2/green-target.log`、`green-ui.log`）：本类 6 项通
 本片没有重跑完整 common：改动只在 forensics 包的 `ForensicsRuntime` 与 `ForensicsStore`，其使用者都在上述 20 个类内。完整模块在 A 段全部完成后统一再跑一次。
 
 未覆盖与限制：H53 上一次采样的真实耗时和它对取证 worker 的占用没有数据；报告保存仍然在答复前做一次状态采样（原有行为），它是否会把保存推到 2 秒超时需要在车上看一次保存耗时。
+
+## 52 续接 A1c：frame-trace 备用目录预留（复审 P1-FALLBACK，2026-12-09，Mac）
+
+测试 `common/src/test/.../forensics/FrameTraceFallbackBudgetTest.kt`（4 项）：真实 `LegacyProducers.of`、真实 `ForensicsStore` 准入、真实目录；备用目录里的增长由 shared 模块真实的 `FrameTraceLog` 写入者产生（该类在 shared 内是 `internal`，测试按 JVM 类名构造它，喂事件直到它按自己的 8MiB 文件上限自行结束），其余文件按写入者的文件上限用同样大小的文件补到目录上限。
+
+一次作废的运行：首版夹具在喂事件之前调用了 `awaitClosed(0)`，它是 `Thread.join(0)`，含义是无限等待，测试进程因此挂住，由协调者中止。这是测试夹具的错误，不是产品挂起；中止时的日志保留为 `output/slice-a1c/red-aborted-hung-fixture.log`，线程转储在 `output/TEST-WORKER-98117-*.txt`，它不算 RED 证据。夹具改为正数超时的有界等待，并在 `finally` 里关闭写入者、限时等它的线程结束；产品代码没有为此改动。
+
+完整 RED（未修复的 `LegacyProducers`，`output/slice-a1c/red-complete.log`、`red-complete.xml`，4 项全部失败，用时不到 1 秒）：
+
+- 外部目录已有 64MiB、Store 把剩余额度全部承诺出去之后，真实写入者在内部备用目录写出 8,388,479 字节：`charged=276,828,160`，超过 `limit=268,435,456`。
+- 额度配置为 3,000,000,000B、两个目录都写满时：`charged=3,067,112,960`，越过硬上限。
+- 备用目录的上界为 0（期望两个目录各 67,145,728）。
+- 外部目录与 files 是同一目录时出现两个 producer（期望一个）。
+
+GREEN（`output/slice-a1c/green-target.log`、`green-xml/`）：本类 4 项通过；forensics 包、`DiagnosticExport*`、报告原因与预算复现共 21 个类 151 项，0 失败 0 错误 0 跳过。确认的事实：
+
+- 同样的回退与写满过程后 `chargedBytes <= limit`，默认 256MiB 与 3,000,000,000B 两种额度都成立。
+- 两个目录都有历史时各计一次、各带完整上界；512MiB 底线的扣除里包含两份承诺，空闲空间比“底线 + 全部承诺 + 本次请求”少 1 字节即以 `LOW_SPACE` 拒绝。
+- 帧日志关闭时两个目录的上界都是 0，只计实际大小；没有外部目录、外部目录等于 files、或经 `.` 指向同一目录时只有一个 producer、一份承诺。
+- 默认额度下、两份承诺都计入后，Store 仍能准入新的诊断。
+
+未覆盖与限制：H53 上平台是否会在挂载后对 `getExternalFilesDir` 改答 null 没有现场事实；本片不依赖它是否发生。完整 common 在 A 段末尾统一再跑。

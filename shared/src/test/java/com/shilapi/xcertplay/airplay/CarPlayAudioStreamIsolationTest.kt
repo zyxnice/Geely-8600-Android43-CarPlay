@@ -96,6 +96,13 @@ class CarPlayAudioStreamIsolationTest {
             val paused = feedbackEntry()
             assertEquals(5120L, paused["sampleTime"])
             assertEquals(firstRead + 1_000_000_000L, paused["timestampRawNs"])
+            // The sink reports the audible position and how far it trails the head; the phone gets the
+            // former, the diagnostic line records both and the origin of the figure.
+            position = AudioPlaybackPosition(9216L, 9920L, firstRead + 2_000_000_000L, "music-test", 4800, "platform:100ms")
+            assertEquals(9216L, feedbackEntry()["sampleTime"])
+            assertTrue(feedbackDiagnostics.last(), feedbackDiagnostics.last().contains("feedbackRtpSample=9216 ") &&
+                feedbackDiagnostics.last().contains("playbackHeadFrames=9920 ") &&
+                feedbackDiagnostics.last().endsWith(" outputLatencyFrames=4800 outputLatency=platform:100ms"))
         } finally {
             engine.onSessionClosed(session)
             session.close()

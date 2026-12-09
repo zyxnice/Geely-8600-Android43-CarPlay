@@ -357,6 +357,11 @@ class AndroidMediaSink(
     private val onMediaAudioChanged: (Boolean) -> Unit = {},
     /** Same immutable local options as the controller's AirPlayConfig. */
     private val performance: com.shilapi.xcertplay.compat.GeelyMediaOptions = com.shilapi.xcertplay.compat.GeelyMediaOptions(),
+    /**
+     * Wireless AAC feedback reports the audible position (playback head less the platform's output latency).
+     * False reports the raw head as before; it exists for an on-vehicle comparison of the two.
+     */
+    private val audibleAudioFeedback: Boolean = true,
 ) : MediaSink {
     private val appContext = context?.applicationContext
     private val audioManager = appContext?.systemService(AudioManager::class.java, "audio")
@@ -708,7 +713,10 @@ class AndroidMediaSink(
             geelyAudio,
             geelyNavigationAlert,
             h53WirelessAacEnabled,
-        ).also { audioRenderers[id] = it }
+        ).also {
+            it.audibleFeedback = audibleAudioFeedback // before start(): the renderer has no track yet
+            audioRenderers[id] = it
+        }
     }
 }
 
@@ -1276,6 +1284,11 @@ private class AudioRenderer(
     private val queue = LinkedBlockingQueue<AudioPacket>(MAX_QUEUED_PACKETS)
     private val h53WirelessAac = usesH53WirelessAac(h53WirelessAacEnabled, format)
     private val playbackClock = if (h53WirelessAac) PlaybackHeadRtpClock() else null
+    /** False reports the raw playback head to the phone (the earlier behaviour); set before [start]. */
+    @Volatile var audibleFeedback = true
+    // Written under the playback clock's lock (track creation, feedback reads); read by the PCM writer.
+    @Volatile private var outputLatency = OutputPathLatency.OFF
+    private var trackCapacityFrames = -1
     // Only the audio worker uses this storage; writePcm completes before the next packet.
     private val aacDiagnostics = if (h53WirelessAac && RuntimeDiagnostics.enabled()) {
         AacDecodeDiagnostics(inspectSamples = false)
@@ -1335,14 +1348,33 @@ private class AudioRenderer(
         return {
             synchronized(clock) {
                 // Track release detaches under the same lock. Writes do not hold this lock.
-                track?.let { clock.advance(it.playbackHeadPosition) }
+                track?.let {
+                    // Re-read with every feedback (about every two seconds): the output can be rerouted.
+                    outputLatency = outputPathLatency(it)
+                    clock.advance(it.playbackHeadPosition, outputLatency.frames)
+                }
                 val sampledAtNs = System.nanoTime()
+                val latency = outputLatency
                 clock.rtpSample()?.let {
-                    AudioPlaybackPosition(it, clock.playedFrames, sampledAtNs, aacDiagnostics?.streamId)
+                    AudioPlaybackPosition(it, clock.playedFrames, sampledAtNs, aacDiagnostics?.streamId,
+                        latency.frames, latency.note)
                 }
             }
         }
     }
+
+    /** Once per new track, before any PCM is written to it: its capacity and the platform's figure below it. */
+    private fun measureOutputPath(built: AudioTrack, capacityFrames: Int) {
+        val clock = playbackClock ?: return
+        synchronized(clock) {
+            trackCapacityFrames = capacityFrames
+            outputLatency = outputPathLatency(built)
+        }
+    }
+
+    private fun outputPathLatency(track: AudioTrack): OutputPathLatency =
+        if (!audibleFeedback) OutputPathLatency.OFF
+        else OutputPathLatency.of(PortableAudio.reportedLatencyMillis(track), trackCapacityFrames, format.sampleRate)
 
     fun submit(rtp: ByteArray, sample: Int) {
         if (started) {
@@ -1520,6 +1552,7 @@ private class AudioRenderer(
             PortableAudio.bufferSizeInFrames(built).takeIf { it > 0 }
                 ?: PortableAudio.legacyBufferCapacityFrames(built)
         } else -1
+        measureOutputPath(built, measuredFrames)
         val capacityBytes = (measuredFrames.takeIf { it > 0 && it <= Int.MAX_VALUE / frameBytes }?.times(frameBytes)
             ?: PortableAudio.bufferSizeInFrames(built).takeIf { it > 0 }?.times(frameBytes)
             ?: PortableAudio.bufferSizeBytes(built)).coerceAtLeast(minBuffer)
@@ -1529,7 +1562,8 @@ private class AudioRenderer(
             "startMs=${startThresholdBytes * 1000L / bytesPerSecond} " +
             "requestedCapacityMs=${plan.trackBufferBytes * 1000L / bytesPerSecond} " +
             "requestedTrackBytes=${plan.trackBufferBytes} measuredTrackFrames=$measuredFrames " +
-            "capacityKnown=${measuredFrames > 0} thresholdBytes=$startThresholdBytes rate=${format.sampleRate}" }
+            "capacityKnown=${measuredFrames > 0} thresholdBytes=$startThresholdBytes rate=${format.sampleRate} " +
+            "outputLatencyFrames=${outputLatency.frames} outputLatency=${outputLatency.note}" }
         if (h53WirelessAac) {
             report("Audio: wireless PCM buffer requestedTrackBytes=${plan.trackBufferBytes} " +
                 "measuredTrackFrames=$measuredFrames capacityKnown=${measuredFrames > 0} " +
@@ -1940,7 +1974,7 @@ private class AudioRenderer(
             if (clock != null && rtpSample != null && framesWritten > 0) {
                 synchronized(clock) {
                     if (clock.recordWrite(totalWrittenFrames, framesWritten, rtpSample + written / frameBytes)) {
-                        clock.advance(track.playbackHeadPosition)
+                        clock.advance(track.playbackHeadPosition, outputLatency.frames)
                     }
                 }
             }

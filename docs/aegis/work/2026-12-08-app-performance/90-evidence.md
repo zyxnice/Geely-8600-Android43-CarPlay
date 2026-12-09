@@ -422,3 +422,45 @@ GREEN（`output/slice-a5b/green-target.log`、`green-xml/`）：forensics 包、
 - 属主层：一个正常关闭、一个关闭未确认、一个仍打开的三个写入者，`releaseClosed()` 只归还第一个的承诺（恰好一份，重复调用不再多还），其余两个的承诺和登记都在，`revokeAll()` 返回 false。
 
 未覆盖与限制：关闭未确认的写入者在真实 runtime 停止路径上的表现没有新增用例，沿用既有的 `closeFailureRetainsDebtAndBlocksGenerationHandover` 与代次用例；真实磁盘上的关闭失败无法在主机上制造，只能用会失败的流代替。H53 上没有出现过这个时序的现场记录。
+
+## 52 续接 B：51 实车日志的窗口内统计（2026-12-09）
+
+脚本在任务目录 `tools/field51_stats.py`，输出 `output/slice-b/field51-window-stats.json`。两段日志各按自己的 JSON 起止时间裁切（设备日志时间与 `+08:00` 墙钟一致），完全相同的行在分析时去重；原始文件没有改动。
+
+| | 65 秒窗口 | 地图标记 45 秒窗口 |
+|---|---:|---:|
+| 原始行 / 重复 / 窗口外 / 采用 | 460 / 28 / 29 / 173 | 348 / 22 / 47 / 105 |
+| 应用进程（PID 10897）GC 次数，全部是 `GC_CONCURRENT` | 40 | 25 |
+| GC 间隔中位数 | 1.67 秒 | 1.95 秒 |
+| 每次回收量中位数 | 约 5.5MB | 约 5.5MB |
+| 每次暂停（两段之和）中位 / p95 / 最大 | 16 / 27 / 39 ms | 15 / 22 / 24 ms |
+| 暂停合计占窗口 | 1.1% | 0.9% |
+| GC 从开始到结束合计占窗口 | 5.2% | 5.0% |
+
+这些数字能说明的：应用在播放期间每秒约有 3MB 的短命对象被回收，大约每 1.7 到 2 秒有一次十几到三十几毫秒的全线程暂停，接近一到两帧。不能说明的：回收量不是某条调用路径的分配量，日志里没有分配归因；暂停与某一次具体的丢帧或音频间隙之间没有对应记录。窗口内的应用日志只有三类行（AAC 流事件、视频统计、视频管线统计），没有解密路径或逐层耗时的记录。
+
+接收约 33 到 38 帧每秒、提交约 30 到 35 帧每秒、其中约一成已解码帧被 B 阶段的“只留最新输出”策略主动合并，这些沿用独立证据复核的数字；第一段窗口后来由用户确认主要是音乐和静态画面，不能当作持续运动画面的帧率依据。
+
+## 52 续接 B1：回答手机的音频播放位置（2026-12-09，M5）
+
+新增 `shared/src/test/.../media/AudibleFeedbackPositionTest.kt` 7 项、`AudibleFeedbackRendererTest.kt` 4 项，`common/src/test/.../HostAudioFeedbackSwitchTest.kt` 1 项；`CarPlayAudioStreamIsolationTest.feedbackUsesBoundPlaybackHeadAndHoldsWhileHeadIsUnchanged` 增加了对新诊断字段的断言，原有断言未动。
+
+这个问题在主机上无法以“听到声音晚”的形式复现。能复现的是映射本身：给定平台对轨道报告的延迟，回答手机的采样是哪一个。`AudibleFeedbackPositionTest` 用生产的时钟、生产的延迟读取函数和一个真实的（Robolectric）`AudioTrack`，数字取 H53 的：48kHz、24,960 帧（520ms）的轨道。
+
+RED（`output/slice-b1/red-raw-head.log`、`red-xml/`）：把时钟里“减去输出延迟”这一行换回 51 的行为（直接用原始播放头）后，7 项中 5 项失败。平台报告总延迟 620ms（缓冲 520ms + 输出通路 100ms）、混音器已取走 1 秒时，回答的采样是 1,048,000，比已出声的 1,043,200 早 4,800 帧，即 100ms；播放头刚动、还没有任何声音出来时已经在报告位置；RTP 断点在混音器跨过时就被跨过。51 的源码里没有这个参数，所以这不是在 51 原样代码上跑出的失败，而是同一行为在新接口下的失败。
+
+GREEN（`output/slice-b1/green-target.log`、`green-xml-shared/`、`green-host-switch.log`、`green-xml-common/`）：shared 的 media 包、音频流与媒体引擎相关共 33 个类 189 项，0 失败 0 错误 0 跳过；common 3 个类 20 项通过。确认的事实：
+
+- 时钟：回答的是播放头减去输出延迟后的位置；第一帧出声之前不报告位置；断点在听到时跨过；延迟读数变大时位置保持不后退，变小时立即前进；延迟为 0 时与原始播放头完全相同，两处 32 位回绕照旧成立。
+- 读数取舍：不报、缓冲未知、不超过缓冲、超过 500ms 都得到 0 和具名原因。
+- 真实渲染器（按既有 `WirelessAacCodecOwnershipTest` 的方式构造真实 `AudioRenderer`，走它自己的 PCM 写入和 feedback 来源）：报告的采样等于播放头减 4,800 帧，诊断里保留原始播放头和 `platform:100ms`；平台只报缓冲时与 51 相同；对照开关打开时与 51 相同，来源写 `off`。写这组用例时发现过一次夹具问题：我直接设置了轨道容量字段而没有走生产的初始化，第一次断点时延迟还是 0，位置因此被“只前进”规则卡住；改为调用生产的初始化函数后通过。生产路径在轨道建好、写入任何 PCM 之前就完成了这次读取。
+- 媒体引擎：`sampleTime` 用渲染器给的可听位置，诊断行末尾带 `outputLatencyFrames` 和来源。
+- Host：默认报告可听位置；内部或外部 files 目录下有 `audio-raw-head-feedback.enabled` 时报告原始播放头，文件不被消费。
+- 既有的 `WirelessAacCodecOwnershipTest` 按 12 个参数查找渲染器的构造函数；第一版我给构造函数加了参数使它 5 项失败，改为构造后设置的属性，构造函数不变，该类未改、全部通过。
+
+没有证明的、需要在车上确认的：
+
+1. H53 的 `AudioTrack.getLatency()` 返回什么。读 `feedback_timing` 或 `track_plan` 行里的 `outputLatency=`：`platform:NNms` 表示采用了 NN 毫秒；`none`、`unreported`、`implausible` 表示这项改动在这台车上不起作用。
+2. 手机收到更晚的位置后是否如预期把画面相应推后。协议里这个字段的含义来自对实现的阅读，没有抓包或苹果文档的印证。
+3. 实际口型偏差的变化。需要同一段有明确节拍或口型的片段，用同一个外部设备同时拍屏幕和录音，分别在有、无 `audio-raw-head-feedback.enabled` 时各测几次。没有这个测量之前，不说音画同步已改善。
+4. 外置功放或 DSP 的延迟不在平台报告里，这部分即使存在也没有被补偿。

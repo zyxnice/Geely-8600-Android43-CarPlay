@@ -14,7 +14,8 @@
 | A5 | 已提交（主题 “fix: close an audio capture without waiting for a budget scan…”） | P3-2：媒体线程关闭 capture 不再等准入或 Store 扫描，预留由磁盘 worker 归还，归还前照常计费。P3-3：flush 失败后仍关闭文件，未确认的关闭照旧保留债务与当前代。真实 `media.onAudio`、真实 UDP 包与真实 runtime 上先 RED 后 GREEN。 |
 | A5b | 已提交（主题 “fix: return the promises of closed captures before the last facts…”） | A5 独立审查 P2：停止落在下一轮 tick 之前时，先归还已确认关闭的采集预留，再处理最后的故障；未关闭或未确认的写入者不提前归还。真实 runtime、Store 和正常关闭的 capture 上先 RED（连续 4 次）后 GREEN。 |
 | A4 / A6 | 已提交（主题 “fix: redraw a Host that was rebuilt…”） | P3-1：普通断开期间重建的 Host 在断开干净完成后重绘（请求的断开回到空闲首页），真实 Activity 全生命周期上先 RED 后 GREEN；门的释放规则未改。P3-4：保留为设计限制并用一个刻画用例固定，理由见 10-intent。 |
-| B | 证据已到，分析中 | Windows 51 实车基线 12 个文件已在任务 `inputs/field51`，SHA 与清单一致。结论与改动另记。 |
+| B1 | 已提交（主题 “fix: tell the phone which audio sample is audible…”） | 无线 AAC 音乐流回答手机的播放位置由“混音器取走的位置”改为“已出声的位置”（减去平台自报的轨道以下输出延迟，读不到或不可信时为 0，与 51 相同）；带诊断字段和车上对照开关。主机上证明了映射与接线，车上的实际效果未验证。 |
+| B（其余） | 进行中 | 51 实车基线 12 个文件在任务 `inputs/field51`，按 JSON 窗口裁切的统计见 90-evidence。 |
 
 A1 实际跑过的检查（Mac，主机）：定向 14 个类 99 项先行通过；最终源码完整 `:common:testDebugUnitTest` 558 项、0 失败、0 错误、36 跳过，`:mobile:lintGeelyUsb` 通过。shared 本片未改动、未重跑，此前两项 Mac `dalvik_cache_alias` 失败的事实不变。没有 API18 设备或 H53 结果。
 

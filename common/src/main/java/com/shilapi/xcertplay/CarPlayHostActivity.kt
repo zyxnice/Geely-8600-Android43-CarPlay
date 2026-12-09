@@ -3707,6 +3707,7 @@ class CarPlayHostActivity : ComponentActivity() {
             mediaBufferMillis = AirPlayPersistence.loadMediaBufferMillis(this),
             h53WirelessAacEnabled = wirelessEnabled &&
                 com.shilapi.xcertplay.network.GeelyFactoryHotspot.enabled(this),
+            audibleAudioFeedback = audibleAudioFeedback(),
             onAudioDiagnostic = { message ->
                 if (!RuntimeDiagnostics.enabled()) return@AndroidMediaSink
                 if (message.startsWith("AAC: ")) {
@@ -4060,6 +4061,18 @@ class CarPlayHostActivity : ComponentActivity() {
                 Log.w(TAG, "Could not send AirPlay dark mode update", error)
             }
         }
+    }
+
+    /**
+     * True unless a marker file asks for the earlier behaviour (wireless AAC feedback reports the raw
+     * playback head). The marker is not consumed: it holds for every session until it is removed, so the two
+     * can be compared on the vehicle with the same package. Read once per session, off the media threads.
+     */
+    private fun audibleAudioFeedback(): Boolean {
+        val rawHeadRequested = File(filesDir, AUDIO_RAW_HEAD_FEEDBACK_MARKER).isFile ||
+            runCatching { getExternalFilesDir(null)?.let { File(it, AUDIO_RAW_HEAD_FEEDBACK_MARKER).isFile } }.getOrNull() == true
+        if (rawHeadRequested) Log.i(TAG, "Wireless AAC feedback reports the raw playback head (comparison marker present)")
+        return !rawHeadRequested
     }
 
     private fun audioCaptureDirectory(): File? {
@@ -5608,6 +5621,7 @@ class CarPlayHostActivity : ComponentActivity() {
         const val CONTROLLER_CLOSE_TIMEOUT_MILLIS = 4_000L
         const val AUDIO_CAPTURE_MARKER = "audio-capture.enabled"
         const val AUDIO_CAPTURE_DIRECTORY = "audio-captures"
+        const val AUDIO_RAW_HEAD_FEEDBACK_MARKER = "audio-raw-head-feedback.enabled"
         const val PROTOCOL_TRACE_PREFIX = "TRACE "
         const val THREE_FINGER_COUNT = 3
         const val THREE_FINGER_SWIPE_DISTANCE_DP = 72

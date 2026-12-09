@@ -15,12 +15,18 @@ import java.util.concurrent.ConcurrentHashMap
 /** Identity of one CarPlay audio stream: the stream type plus its CarPlay audio type. */
 data class AudioStreamId(val type: Int, val audioType: String)
 
-/** RTP position at the playback head, sampled on the receiver's monotonic clock. */
+/**
+ * The RTP position that is audible at [sampledAtNs] on the receiver's monotonic clock: the playback head
+ * ([playedFrames], what the mixer has taken) less [outputLatencyFrames], the output path below the track as
+ * the platform reports it. [outputLatencyNote] says where that figure came from, or why it is zero.
+ */
 data class AudioPlaybackPosition(
     val rtpSample: Long,
     val playedFrames: Long,
     val sampledAtNs: Long,
     val diagnosticStreamId: String? = null,
+    val outputLatencyFrames: Int = 0,
+    val outputLatencyNote: String = "",
 )
 
 /** Rendering seam for the decrypted CarPlay media streams. */
@@ -400,7 +406,9 @@ class CarPlayMediaEngine(
                         "playbackHeadFrames=${position?.playedFrames ?: -1L} " +
                         "streamConnectionID=${unsignedPlistDecimal(meta.connectionId ?: 0L)} " +
                         "latestReceivedRtpSample=$latestReceived rxAheadOfFeedbackMs=$rxAheadMs " +
-                        "legacyAheadOfFeedbackMs=$legacyAheadMs"
+                        "legacyAheadOfFeedbackMs=$legacyAheadMs" +
+                        // The reported sample trails the head by this much; the note names the source.
+                        (position?.let { " outputLatencyFrames=${it.outputLatencyFrames} outputLatency=${it.outputLatencyNote}" } ?: "")
                     Log.i("DiPlay-AAC", line)
                     if (playbackPosition != null) sink.onAudioFeedbackDiagnostic(line)
                 }

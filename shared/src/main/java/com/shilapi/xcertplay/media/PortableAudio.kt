@@ -51,6 +51,16 @@ object PortableAudio {
         (getter.invoke(track) as Int).takeIf { it > 0 } ?: -1
     }.getOrDefault(-1)
 
+    /**
+     * The platform's total latency estimate for this track in milliseconds (output path plus the track's own
+     * buffer), or null where the hidden accessor is missing or refuses. Present on API 18.
+     */
+    fun reportedLatencyMillis(track: AudioTrack): Int? = runCatching {
+        (latencyGetter ?: AudioTrack::class.java.getMethod("getLatency").also { latencyGetter = it }).invoke(track) as Int
+    }.getOrNull()?.takeIf { it >= 0 }
+
+    @Volatile private var latencyGetter: java.lang.reflect.Method? = null
+
     fun routedDeviceType(recorder: AudioRecord): Int? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null
         return runCatching { recorder.javaClass.getMethod("getRoutedDevice").invoke(recorder)?.javaClass

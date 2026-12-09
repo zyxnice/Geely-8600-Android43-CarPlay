@@ -286,3 +286,18 @@ GREEN（`output/slice-a2/green-target.log`、`green-ui.log`）：本类 6 项通
 - API19 以上的选择位置与 Downloads 路径提示未改。
 - “诊断正在记录”的判定是 2 秒内 worker 没有应答；H53 上事件记录实际占用 worker 的时长没有实测。
 
+
+## 52 续接 A3：周期预算扫描（P2-2，2026-12-09，Mac）
+
+测试 `common/src/test/.../forensics/BudgetScanFrequencyTest.kt`（3 项），真实 runtime、真实 Store 与 producer，计数来自 Store 自己新增的两个计数器。
+
+修复前的测量（只加了计数器、定时采样仍在，`output/slice-a3/red-measure.log`、`red-measure.xml`）：
+
+- `anIdleGenerationDoesNotWalkTheHistoryOnATimer` 失败：空闲 11.5 秒内 `producerScanPasses=4`、`rootScans=2`，即每 5 秒一次采样，每次 2 遍 producer 全量扫描加 1 次根目录递归扫描。
+- 一次采样的主机开销（`costOfOneStatusSampleOnARepresentativeTree`）：取证根 40 个事件目录共 1000 个文件、共享根 2050 个条目（其中 50 份报告）、frame-trace 8 个文件、音频抓取 20 个文件时，约 34.8ms 墙钟、34.7ms 线程 CPU。这是 Mac 上的数字，只说明量级主要由条目数决定且是 CPU 加元数据调用；H53（FUSE 的共享存储、Dalvik、较慢的 CPU）上的实际值没有测量。
+
+修复后（`output/slice-a3/green-target.log`）：同一用例空闲 11.5 秒 `producerScanPasses=0`、`rootScans=0`。`statusIsSampledWhenAskedAndEveryAdmissionStillScansFresh` 确认：新出现的历史由下一次 `reserve` 自己扫描到；卷变为未挂载时 `reserve` 立即拒绝，与状态文本无关；读取 `capabilities()` 后状态文本跟上新历史，并带采样年龄。forensics 包、`DiagnosticExport*`、报告原因与预算复现共 20 个类 147 项，0 失败 0 错误 0 跳过。
+
+本片没有重跑完整 common：改动只在 forensics 包的 `ForensicsRuntime` 与 `ForensicsStore`，其使用者都在上述 20 个类内。完整模块在 A 段全部完成后统一再跑一次。
+
+未覆盖与限制：H53 上一次采样的真实耗时和它对取证 worker 的占用没有数据；报告保存仍然在答复前做一次状态采样（原有行为），它是否会把保存推到 2 秒超时需要在车上看一次保存耗时。

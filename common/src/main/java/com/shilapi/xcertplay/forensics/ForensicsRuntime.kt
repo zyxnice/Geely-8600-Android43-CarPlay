@@ -79,8 +79,8 @@ class ForensicsRuntime private constructor(
     @Volatile private var budgetState = "NOT_READY"
     @Volatile private var waitingForStorage = false
     @Volatile private var setupFailed = false
-    private var nextBudgetSampleNs = 0L
     @Volatile private var budgetSampleNs = 0L
+    @Volatile private var budgetSampleWanted = false
 
     /** A generation-bound provider; a late setup can never borrow a newer generation's Store. */
     fun audioCaptureProvider(): AudioCaptureOutputProvider = AudioCaptureOutputProvider { directory, type, audioType, bytes, ready ->
@@ -99,8 +99,8 @@ class ForensicsRuntime private constructor(
                 Log.w(TAG, "audio diagnostic refused generation=$generation reason=${error.message}")
                 if (!delivered) runCatching { ready(null) }
             }
-            // Reserve/floor checks already scan actual usage. Status is sampled by the five-second
-            // worker tick; do not add another full history scan for every optional audio setup.
+            // Reserve/floor checks already scan actual usage. The status text is sampled only when it is
+            // asked for; do not add another full history scan for every optional audio setup.
         }
         if (!enqueueDiskRequest(request)) {
             Log.w(TAG, "audio diagnostic skipped generation=$generation reason=not_ready_stopping_or_queue_full")
@@ -168,6 +168,12 @@ class ForensicsRuntime private constructor(
 
     private fun drainDiskRequests() { repeat(32) { (diskRequests.poll() ?: return).invoke() } }
 
+    /**
+     * The status TEXT of the budget (capability report only). It walks the forensics root and every producer
+     * directory, so it runs on the worker and only on demand: once at start, after a report admission, and
+     * when [capabilities] is read with a sample older than [BUDGET_SAMPLE_MIN_AGE_NANOS]. No timer.
+     * Admission never reads it: every reserve and floor check scans for itself.
+     */
     private fun refreshBudgetState() {
         val store = storeRef ?: return
         budgetSampleNs = System.nanoTime()
@@ -240,9 +246,9 @@ class ForensicsRuntime private constructor(
                     // Buffered fault facts take priority over optional output admissions/status scans.
                     front.drainTo(consumer::record, 4096)
                     drainDiskRequests()
-                    if (System.nanoTime() >= nextBudgetSampleNs) {
+                    if (budgetSampleWanted) {
+                        budgetSampleWanted = false
                         refreshBudgetState()
-                        nextBudgetSampleNs = System.nanoTime() + 5_000_000_000L
                     }
                     recorder?.tick()
                 } catch (error: Throwable) {
@@ -368,7 +374,6 @@ class ForensicsRuntime private constructor(
             storage.reportRoot, { target -> StatFsFreeSpace(target, strictBlock = true) },
             { target -> target.canWrite() && (target.absolutePath.startsWith(filesDir.absolutePath + File.separator) || target == filesDir || Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED) })
         refreshBudgetState()
-        nextBudgetSampleNs = System.nanoTime() + 5_000_000_000L
         startupStatus = "RUNNING"
     }
 
@@ -458,6 +463,14 @@ class ForensicsRuntime private constructor(
 
     /** Snapshot of capability states for diagnostics export (worker-written, read anywhere). */
     fun capabilities(): JSONObject = JSONObject(capabilityReport.toString()).put("startup", startupStatus)
+        .also {
+            // Reading the status asks the worker for a fresh sample (never scans on the caller's thread);
+            // this call returns the last one together with its age.
+            if (storeRef != null && System.nanoTime() - budgetSampleNs >= BUDGET_SAMPLE_MIN_AGE_NANOS && !budgetSampleWanted) {
+                budgetSampleWanted = true
+                worker?.let(LockSupport::unpark)
+            }
+        }
         .put("budgetState", budgetState)
         .put("budgetSampleAgeMs", if (budgetSampleNs == 0L) -1L else (System.nanoTime() - budgetSampleNs) / 1_000_000L)
         .put("hardCapGuarantee", "API18_KNOWN_PATHS_CONTROLLED_NEW_GROWTH:$budgetState;MediaStore_SAF_outside_guarantee")
@@ -472,6 +485,7 @@ class ForensicsRuntime private constructor(
     companion object {
         private const val TAG = "DiPlayForensics"
         private const val TICK_NANOS = 250_000_000L
+        private const val BUDGET_SAMPLE_MIN_AGE_NANOS = 1_000_000_000L
         private const val STORAGE_RETRY_MIN_NANOS = 1_000_000_000L
         private const val STORAGE_RETRY_MAX_NANOS = 15_000_000_000L
         private val OWNER_LOCK = Any()

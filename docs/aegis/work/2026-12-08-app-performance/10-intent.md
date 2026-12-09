@@ -205,6 +205,14 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 - “诊断数据达到上限”的提示建议移走较早的 DiPlay 诊断报告：报告是用户可见且计入预算的部分。若额度是被应用内部的事件包或日志占满，这条建议不一定足够，属于已知局限。
 - UI 规则：已读任务目录 `rules/APPLE-UI-WORKFLOW.md`、`rules/ui/impeccable/reference/craft-floor.md`、`harden.md`，以及 `rules/ui/apple-design/references/hig/alerts.md`、`feedback.md`。Impeccable 的上下文加载器是 Windows 入口，Mac 上没有运行。本片只改系统对话框里的文字，没有新布局、颜色或控件。Gate 1 为实现者自审（文字与代码层面）：标题说明情况、正文给出原因与恢复办法、不含内部代码或异常名、按钮未改；长译文由系统对话框自动换行，阿拉伯语方向由系统对话框处理。独立设计审核未执行。Gate 2（真实渲染、六语言实际换行与 RTL 观感）待验证，需要车机或模拟器截图。
 
+### A3：周期预算扫描（P2-2）
+
+- 先测量（见 90-evidence A3）：空闲的运行中 runtime 在 11.5 秒内做了 2 次状态采样，共 4 遍 producer 全量扫描和 2 次取证根目录递归扫描；一次采样在主机的代表性目录上约 35ms 且几乎全是 CPU 时间。静态核对另外确认：采样结果 `budgetState` 只被 `ForensicsRuntime.capabilities()` 读取，而生产代码里没有任何地方调用它（事件包里的能力信息来自另一份启动时生成的报告），所以这项周期工作在车上没有读者。
+- 根因假设：状态文本被做成了定时刷新，而它的读者是按需的。
+- Decision: `code-change`。最小边界：去掉 worker 循环里的 5 秒定时采样；状态改为按需——启动完成时一次、每次报告准入之后一次（原有行为）、以及 `capabilities()` 被读取且上次采样超过 1 秒时向 worker 提出一次采样请求（读取方线程不做扫描，本次返回上一次的值和它的年龄）。`reserve`、`checkOutsideBudget`、目标分区底线检查一行未动，仍然每次自己扫描；状态文本从不参与配额判定。
+- 为了能在车上和测试里数清扫描次数，`ForensicsStore` 增加两个只增计数器（producer 全量扫描遍数、根目录扫描次数），不参与任何判定。
+- 试过又撤回的一处：把“报告准入后的状态采样”挪到答复调用方之后，可以让报告少等一次全量扫描，但它改变了已审查过的交付顺序，使 `interruptedDeliveredReportClosesEvenWhenBusinessRequestQueueIsFull` 赖以复现的时序消失（该用例因此失败）。这不在 P2-2 范围内，已恢复原顺序，用例未改。
+
 ### 切片顺序
 
 A1 取证存储就绪门（本节）→ A2 报告失败原因 → A3 周期扫描测量与收敛 → A5 音频 capture 关闭路径 → A4 重建重绘 → A6 intent 契约结论 → B 音画（Windows 51 基线到达后按证据定；到达前审计接收→解码→提交→纹理与音频到包→解码→AudioTrack 调用链并建立主机最小复现）。每片单独提交并在 20/90 记录。A1 提交后输出 `SLICE-A-READY.json` 供协调者独立审查。

@@ -258,8 +258,16 @@ class ForensicsStore(
     /** Bytes currently charged: scan (minus open reservations' paths) + open reservations + external. */
     fun chargedBytes(): Long = synchronized(lock) { chargedLocked() }
 
+    /**
+     * How many full passes over the producer list (each one lists every producer directory, including the
+     * shared-storage root) and how many recursive scans of the forensics root this Store has done. Plain
+     * counters for measurement; nothing decides on them.
+     */
+    @Volatile var producerScanPasses = 0L; private set
+    @Volatile var rootScans = 0L; private set
+
     fun externalBytes(): Long = countedExternal.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) } +
-        producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }
+        producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }.also { producerScanPasses++ }
 
     /**
      * Free-space promise of existing producers: their FULL charge max(actual, bound), not bound - actual.
@@ -267,12 +275,12 @@ class ForensicsStore(
      * include bytes the snapshot did not see (old available + new actual). Like open reservations, the whole
      * promise is deducted; the realized part is counted twice, bounded by the producers' bounds.
      */
-    fun producerPromiseBytes(): Long = producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }
+    fun producerPromiseBytes(): Long = producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }.also { producerScanPasses++ }
 
     /** Per-producer accounting for the capability report. */
     fun producerReport(): String = producers.joinToString(";") {
         "${it.name}:actual=${it.actual(blockBytes)},bound=${it.bound(blockBytes)},${it.note}"
-    }
+    }.also { producerScanPasses++ }
 
     /**
      * For diagnostic text only (capability report, incident metadata, log lines): the value, or the named
@@ -386,6 +394,7 @@ class ForensicsStore(
     private fun chargedLocked(): Long {
         val excluded = open.values.flatMap { it.ownedPaths }
         val scanned = FileSafety.sizeOf(root, excluded, blockBytes)
+        rootScans++
         return scanned + open.values.sumOf { it.reservedBytes } + externalBytes()
     }
 

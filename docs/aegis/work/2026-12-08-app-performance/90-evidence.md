@@ -374,7 +374,11 @@ RED（A1c 的去重，`output/slice-a1d/red.log`、`red.xml`，5 项中 1 项失
 
 GREEN（`output/slice-a1d/green-target.log`、`green-xml/`）：本类 5 项通过；forensics 包、`DiagnosticExport*`、报告原因与预算复现共 22 个类 161 项，0 失败 0 错误 0 跳过。确认的事实：
 
-- 四种布局下两个 producer 都在，Store 以 `SCAN_UNKNOWN:symlink:frame-trace` 拒绝，被链接的历史文件原样保留。修复后拒绝发生得更早，在 Store 初始化的第一次严格扫描就抛出；用例在 RED 之后改为接受“初始化时拒绝”或“预留时拒绝”两种位置，准入断言本身没有变。
+- 四种布局下两个 producer 都在，Store 以 `SCAN_UNKNOWN:symlink:frame-trace` 拒绝，被链接的历史文件原样保留。
+
+更正（A1d 复审 P3，2026-12-09，M5）：本节原先写“修复后拒绝发生得更早，在 Store 初始化的第一次严格扫描就抛出”，这是错的。`ForensicsStore.initialize()` 只创建和检查目录，不扫描 producer；拒绝发生在 `reserve` 自己的扫描里，结果是 `STORE_UNAVAILABLE` 加具名原因。我当时看到的异常来自用例自己：`assertNull` 的失败消息里插值了 `store.chargedBytes()`，它也是一次扫描，在这个布局下先抛了异常，被包住整段的 `catch` 接住并标成了“初始化”。结果是那一版 GREEN 里“没有准入”的 `assertNull` 实际没有执行到，当时通过靠的是后面的具名原因和 producer 个数两条断言。产品修复本身和最初的 RED（旧去重下确实准入了预留）不受影响。
+
+用例已改：断言消息不再读取 Store 的计费，去掉外层 `catch`，`reserve` 的结果依次断言“没有预留”“`STORE_UNAVAILABLE`”“具名链接原因”，四种布局照旧。改后的用例对着 A1c 的旧去重重跑一次（只临时去掉 `sameDirectory` 里的链接判断，跑完恢复），失败在 `assertNull` 本身：`nothing is admitted while a trace directory is a link, link=internal enabled=true expected null, but was:<Reservation…>`（`output/slice-a1d/red-p3-fixture-on-unfixed-dedup.log`、`.xml`）。恢复产品文件后本类 5 项与 `LegacyProducerBudgetTest` 共 13 项通过（`green-p3-fixture.log`、`green-p3-xml/`）。旧的 `red.log`、`green-target.log` 原样保留。
 - A1c 的四项用例未改、全部通过：无外部目录、外部目录等于 files、经 `.` 到达时仍只有一个 producer 和一份上界；两个独立目录仍各有完整上界；关闭时为 0。
 
 未覆盖与限制：去重在构造 producer 列表时判定一次；之后才被换成链接的目录由各自 producer 每次扫描时的 `strictSize` 拒绝，这条路径没有单独加用例。

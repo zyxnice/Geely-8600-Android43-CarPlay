@@ -176,16 +176,13 @@ class FrameTraceFallbackBudgetTest {
             history(target, 1)
             java.nio.file.Files.createSymbolicLink(link.toPath(), target.toPath())
             val what = "link=${if (linkIsInternal) "internal" else "external"} enabled=$enabled"
-            // The Store refuses at its first strict scan: when it is initialized, or else at the reservation.
-            val refusal = try {
-                val store = store(layout, null, enabled)
-                val result = store.reserve(block, emptyList(), "with-a-linked-trace-directory", evictable = false)
-                assertNull("nothing is admitted while a trace directory is a link, $what (charged=${store.chargedBytes()})", result.reservation)
-                "${result.refusal}:${result.detail}"
-            } catch (error: java.io.IOException) {
-                "initialize:${error.message}"
-            }
-            assertTrue("$what: $refusal", refusal.contains("SCAN_UNKNOWN:symlink:frame-trace"))
+            // Initializing the Store does not scan producers; the refusal is the reservation's own strict scan.
+            // (No message here may read the Store's charge: that is a scan too, and it throws on this layout.)
+            val store = store(layout, null, enabled)
+            val result = store.reserve(block, emptyList(), "with-a-linked-trace-directory", evictable = false)
+            assertNull("nothing is admitted while a trace directory is a link, $what", result.reservation)
+            assertEquals(what, RefusalReason.STORE_UNAVAILABLE, result.refusal)
+            assertTrue("$what: ${result.detail}", result.detail.contains("SCAN_UNKNOWN") && result.detail.contains("symlink:frame-trace"))
             val names = LegacyProducers.of(layout.files, layout.external, enabled).map { it.name }.filter { it.startsWith("frame_trace") }
             assertEquals("both directories keep their producer, $what", listOf("frame_trace", "frame_trace_fallback"), names)
             assertEquals("the linked history is untouched, $what", 1, target.listFiles()!!.size)

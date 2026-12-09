@@ -5295,6 +5295,7 @@ class CarPlayHostActivity : ComponentActivity() {
         connectionReportSaving = true
         val app = applicationContext
         val weak = java.lang.ref.WeakReference(this)
+        val reportLog = sessionLog
         val visible = logLines.joinToString("\n") { it.text }
         val summary = keyDiagnostics.summary()
         val fileName = "DiPlay-诊断报告-" + SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date()) + ".txt"
@@ -5317,6 +5318,13 @@ class CarPlayHostActivity : ComponentActivity() {
                 if (Build.VERSION.SDK_INT >= 29) DiagnosticExportStore.saveToDownloads(app.contentResolver, fileName, report)
                 else DiagnosticExportStore.saveLegacy(app, fileName, report)
             }
+            // Logged here, on the worker, before any window check: the page may be gone or rebuilt by the
+            // time the save fails, and the original exception must not be lost with the dialog.
+            result.exceptionOrNull()?.let { error ->
+                DiagnosticExportStore.logFailure(TAG, "host", error)
+                AsyncDiagnosticLog.append(reportLog, "Report not saved: " +
+                    "${com.shilapi.xcertplay.forensics.DiagnosticSaveException.failureOf(error)} ${error.javaClass.simpleName}:${error.message}")
+            }
             val activity = weak.get() ?: return@Thread
             activity.runOnUiThread {
                 if (activity.hostUiDestroyed) return@runOnUiThread
@@ -5326,10 +5334,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 if (error == null) {
                     dialog.setMessage(connectionUiText("报告已保存：", "Report saved: ") + result.getOrNull().toString())
                 } else {
-                    // The user gets the reason and the next step; the original exception stays in the logs.
-                    DiagnosticExportStore.logFailure(TAG, "host", error)
-                    AsyncDiagnosticLog.append(activity.sessionLog, "Report not saved: " +
-                        "${com.shilapi.xcertplay.forensics.DiagnosticSaveException.failureOf(error)} ${error.javaClass.simpleName}:${error.message}")
+                    // The user gets the reason and the next step; the original exception is already logged.
                     dialog.setTitle(activity.getString(R.string.could_not_save_the_report))
                         .setMessage(activity.getString(DiagnosticExportStore.failureMessage(error)))
                 }

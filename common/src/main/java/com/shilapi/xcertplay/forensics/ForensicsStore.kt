@@ -193,10 +193,20 @@ class QuotaStream internal constructor(private val delegate: FileOutputStream, p
 /** Why a reservation was refused. */
 enum class RefusalReason { QUOTA, LOW_SPACE, INVALID_REQUEST, STORE_UNAVAILABLE }
 
-class ReservationResult private constructor(val reservation: Reservation?, val refusal: RefusalReason?, val detail: String) {
+class ReservationResult private constructor(
+    val reservation: Reservation?,
+    val refusal: RefusalReason?,
+    val detail: String,
+    /**
+     * With [RefusalReason.LOW_SPACE]: the free space could not be READ, so the floor cannot be proven. The
+     * refusal is the same; it is not a measured shortage and must not be reported to the user as one.
+     */
+    val freeSpaceUnknown: Boolean = false,
+) {
     companion object {
         fun granted(reservation: Reservation) = ReservationResult(reservation, null, "")
-        fun refused(reason: RefusalReason, detail: String) = ReservationResult(null, reason, detail)
+        fun refused(reason: RefusalReason, detail: String, freeSpaceUnknown: Boolean = false) =
+            ReservationResult(null, reason, detail, freeSpaceUnknown)
     }
 }
 
@@ -331,7 +341,7 @@ class ForensicsStore(
                     return refuse(RefusalReason.STORE_UNAVAILABLE, "SCAN_UNKNOWN:${error.javaClass.simpleName}:${error.message}")
                 }
             }
-            if (attempt != null) return refuse(attempt.first, attempt.second)
+            if (attempt != null) return refuse(attempt.reason, attempt.detail, attempt.freeSpaceUnknown)
             val reservation = Reservation(
                 this, nextId++, bytes, ownedPaths.map { it.absoluteFile }, purpose, blockBytes, maxEntriesPerReservation,
             )
@@ -358,13 +368,16 @@ class ForensicsStore(
     /** Charged bytes above the limit right now (existing debts can exceed it; nothing new is granted then). */
     fun overLimitBytes(): Long = (chargedBytes() - budget.limitBytes).coerceAtLeast(0)
 
-    private fun check(bytes: Long): Pair<RefusalReason, String>? {
+    private class Refused(val reason: RefusalReason, val detail: String, val freeSpaceUnknown: Boolean = false)
+
+    private fun check(bytes: Long): Refused? {
         val charged = chargedLocked()
         if (charged + bytes > budget.limitBytes) {
-            return RefusalReason.QUOTA to "charged=$charged request=$bytes limit=${budget.limitBytes}"
+            return Refused(RefusalReason.QUOTA, "charged=$charged request=$bytes limit=${budget.limitBytes}")
         }
         val available = runCatching { freeSpace.availableBytes() }.getOrDefault(-1L)
-        if (available < 0) return RefusalReason.LOW_SPACE to "free_space_unknown"
+        // Not readable is refused like a shortage (the floor cannot be proven) but is marked as unknown.
+        if (available < 0) return Refused(RefusalReason.LOW_SPACE, "free_space_unknown", freeSpaceUnknown = true)
         // Conservative by design: subtract the FULL promise of every open reservation. Writers do not
         // hold this lock, so any "already realized" measurement can be paired with a stale snapshot
         // (and the black box truncates/rewrites, so realized size is not monotonic). Since no writer
@@ -374,15 +387,15 @@ class ForensicsStore(
         // Existing producers' full promise (see producerPromiseBytes) is kept off the floor as well.
         val outstanding = open.values.sumOf { it.reservedBytes } + producerPromiseBytes()
         if (available - outstanding - bytes < budget.freeReserveBytes) {
-            return RefusalReason.LOW_SPACE to
-                "available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}"
+            return Refused(RefusalReason.LOW_SPACE,
+                "available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}")
         }
         return null
     }
 
-    private fun refuse(reason: RefusalReason, detail: String): ReservationResult {
+    private fun refuse(reason: RefusalReason, detail: String, freeSpaceUnknown: Boolean = false): ReservationResult {
         lastRefusal = "$reason:$detail"
-        return ReservationResult.refused(reason, detail)
+        return ReservationResult.refused(reason, detail, freeSpaceUnknown)
     }
 
     internal fun releaseReservation(reservation: Reservation) {

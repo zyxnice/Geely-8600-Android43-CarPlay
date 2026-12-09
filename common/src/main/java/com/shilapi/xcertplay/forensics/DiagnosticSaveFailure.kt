@@ -7,13 +7,13 @@ import java.io.IOException
  * Decided at the place that refuses, never parsed back out of a message.
  */
 enum class DiagnosticSaveFailure {
-    /** The volume or the app's directory on it cannot be used or read yet. */
+    /** The volume or the app's directory on it cannot be used or read yet (including free space that cannot be read). */
     STORAGE_NOT_READY,
-    /** The free-space floor would be crossed. */
+    /** A MEASURED shortage: the free-space floor would be crossed. */
     LOW_SPACE,
     /** Existing diagnostic data already fills the diagnostic budget. */
     LIMIT_REACHED,
-    /** The single disk worker is occupied (an incident is being recorded) or its queue is full. */
+    /** The single disk worker did not answer in time or its queue is full. What occupies it is not known here. */
     BUSY,
     /** This generation is still starting or already stopping. */
     TRY_LATER,

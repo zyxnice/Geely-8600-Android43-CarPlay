@@ -45,13 +45,28 @@ import org.robolectric.util.ReflectionHelpers
  * forensics runtime and Store; only the platform (mount state, free space, API level) is arranged.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29], qualifiers = "zh-rCN-w1920dp-h590dp-mdpi")
+@Config(sdk = [29], qualifiers = "zh-rCN-w1920dp-h590dp-mdpi", shadows = [DiagnosticReportFailureReasonTest.UnreadableFreeSpace::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class DiagnosticReportFailureReasonTest {
+    /**
+     * The platform's StatFs with one extra arrangement: the free-space read can fail while the block size
+     * still answers (the production reader turns that failure into "unknown", -1).
+     */
+    @org.robolectric.annotation.Implements(android.os.StatFs::class)
+    class UnreadableFreeSpace : ShadowStatFs() {
+        @org.robolectric.annotation.Implementation
+        override fun getAvailableBytes(): Long {
+            if (unreadable) throw IllegalStateException("statfs: free space unavailable")
+            return super.getAvailableBytes()
+        }
+        companion object { @Volatile var unreadable = false }
+    }
+
     private val app: Context get() = RuntimeEnvironment.getApplication()
     private val activities = mutableListOf<ActivityController<*>>()
     private lateinit var base: File
     private lateinit var volume: File
+    private var releaseWorker: java.util.concurrent.CountDownLatch? = null
 
     @Before fun setUp() {
         CarPlayBackgroundSession.clear()
@@ -65,6 +80,8 @@ class DiagnosticReportFailureReasonTest {
     }
 
     @After fun tearDown() {
+        UnreadableFreeSpace.unreadable = false
+        releaseWorker?.countDown()
         ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", 29)
         activities.asReversed().forEach { runCatching { it.close() } }
         ForensicsRuntime.stop()
@@ -125,14 +142,24 @@ class DiagnosticReportFailureReasonTest {
 
     /** The Host main screen's "save diagnostic report" action (both of its buttons call this entry). */
     private fun hostSave(): Shown {
-        val lifecycle = Robolectric.buildActivity(CarPlayHostActivity::class.java, Intent()).also { activities += it }
-        val activity = lifecycle.create().start().resume().visible().get()
-        idle()
+        val activity = openHost().get()
         return dialogAfter("diplay-connection-report") { call(activity, "saveConnectionReport") }
+    }
+
+    private fun openHost(): ActivityController<CarPlayHostActivity> {
+        val lifecycle = Robolectric.buildActivity(CarPlayHostActivity::class.java, Intent()).also { activities += it }
+        lifecycle.create().start().resume().visible()
+        idle()
+        return lifecycle
     }
 
     /** The settings page's export action on API 18 (its button and the dialog's retry call this entry). */
     private fun settingsSave(): Shown {
+        val activity = openSettings().get()
+        return dialogAfter("diplay-export") { call(activity, "chooseReportDestination") }
+    }
+
+    private fun openSettings(): ActivityController<DiPlayActivity> {
         val controller = Robolectric.buildActivity(DiPlayActivity::class.java).also { activities += it }
         val activity = controller.get()
         val field = activity.javaClass.getDeclaredField("setupExecutor").apply { isAccessible = true }
@@ -140,7 +167,48 @@ class DiagnosticReportFailureReasonTest {
         field.set(activity, PausedExecutorService())
         controller.create().start().postCreate(null).resume().postResume().visible()
         idle()
-        return dialogAfter("diplay-export") { call(activity, "chooseReportDestination") }
+        return controller
+    }
+
+    /**
+     * Holds the single disk worker with other diagnostic work (an optional audio output whose consumer is
+     * slow), so a report gets no answer in time. No incident is being recorded.
+     */
+    private fun occupyDiskWorker(runtime: ForensicsRuntime) {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1).also { releaseWorker = it }
+        runtime.audioCaptureProvider().request(File(app.filesDir, LegacyProducers.AUDIO_CAPTURE_DIRECTORY), 102, "media", 1024) { output ->
+            entered.countDown()
+            release.await(20, java.util.concurrent.TimeUnit.SECONDS)
+            output?.stream?.close()
+        }
+        assertTrue(entered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    }
+
+    private fun failureLogs() = org.robolectric.shadows.ShadowLog.getLogs()
+        .filter { it.msg?.contains("diagnostic report not saved") == true }
+
+    /** Starts a save, removes the page while the save is still waiting, and lets the save fail afterwards. */
+    private fun saveFailsAfterThePageIsGone(worker: String, controller: ActivityController<*>, entry: String, expectedEntry: String) {
+        val runtime = runningForensics()
+        occupyDiskWorker(runtime)
+        org.robolectric.shadows.ShadowLog.clear()
+        ShadowAlertDialog.reset()
+        ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", 18)
+        call(controller.get(), entry)
+        // The API level stays at 18 until the save thread has ended: it chooses its save path after it has
+        // built the report text, which can be later than this line.
+        controller.pause().stop().destroy() // the user left, or the Host was rebuilt, before the result
+        await { Thread.getAllStackTraces().keys.none { it.isAlive && it.name == worker } }
+        idle()
+
+        assertEquals("no stale dialog on a destroyed page", null, ShadowAlertDialog.getLatestAlertDialog())
+        assertTrue("the same generation is still the only owner", ForensicsRuntime.current() === runtime)
+        val logged = failureLogs()
+        assertEquals("the original failure is logged once: ${logged.map { it.msg }}", 1, logged.size)
+        val line = logged.single()
+        assertTrue(line.msg, line.msg.contains("entry=$expectedEntry") && line.msg.contains("kind=BUSY") && line.msg.contains("worker_timeout"))
+        assertTrue("with the untouched exception", line.throwable is com.shilapi.xcertplay.forensics.DiagnosticSaveException)
     }
 
     private fun text(name: String): String {
@@ -199,6 +267,52 @@ class DiagnosticReportFailureReasonTest {
         await { runtime.startupStatus.startsWith("WAITING_STORAGE:") }
         assertUserFacing(settingsSave(), "report_failure_storage_not_ready")
         assertTrue(runtime.startupStatus, runtime.startupStatus.startsWith("WAITING_STORAGE:"))
+    }
+
+    // ------------------------------------------------------------- independent review of A2 (three P2)
+
+    @Test fun hostSaysStorageIsNotReadyWhenFreeSpaceCannotBeRead() {
+        mounted()
+        runningForensics()
+        UnreadableFreeSpace.unreadable = true // the platform read fails: unknown, not "low"
+        assertUserFacing(hostSave(), "report_failure_storage_not_ready")
+        assertTrue("still refused, nothing written", volume.list().orEmpty().none { it.startsWith(LegacyProducers.REPORT_PREFIX) })
+    }
+
+    @Test fun settingsSaysStorageIsNotReadyWhenFreeSpaceCannotBeRead() {
+        mounted()
+        val runtime = runningForensics()
+        UnreadableFreeSpace.unreadable = true
+        assertUserFacing(settingsSave(), "report_failure_storage_not_ready")
+        assertTrue(volume.list().orEmpty().none { it.startsWith(LegacyProducers.REPORT_PREFIX) })
+        UnreadableFreeSpace.unreadable = false
+        // A KNOWN shortage keeps its own answer.
+        ShadowStatFs.registerStats(volume, 4_000_000, 1_000, 1_000)
+        assertUserFacing(settingsSave(), "report_failure_low_space")
+        assertTrue(runtime.startupStatus, runtime.startupStatus == "RUNNING")
+    }
+
+    @Test fun aBusyWorkerIsReportedAsBusyWithoutClaimingAnIncidentIsBeingRecorded() {
+        mounted()
+        occupyDiskWorker(runningForensics())
+        val shown = settingsSave()
+        assertUserFacing(shown, "report_failure_busy")
+        for (claim in listOf("故障", "记录", "事件"))
+            assertFalse("only 'busy' is known, not what the worker is doing ($claim): ${shown.message}", shown.message.contains(claim))
+        val english = app.createConfigurationContext(Configuration(app.resources.configuration).apply { setLocale(Locale.ENGLISH) })
+            .getString(app.resources.getIdentifier("report_failure_busy", "string", app.packageName))
+        for (claim in listOf("recording", "event", "incident"))
+            assertFalse("$claim: $english", english.contains(claim, ignoreCase = true))
+    }
+
+    @Test fun hostLogsTheOriginalFailureEvenWhenItsWindowIsGoneBeforeTheResult() {
+        mounted()
+        saveFailsAfterThePageIsGone("diplay-connection-report", openHost(), "saveConnectionReport", "host")
+    }
+
+    @Test fun settingsLogsTheOriginalFailureEvenWhenThePageIsGoneBeforeTheResult() {
+        mounted()
+        saveFailsAfterThePageIsGone("diplay-export", openSettings(), "chooseReportDestination", "settings")
     }
 
     @Test fun everyReasonIsTranslatedInAllSixLanguagesAndFreeOfInternalCodes() {

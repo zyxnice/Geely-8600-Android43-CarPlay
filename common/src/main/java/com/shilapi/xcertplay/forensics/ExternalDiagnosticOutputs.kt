@@ -59,7 +59,8 @@ internal class ExternalDiagnosticOutputs(
             val result = store.reserve(charge, emptyList(), purpose, evictable = false)
             val reserved = result.reservation ?: refuse(when (result.refusal) {
                 RefusalReason.QUOTA -> DiagnosticSaveFailure.LIMIT_REACHED
-                RefusalReason.LOW_SPACE -> DiagnosticSaveFailure.LOW_SPACE
+                // Free space that could not be read is not a measured shortage: refused the same, named differently.
+                RefusalReason.LOW_SPACE -> if (result.freeSpaceUnknown) DiagnosticSaveFailure.STORAGE_NOT_READY else DiagnosticSaveFailure.LOW_SPACE
                 RefusalReason.STORE_UNAVAILABLE -> DiagnosticSaveFailure.STORAGE_NOT_READY // unknown history or missing root
                 else -> DiagnosticSaveFailure.OTHER
             }, "${result.refusal}:${result.detail}")
@@ -69,7 +70,8 @@ internal class ExternalDiagnosticOutputs(
                 val available = targetSpace.availableBytes()
                 val outstanding = writers.sumOf { it.reservation.reservedBytes } + store.producerPromiseBytes()
                 if (available < 0 || available - outstanding - charge < store.freeReserveBytes)
-                    refuse(DiagnosticSaveFailure.LOW_SPACE, "TARGET_LOW_SPACE_OR_UNKNOWN:available=$available outstanding=$outstanding request=$charge")
+                    refuse(if (available < 0) DiagnosticSaveFailure.STORAGE_NOT_READY else DiagnosticSaveFailure.LOW_SPACE,
+                        "TARGET_LOW_SPACE_OR_UNKNOWN:available=$available outstanding=$outstanding request=$charge")
                 if (!accepting) refuse(DiagnosticSaveFailure.TRY_LATER, "generation_stopping")
                 if (!directory.isDirectory && !directory.mkdir()) refuse(DiagnosticSaveFailure.STORAGE_NOT_READY, "directory_create_failed")
                 requireSafeAncestors(directory)

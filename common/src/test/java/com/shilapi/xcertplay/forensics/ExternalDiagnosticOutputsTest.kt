@@ -25,7 +25,8 @@ class ExternalDiagnosticOutputsTest {
         val audio = File(external, "audio-captures")
         var targetAvailable = Long.MAX_VALUE / 4
         val target = FreeSpace { targetAvailable }
-        val store = ForensicsStore(File(files, "forensics"), ForensicsBudget.of(8L * 1024 * 1024), FreeSpace { Long.MAX_VALUE / 4 },
+        var internalAvailable = Long.MAX_VALUE / 4
+        val store = ForensicsStore(File(files, "forensics"), ForensicsBudget.of(8L * 1024 * 1024), FreeSpace { internalAvailable },
             producers = listOf(
                 ExternalProducer("audio", listOf(audio), { 0L }, "actual", { LegacyProducers.strictSize(audio, it) }),
                 ExternalProducer("reports", emptyList(), { 0L }, "actual", { LegacyProducers.reportBytes(external, it) })))
@@ -173,6 +174,28 @@ class ExternalDiagnosticOutputsTest {
         f.targetAvailable = f.store.freeReserveBytes
         assertThrows(IOException::class.java) { f.outputs().openReport(report("low"),1) }
         assertTrue(f.external.listFiles()!!.isEmpty())
+    }
+
+    /** A2 review P2-1: free space that cannot be READ is "storage not ready"; only a known shortage is "low space". */
+    @Test fun unknownFreeSpaceIsNotReportedAsLowSpaceOnEitherVolume(): Unit = Fixture().use { f ->
+        fun kind(id: String) = try { f.outputs().openReport(report(id), 1).stream.close(); null }
+            catch (error: DiagnosticSaveException) { error.failure }
+        val chargedBefore = f.store.chargedBytes()
+        f.targetAvailable = -1 // the shared volume answers its block size but not its free space
+        assertEquals(DiagnosticSaveFailure.STORAGE_NOT_READY, kind("target-unknown"))
+        f.targetAvailable = Long.MAX_VALUE / 4
+        f.internalAvailable = -1 // the app partition (the Store's own floor check)
+        assertEquals(DiagnosticSaveFailure.STORAGE_NOT_READY, kind("internal-unknown"))
+        assertTrue("the Store's own record keeps its existing text: ${f.store.lastRefusal}", f.store.lastRefusal.contains("free_space_unknown"))
+        f.internalAvailable = f.store.freeReserveBytes // known, and below floor + request
+        assertEquals(DiagnosticSaveFailure.LOW_SPACE, kind("internal-low"))
+        f.internalAvailable = Long.MAX_VALUE / 4
+        f.targetAvailable = f.store.freeReserveBytes
+        assertEquals(DiagnosticSaveFailure.LOW_SPACE, kind("target-low"))
+        assertTrue("every refusal left no file", f.external.listFiles()!!.isEmpty())
+        assertEquals("and no reservation is left behind", chargedBefore, f.store.chargedBytes())
+        f.targetAvailable = Long.MAX_VALUE / 4
+        assertEquals("admission works again", null, kind("fine"))
     }
 
     @Test fun blockedCloseAndConcurrentOpenCannotEscapeRevocation(): Unit = Fixture().use { f ->

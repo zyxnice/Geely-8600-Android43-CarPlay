@@ -148,7 +148,7 @@ class ForensicsRuntime private constructor(
         synchronized(gate) {
             result?.let { return it }
             abandoned = true
-            // No answer within the wait means the one disk worker is occupied (an incident being recorded).
+            // No answer within the wait: the one disk worker is occupied with other work (which, is not known).
             val kind = if (failure == null) DiagnosticSaveFailure.BUSY else DiagnosticSaveException.failureOf(failure)
             throw DiagnosticSaveException(kind, "diagnostic_admission_refused:${failure?.message ?: "worker_timeout"}", failure)
         }

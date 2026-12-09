@@ -2237,6 +2237,8 @@ class DiPlayActivity : ComponentActivity() {
                     DiagnosticExportStore.saveLegacy(appContext, fileName, report)
                 } else error("A save location is required")
             }
+            // Logged on the worker, before the page-lifecycle check below can drop the result.
+            result.exceptionOrNull()?.let { DiagnosticExportStore.logFailure("DiPlay", "settings", it) }
             runOnUiThread {
                 exportInProgress = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -2257,7 +2259,6 @@ class DiPlayActivity : ComponentActivity() {
                         }.show()
                 } else {
                     val error = result.exceptionOrNull()!!
-                    DiagnosticExportStore.logFailure("DiPlay", "settings", error)
                     // API 18 saves through the diagnostic budget owner, which names the reason; the picker
                     // and Downloads paths keep their existing advice.
                     AlertDialog.Builder(this).setTitle(getString(R.string.could_not_save_the_report))

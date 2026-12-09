@@ -485,7 +485,7 @@
     <string name="report_failure_storage_not_ready">Хранилище ещё не готово. Дождитесь, пока хранилище головного устройства станет доступно, и повторите попытку.</string>
     <string name="report_failure_low_space">Недостаточно свободного места. Освободите место на головном устройстве и повторите попытку.</string>
     <string name="report_failure_limit_reached">Данные диагностики достигли предела хранилища. Перенесите старые отчёты DiPlay с головного устройства и повторите попытку.</string>
-    <string name="report_failure_busy">Диагностика сейчас записывает событие. Повторите попытку чуть позже.</string>
+    <string name="report_failure_busy">Диагностика сейчас занята. Повторите попытку чуть позже.</string>
     <string name="report_failure_try_later">Диагностика ещё запускается или останавливается. Повторите попытку чуть позже.</string>
     <string name="report_failure_not_running">Хранилище диагностики не запущено. Откройте главный экран CarPlay или перезапустите DiPlay и повторите попытку.</string>
     <string name="report_failure_other">Не удалось записать отчёт. Проверьте хранилище и повторите попытку.</string>

@@ -323,3 +323,22 @@ GREEN（`output/slice-a1c/green-target.log`、`green-xml/`）：本类 4 项通�
 - 默认额度下、两份承诺都计入后，Store 仍能准入新的诊断。
 
 未覆盖与限制：H53 上平台是否会在挂载后对 `getExternalFilesDir` 改答 null 没有现场事实；本片不依赖它是否发生。完整 common 在 A 段末尾统一再跑。
+
+## 52 续接 A2b：A2 独立审查三项 P2（2026-12-09，Mac）
+
+新增用例：`DiagnosticReportFailureReasonTest` 5 项（真实 Host 与设置页入口、真实 runtime 与 Store），`ExternalDiagnosticOutputsTest.unknownFreeSpaceIsNotReportedAsLowSpaceOnEitherVolume` 1 项（真实 Store 与 `ExternalDiagnosticOutputs`）。平台安排：一个只让 `StatFs` 的剩余空间读取失败、块大小照常回答的 shadow（生产读取者把读取失败变成 -1）；用一个慢的音频输出消费者占住磁盘 worker；在保存线程还在等待时销毁页面。
+
+RED（修复前，`output/slice-a2b/red.log`、`red-xml/`）：27 项中 6 项失败。
+
+- 属主：读不到目标卷剩余空间时类别是 `LOW_SPACE`（期望 `STORAGE_NOT_READY`）。
+- Host 与设置页：读不到剩余空间时对话框是“可用存储空间不足。请清理车机存储后重试。”
+- 设置页：worker 被音频输出占住时对话框是“诊断正在记录一次故障，请稍后重试。”
+- Host 与设置页：保存线程等待期间销毁页面，之后保存以 `worker_timeout` 失败，日志里没有任何“diagnostic report not saved”记录。这两项在首次 RED 运行里由于我的用例在保存途中把模拟的 API 级别改回 29，保存线程可能走了另一条保存路径，证据不干净；用例改为全程保持 API 18 后，在未修复的两个入口文件上重跑（`red-logging-corrected-test.log`、`.xml`）：11 项中这 2 项失败，其余 9 项通过。以后者为这两项的 RED 证据。
+
+GREEN（`output/slice-a2b/green-target.log`、`green-xml/`）：forensics 包、`DiagnosticExport*`、报告原因与预算复现共 21 个类 157 项，0 失败 0 错误 0 跳过。确认的事实：
+
+- 读不到剩余空间：两个入口都显示“存储尚未就绪…”，卷上没有新报告；内部卷与目标卷两条路径在属主层都是 `STORAGE_NOT_READY`，没有文件、没有遗留预留，Store 记录仍含 `free_space_unknown`；已知不足在两条路径上仍是 `LOW_SPACE`，对应入口仍显示“空间不足”。
+- 繁忙：对话框是“诊断任务正忙，请稍后重试。”，中文不含“故障/记录/事件”，英文不含 recording/event/incident。
+- 页面销毁后失败：没有过期对话框，runtime 仍是同一代，日志恰好一条，含 `entry=host|settings`、`kind=BUSY`、`worker_timeout`，并带原始 `DiagnosticSaveException` 对象。
+
+未覆盖与限制：队列满导致的繁忙与 worker 超时走同一类别和同一句话，界面层只测了超时这一种；真实渲染与六语言观感仍待 Gate 2；四种非中英文的“繁忙”译文未经母语者校对。

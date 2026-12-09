@@ -482,4 +482,12 @@
     <string name="diplay_appearance">المظهر</string>
     <string name="diplay_simple_mode">الوضع البسيط</string>
     <string name="diplay_simple_mode_description">أسطح جرافيتية مصمتة بدون مادة الزجاج. أوقفه لعرض الزجاج. يُطبَّق فورًا مع الحفاظ على الاتصال.</string>
+    <string name="report_failure_storage_not_ready">التخزين غير جاهز بعد. انتظر حتى يصبح تخزين وحدة القيادة متاحًا، ثم حاول مرة أخرى.</string>
+    <string name="report_failure_low_space">لا توجد مساحة تخزين كافية. أفرغ مساحة على وحدة القيادة، ثم حاول مرة أخرى.</string>
+    <string name="report_failure_limit_reached">بلغت بيانات التشخيص حد التخزين. انقل تقارير DiPlay القديمة من وحدة القيادة، ثم حاول مرة أخرى.</string>
+    <string name="report_failure_busy">التشخيص يسجّل حدثًا الآن. حاول مرة أخرى بعد قليل.</string>
+    <string name="report_failure_try_later">التشخيص ما زال قيد البدء أو الإيقاف. حاول مرة أخرى بعد قليل.</string>
+    <string name="report_failure_not_running">تخزين التشخيص لا يعمل. افتح شاشة CarPlay الرئيسية أو أعد تشغيل DiPlay، ثم حاول مرة أخرى.</string>
+    <string name="report_failure_other">تعذّرت كتابة التقرير. تحقق من التخزين، ثم حاول مرة أخرى.</string>
+    <string name="legacy_report_retry">إعادة المحاولة</string>
 </resources>

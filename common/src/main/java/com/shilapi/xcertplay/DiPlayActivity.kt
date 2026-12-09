@@ -2256,8 +2256,12 @@ class DiPlayActivity : ComponentActivity() {
                             }.onFailure { toast(getString(R.string.report_saved_open_it_from_your_file_manager_to_share_it)) }
                         }.show()
                 } else {
+                    val error = result.exceptionOrNull()!!
+                    DiagnosticExportStore.logFailure("DiPlay", "settings", error)
+                    // API 18 saves through the diagnostic budget owner, which names the reason; the picker
+                    // and Downloads paths keep their existing advice.
                     AlertDialog.Builder(this).setTitle(getString(R.string.could_not_save_the_report))
-                        .setMessage(getString(if (Build.VERSION.SDK_INT < 19) R.string.legacy_report_failed else R.string.check_that_storage_is_available_or_choose_another_save_loc))
+                        .setMessage(getString(if (Build.VERSION.SDK_INT < 19) DiagnosticExportStore.failureMessage(error) else R.string.check_that_storage_is_available_or_choose_another_save_loc))
                         .setPositiveButton(getString(if (Build.VERSION.SDK_INT < 19) R.string.legacy_report_retry else R.string.choose_location)) { _, _ -> chooseReportDestination() }
                         .setNegativeButton(getString(R.string.close), null).show()
                 }

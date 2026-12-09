@@ -5321,13 +5321,19 @@ class CarPlayHostActivity : ComponentActivity() {
             activity.runOnUiThread {
                 if (activity.hostUiDestroyed) return@runOnUiThread
                 activity.connectionReportSaving = false
-                val text = result.fold(
-                    { connectionUiText("报告已保存：", "Report saved: ") + it.toString() },
-                    { connectionUiText("保存失败：", "Save failed: ") + it.javaClass.simpleName })
-                android.app.AlertDialog.Builder(activity)
-                    .setMessage(text)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show()
+                val dialog = android.app.AlertDialog.Builder(activity).setPositiveButton(android.R.string.ok, null)
+                val error = result.exceptionOrNull()
+                if (error == null) {
+                    dialog.setMessage(connectionUiText("报告已保存：", "Report saved: ") + result.getOrNull().toString())
+                } else {
+                    // The user gets the reason and the next step; the original exception stays in the logs.
+                    DiagnosticExportStore.logFailure(TAG, "host", error)
+                    AsyncDiagnosticLog.append(activity.sessionLog, "Report not saved: " +
+                        "${com.shilapi.xcertplay.forensics.DiagnosticSaveException.failureOf(error)} ${error.javaClass.simpleName}:${error.message}")
+                    dialog.setTitle(activity.getString(R.string.could_not_save_the_report))
+                        .setMessage(activity.getString(DiagnosticExportStore.failureMessage(error)))
+                }
+                dialog.show()
             }
         }, "diplay-connection-report").apply { isDaemon = true; start() }
     }

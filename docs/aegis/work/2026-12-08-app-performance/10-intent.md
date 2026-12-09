@@ -193,6 +193,18 @@ Gate1 v3：releasing 诊断先说明当前只需返回观察；检查/退出只�
 - 保留的既有设计：外部目录在本代启动时已知、之后某次 decoder 创建时平台又返回 null，`AndroidMediaSink` 会退到内部 `frame-trace`。该目录在 Store 里一直按实际大小计入（`frame_trace_fallback`，每次 reserve 重新扫描），但没有预先承诺 64MiB 上界，这是 49 起的既定取舍（`LegacyProducerBudgetTest` 有对应断言），本片不改。
 - 行为差异（需实车事实）：API18 的 `getExternalFilesDir` 在目录不存在且创建失败时返回 null。如果 H53 上该调用在已挂载时长期返回 null，52 会一直停在 `WAITING_STORAGE:SCAN_UNKNOWN:external_files_dir:unavailable`，而 51 会以仅内部预算运行。应用声明了 `WRITE_EXTERNAL_STORAGE`，Host 现有的一次性外部抓取标记也依赖该目录可用，但本轮没有 H53 的直接读数。
 
+### A2：报告保存失败的原因（P2-1）
+
+- 根因假设：拒绝发生在预算属主（`saveLegacy`、`ForensicsRuntime.diskOutput`、`ExternalDiagnosticOutputs.open`），但它们只抛带内部代码的 `IOException`；两个入口拿不到“是哪一类失败”，Host 只能显示异常类名，设置页对所有原因都显示同一句“根目录不可用或不可写”。
+- Decision: `code-change`。最小边界：
+  1. 属主在抛出处给出类别：`DiagnosticSaveException(failure, detail)`，是 `IOException` 的子类，原有调用方和音频路径不受影响，`detail` 保持原文供日志使用。类别七种：存储未就绪、空间不足、诊断数据达到上限、诊断正在记录（worker 占用/队列满/2 秒无应答）、正在启动或停止、诊断存储未运行、其他。入口不解析消息文本。
+  2. runtime 用自己的两个状态位（正在等存储、setup 失败）给出“未就绪”的类别，不从状态字符串反推。
+  3. 两个入口：标题沿用已有的“无法保存报告”，正文是原因加下一步，共七句、六种语言；Host 仍是一个“确定”按钮，设置页仍是“重试/关闭”。设置页 API19 以上的选择位置与 Downloads 路径不经过预算属主，保持原有提示。原异常连同类别写入 logcat，Host 另写一行到会话日志文件（经既有脱敏）。
+  4. 原来只有中英文的“重试”按钮补齐另外四种语言；被替换掉、不再引用的 `legacy_report_failed` 删除。
+- Host 自检失败时 runtime 未启动（审查在 P2-1 里单列的一条）：结论是**保留为既有设计限制，但给出明确原因**。报告必须经唯一预算属主写入是 S9 的既定设计；让设置页自己启动取证 runtime 会在 Host 从未运行的进程里拉起特权抓包和 helper，并且没有对应的停止者（现在由 Host 结束时停止），这是新的生命周期，本轮没有证据支持扩大。现在该场景显示“诊断存储未运行。请打开 CarPlay 主界面或重启 DiPlay 后重试。”自检失败本身仍由设置页原有的认证错误界面说明。
+- “诊断数据达到上限”的提示建议移走较早的 DiPlay 诊断报告：报告是用户可见且计入预算的部分。若额度是被应用内部的事件包或日志占满，这条建议不一定足够，属于已知局限。
+- UI 规则：已读任务目录 `rules/APPLE-UI-WORKFLOW.md`、`rules/ui/impeccable/reference/craft-floor.md`、`harden.md`，以及 `rules/ui/apple-design/references/hig/alerts.md`、`feedback.md`。Impeccable 的上下文加载器是 Windows 入口，Mac 上没有运行。本片只改系统对话框里的文字，没有新布局、颜色或控件。Gate 1 为实现者自审（文字与代码层面）：标题说明情况、正文给出原因与恢复办法、不含内部代码或异常名、按钮未改；长译文由系统对话框自动换行，阿拉伯语方向由系统对话框处理。独立设计审核未执行。Gate 2（真实渲染、六语言实际换行与 RTL 观感）待验证，需要车机或模拟器截图。
+
 ### 切片顺序
 
 A1 取证存储就绪门（本节）→ A2 报告失败原因 → A3 周期扫描测量与收敛 → A5 音频 capture 关闭路径 → A4 重建重绘 → A6 intent 契约结论 → B 音画（Windows 51 基线到达后按证据定；到达前审计接收→解码→提交→纹理与音频到包→解码→AudioTrack 调用链并建立主机最小复现）。每片单独提交并在 20/90 记录。A1 提交后输出 `SLICE-A-READY.json` 供协调者独立审查。

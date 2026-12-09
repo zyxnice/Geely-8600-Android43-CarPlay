@@ -40,35 +40,40 @@ internal class ExternalDiagnosticOutputs(
 
     private fun open(directory: File, name: String, bytes: Long, purpose: String, audio: Boolean): AudioCaptureOutput = synchronized(admission) {
         try {
-            if (!accepting) throw IOException("generation_not_accepting")
-            if (bytes < 0 || bytes > store.limitBytes) throw IOException("invalid_payload_length")
+            if (!accepting) refuse(DiagnosticSaveFailure.TRY_LATER, "generation_not_accepting")
+            if (bytes < 0 || bytes > store.limitBytes) refuse(DiagnosticSaveFailure.OTHER, "invalid_payload_length")
             if (name != File(name).name || name == "." || name == ".." ||
-                (!audio && !name.startsWith(LegacyProducers.REPORT_PREFIX))) throw IOException("invalid_diagnostic_name")
+                (!audio && !name.startsWith(LegacyProducers.REPORT_PREFIX))) refuse(DiagnosticSaveFailure.OTHER, "invalid_diagnostic_name")
             val permitted = if (audio) audioDirectories else listOf(reportDirectory)
-            if (permitted.none { it.absoluteFile == directory.absoluteFile }) throw IOException("unknown_diagnostic_directory")
+            if (permitted.none { it.absoluteFile == directory.absoluteFile }) refuse(DiagnosticSaveFailure.OTHER, "unknown_diagnostic_directory")
             requireSafeAncestors(directory)
             val parent = directory.takeIf { it.exists() } ?: directory.parentFile
-                ?: throw IOException("directory_parent_missing")
-            if (!parent.isDirectory || !parent.canRead() || !writable(parent)) throw IOException("storage_unavailable_or_readonly")
+                ?: refuse(DiagnosticSaveFailure.STORAGE_NOT_READY, "directory_parent_missing")
+            if (!parent.isDirectory || !parent.canRead() || !writable(parent)) refuse(DiagnosticSaveFailure.STORAGE_NOT_READY, "storage_unavailable_or_readonly")
             val targetSpace = freeSpace(parent)
             val targetBlock = targetSpace.blockSize()
-            if (targetBlock !in 512L..65536L) throw IOException("target_block_unknown")
+            if (targetBlock !in 512L..65536L) refuse(DiagnosticSaveFailure.STORAGE_NOT_READY, "target_block_unknown")
             val block = maxOf(store.blockBytes, targetBlock)
             // Payload rounding + one file entry + optional missing directory. Empty files still cost a block.
             val charge = maxOf(block, LegacyProducers.ceil(bytes, block)) + block + if (directory.exists()) 0L else block
             val result = store.reserve(charge, emptyList(), purpose, evictable = false)
-            val reserved = result.reservation ?: throw IOException("${result.refusal}:${result.detail}")
+            val reserved = result.reservation ?: refuse(when (result.refusal) {
+                RefusalReason.QUOTA -> DiagnosticSaveFailure.LIMIT_REACHED
+                RefusalReason.LOW_SPACE -> DiagnosticSaveFailure.LOW_SPACE
+                RefusalReason.STORE_UNAVAILABLE -> DiagnosticSaveFailure.STORAGE_NOT_READY // unknown history or missing root
+                else -> DiagnosticSaveFailure.OTHER
+            }, "${result.refusal}:${result.detail}")
             try {
                 // Deduct FULL external promises even when a stale snapshot includes some realized bytes.
                 // All producers are deducted conservatively, including those on another partition.
                 val available = targetSpace.availableBytes()
                 val outstanding = writers.sumOf { it.reservation.reservedBytes } + store.producerPromiseBytes()
                 if (available < 0 || available - outstanding - charge < store.freeReserveBytes)
-                    throw IOException("TARGET_LOW_SPACE_OR_UNKNOWN:available=$available outstanding=$outstanding request=$charge")
-                if (!accepting) throw IOException("generation_stopping")
-                if (!directory.isDirectory && !directory.mkdir()) throw IOException("directory_create_failed")
+                    refuse(DiagnosticSaveFailure.LOW_SPACE, "TARGET_LOW_SPACE_OR_UNKNOWN:available=$available outstanding=$outstanding request=$charge")
+                if (!accepting) refuse(DiagnosticSaveFailure.TRY_LATER, "generation_stopping")
+                if (!directory.isDirectory && !directory.mkdir()) refuse(DiagnosticSaveFailure.STORAGE_NOT_READY, "directory_create_failed")
                 requireSafeAncestors(directory)
-                if (!directory.canRead() || !writable(directory)) throw IOException("directory_readonly")
+                if (!directory.canRead() || !writable(directory)) refuse(DiagnosticSaveFailure.STORAGE_NOT_READY, "directory_readonly")
                 var file: File? = null
                 repeat(16) { attempt ->
                     if (file == null) {
@@ -76,7 +81,7 @@ internal class ExternalDiagnosticOutputs(
                         val dot = name.lastIndexOf('.')
                         val unique = if (suffix.isEmpty()) name else if (dot > 0) name.substring(0, dot) + suffix + name.substring(dot) else name + suffix
                         val candidate = File(directory, unique)
-                        val names = directory.list() ?: throw IOException("SCAN_UNKNOWN:target_listing")
+                        val names = directory.list() ?: refuse(DiagnosticSaveFailure.STORAGE_NOT_READY, "SCAN_UNKNOWN:target_listing")
                         if (FileSafety.isSymlink(candidate) || (!candidate.exists() && candidate.name in names))
                             throw IOException("target_symlink_or_unknown_entry")
                         if (candidate.createNewFile()) file = candidate
@@ -157,6 +162,9 @@ internal class ExternalDiagnosticOutputs(
     }
 
     companion object {
+        /** The refusal's user-level kind is fixed here, where its cause is known; the detail goes to logs. */
+        private fun refuse(failure: DiagnosticSaveFailure, detail: String): Nothing = throw DiagnosticSaveException(failure, detail)
+
         private fun requireSafeAncestors(file: File) {
             var cursor: File? = file.absoluteFile
             while (cursor != null) {

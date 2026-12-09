@@ -587,7 +587,13 @@
     <string name="bt_stack_ecarx_not_ready">not enabled or not ready</string>
     <string name="bt_stack_open_settings_hint">Open Android Bluetooth settings and retry after the adapter is available.</string>
     <string name="legacy_report_destination">Reports are saved directly to the user-storage root (/sdcard). The saved path is shown after completion.</string>
-    <string name="legacy_report_failed">The user-storage root is unavailable or not writable. Check storage and retry.</string>
+    <string name="report_failure_storage_not_ready">Storage isn’t ready yet. Wait for the head unit’s storage to become available, then try again.</string>
+    <string name="report_failure_low_space">There isn’t enough free storage. Free up space on the head unit, then try again.</string>
+    <string name="report_failure_limit_reached">Diagnostic data has reached its storage limit. Move older DiPlay reports off the head unit, then try again.</string>
+    <string name="report_failure_busy">Diagnostics is recording an event right now. Try again in a moment.</string>
+    <string name="report_failure_try_later">Diagnostics is still starting or stopping. Try again in a moment.</string>
+    <string name="report_failure_not_running">Diagnostic storage isn’t running. Open the CarPlay main screen or restart DiPlay, then try again.</string>
+    <string name="report_failure_other">The report couldn’t be written. Check the storage, then try again.</string>
     <string name="legacy_report_retry">Retry</string>
     <string name="geely_bt_connection_status_note">The H52 factory connection route is selected. Choose an iPhone already paired in the factory interface, then try connecting. These status readings do not prove that wireless CarPlay is connected.</string>
     <string name="geely_hud_trial_title">Geely HUD navigation trial</string>

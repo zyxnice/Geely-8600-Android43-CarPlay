@@ -261,3 +261,28 @@ GREEN（`output/slice-a1b/green-target.log`）：forensics 包与 `DiagnosticExp
 - 只读挂载且应用外部目录从未创建过的设备上，API18 会一直返回 null，52 会一直等待；这种情况下外部目录确实不存在，但本片不猜路径去证明它不存在。
 - 本代启动后平台又答不出外部目录、`AndroidMediaSink` 退到内部 `frame-trace` 的情况没有改动，见 10-intent 的 A1b 说明。
 
+
+## 52 续接 A2：报告保存失败的原因（P2-1，2026-12-09，Mac）
+
+测试 `common/src/test/.../DiagnosticReportFailureReasonTest.kt`（6 项）：真实 `CarPlayHostActivity` 与 `DiPlayActivity`，调用各自真实的保存入口（Host 的 `saveConnectionReport`，设置页 API18 分支的 `chooseReportDestination`→`exportDiagnostics`），真实 `saveLegacy`、真实取证 runtime 与 Store。安排的只有平台：`Environment` 挂载状态、`StatFs` 空闲块、`Build.VERSION.SDK_INT` 置为 18（Robolectric 运行在 SDK 29，不置为 18 就走不到车机实际使用的根目录保存路径）。界面语言为简体中文。
+
+RED（修复前产品代码，`output/slice-a2/red.log`、`red.xml`）：6 项全部失败，对话框实际内容如下。
+
+- Host，未挂载：`保存失败：IOException`；Host，空间低于底线：`保存失败：IOException`。
+- 设置页，历史报告超过 256MiB、runtime 未启动、runtime 还在等存储：三种情况都是“无法保存报告 / 用户存储根目录不可用或不可写，请检查存储后重试。”
+- 第六项检查七条原因文案在六种语言中存在且各不相同，修复前资源不存在。
+
+GREEN（`output/slice-a2/green-target.log`、`green-ui.log`）：本类 6 项通过；连同 forensics 包、`DiagnosticExport*`、`DiagnosticLegacyBudgetReproTest` 共 19 个类 144 项，0 失败 0 错误 0 跳过。确认的事实：
+
+- 五个场景的对话框标题都是“无法保存报告”，正文分别是存储未就绪、空间不足、诊断数据达到上限、诊断存储未运行、存储未就绪（runtime 等待中）对应的句子；标题和正文中不含 `Exception`、`SCAN_UNKNOWN`、`diagnostic_`、`QUOTA`、`LOW_SPACE`、路径分隔符等内部内容。
+- 失败时卷上没有新报告；超限场景下旧报告原样保留。
+- 属主层（`ForensicsStorageWiringTest.aRefusedReportCarriesItsKindFromTheOwnerAndKeepsTheDetailForLogs`）：无 runtime 为 `NOT_RUNNING`；等待存储为 `STORAGE_NOT_READY`；磁盘 worker 被另一项诊断工作占住超过 2 秒为 `BUSY`，且被放弃的请求没有创建文件；历史超限为 `LIMIT_REACHED`；卷低于底线为 `LOW_SPACE`；恢复后保存成功；停止后为“稍后重试”或“未运行”。每个异常的 `message` 保留原始明细。这一项依赖新增类型，在修复前不能编译，不算 RED。
+
+回归：完整 `:common:testDebugUnitTest` 567 项、0 失败、0 错误、36 跳过（A1b 为 560 项，本片新增 7 项），`:mobile:lintGeelyUsb` 通过（`output/slice-a2/common-full.log`、`common-full-summary.json`）。shared 未改动、未重跑。
+
+未覆盖与限制：
+
+- 没有真实渲染截图；六种语言的换行、阿拉伯语 RTL 观感和 API18 系统对话框样式待 Gate 2。西、俄、乌、阿四种译文由本会话撰写，没有母语者校对。
+- API19 以上的选择位置与 Downloads 路径提示未改。
+- “诊断正在记录”的判定是 2 秒内 worker 没有应答；H53 上事件记录实际占用 worker 的时长没有实测。
+

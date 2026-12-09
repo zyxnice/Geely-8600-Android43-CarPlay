@@ -77,6 +77,8 @@ class ForensicsRuntime private constructor(
     @Volatile private var externalOutputs: ExternalDiagnosticOutputs? = null
     private val diskRequests = ArrayBlockingQueue<() -> Unit>(32)
     @Volatile private var budgetState = "NOT_READY"
+    @Volatile private var waitingForStorage = false
+    @Volatile private var setupFailed = false
     private var nextBudgetSampleNs = 0L
     @Volatile private var budgetSampleNs = 0L
 
@@ -111,7 +113,7 @@ class ForensicsRuntime private constructor(
     /** No scans or close IO on UI. Timed-out requests remain owned and are closed on the disk worker. */
     private fun diskOutput(open: (ExternalDiagnosticOutputs) -> AudioCaptureOutput): AudioCaptureOutput {
         if (Looper.myLooper() == Looper.getMainLooper()) throw IOException("diagnostic_admission_requires_background_thread")
-        if (!running || startupStatus != "RUNNING") throw IOException("diagnostic_generation_not_ready:$startupStatus")
+        if (!running || startupStatus != "RUNNING") throw DiagnosticSaveException(notReadyFailure(), "diagnostic_generation_not_ready:$startupStatus")
         val gate = Any()
         val done = CountDownLatch(1)
         var abandoned = false
@@ -120,15 +122,16 @@ class ForensicsRuntime private constructor(
         val request: () -> Unit = {
             var opened: AudioCaptureOutput? = null
             try {
-                if (!running || startupStatus != "RUNNING") throw IOException("diagnostic_generation_stopping")
-                synchronized(gate) { if (abandoned) throw IOException("diagnostic_request_expired") }
-                opened = open(externalOutputs ?: throw IOException("diagnostic_provider_unavailable"))
+                if (!running || startupStatus != "RUNNING") throw DiagnosticSaveException(DiagnosticSaveFailure.TRY_LATER, "diagnostic_generation_stopping")
+                synchronized(gate) { if (abandoned) throw DiagnosticSaveException(DiagnosticSaveFailure.BUSY, "diagnostic_request_expired") }
+                opened = open(externalOutputs ?: throw DiagnosticSaveException(DiagnosticSaveFailure.TRY_LATER, "diagnostic_provider_unavailable"))
                 val discard = synchronized(gate) { if (abandoned) true else { result = opened; false } }
                 if (discard) opened.stream.close()
             } catch (error: Throwable) { synchronized(gate) { failure = error } }
             finally { refreshBudgetState(); done.countDown() }
         }
-        if (!enqueueDiskRequest(request)) throw IOException("diagnostic_request_queue_full_or_stopping")
+        if (!enqueueDiskRequest(request))
+            throw DiagnosticSaveException(if (running) DiagnosticSaveFailure.BUSY else DiagnosticSaveFailure.TRY_LATER, "diagnostic_request_queue_full_or_stopping")
         worker?.let(LockSupport::unpark)
         try { done.await(2, TimeUnit.SECONDS) }
         catch (error: InterruptedException) {
@@ -136,7 +139,7 @@ class ForensicsRuntime private constructor(
             // This caller is guaranteed to be a background report thread. Necessary close cannot
             // be submitted to the bounded business queue: it may already be full. If delivery has
             // not happened, the worker observes abandoned and closes its output instead.
-            val failure = IOException("diagnostic_admission_interrupted", error)
+            val failure = DiagnosticSaveException(DiagnosticSaveFailure.BUSY, "diagnostic_admission_interrupted", error)
             try { delivered?.stream?.close() }
             catch (closeError: Throwable) { Log.w(TAG, "interrupted report close unconfirmed; adapter retains debt generation=$generation", closeError) }
             finally { Thread.currentThread().interrupt() }
@@ -145,8 +148,17 @@ class ForensicsRuntime private constructor(
         synchronized(gate) {
             result?.let { return it }
             abandoned = true
-            throw IOException("diagnostic_admission_refused:${failure?.message ?: "worker_timeout"}", failure)
+            // No answer within the wait means the one disk worker is occupied (an incident being recorded).
+            val kind = if (failure == null) DiagnosticSaveFailure.BUSY else DiagnosticSaveException.failureOf(failure)
+            throw DiagnosticSaveException(kind, "diagnostic_admission_refused:${failure?.message ?: "worker_timeout"}", failure)
         }
+    }
+
+    /** This generation's own view of why it cannot admit a report yet. */
+    private fun notReadyFailure(): DiagnosticSaveFailure = when {
+        waitingForStorage -> DiagnosticSaveFailure.STORAGE_NOT_READY
+        setupFailed -> DiagnosticSaveFailure.NOT_RUNNING
+        else -> DiagnosticSaveFailure.TRY_LATER // still starting, or stopping
     }
 
     /** Memory-only queue gate pairs with worker exit so accepted callbacks cannot be stranded after drain. */
@@ -217,7 +229,8 @@ class ForensicsRuntime private constructor(
             } catch (error: Throwable) {
                 startupStatus = if (error is Cancelled) "CANCELLED_DURING_SETUP"
                 else "FAILED:${error.javaClass.simpleName}:${error.message ?: ""}"
-                if (error !is Cancelled) Log.w(TAG, "forensics runtime unavailable: $startupStatus")
+                waitingForStorage = false
+                if (error !is Cancelled) { setupFailed = true; Log.w(TAG, "forensics runtime unavailable: $startupStatus") }
                 return
             }
             val self = Thread.currentThread()
@@ -409,12 +422,14 @@ class ForensicsRuntime private constructor(
                 store.producerPromiseBytes() // the same strict scan every later reserve repeats
                 val waitedMs = (System.nanoTime() - startedNs) / 1_000_000L
                 if (attempts > 1) Log.i(TAG, "forensics storage known generation=$generation attempts=$attempts waitedMs=$waitedMs")
+                waitingForStorage = false
                 return KnownStorage(store, external, reportRoot,
                     "attempts=$attempts waitedMs=$waitedMs" + if (lastReason.isEmpty()) "" else " lastUnknown=$lastReason")
             } catch (error: IOException) {
                 val reason = error.message ?: error.javaClass.simpleName
                 if (reason != lastReason) Log.w(TAG, "forensics waiting for storage generation=$generation reason=$reason")
                 lastReason = reason
+                waitingForStorage = true
                 startupStatus = "WAITING_STORAGE:$reason"
             }
             // Facts and stop() unpark this worker; neither may turn into an immediate rescan.

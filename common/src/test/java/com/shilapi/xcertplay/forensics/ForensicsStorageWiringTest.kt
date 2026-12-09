@@ -346,6 +346,54 @@ class ForensicsStorageWiringTest {
         assertEquals("ok", save("${LegacyProducers.REPORT_PREFIX}ok.txt", "ok").getOrThrow().readText())
     }
 
+    /** Native review P2-1: the refusing owner names the kind of failure; entries never parse messages. */
+    @Test fun aRefusedReportCarriesItsKindFromTheOwnerAndKeepsTheDetailForLogs() {
+        fun kind(result: Result<File>): DiagnosticSaveFailure {
+            // `save` unwraps through a Future: the production exception is the cause.
+            val error = generateSequence(result.exceptionOrNull()) { it.cause }.filterIsInstance<DiagnosticSaveException>().first()
+            assertTrue("detail kept: ${error.message}", !error.message.isNullOrEmpty())
+            return error.failure
+        }
+        volume.mkdirs()
+        mount()
+        assertEquals("no owner in this process", DiagnosticSaveFailure.NOT_RUNNING, kind(save("${LegacyProducers.REPORT_PREFIX}none.txt", "x")))
+
+        val context = AppDirectoryAnswers(app).apply { answer = "null" }
+        val waiting = ForensicsRuntime.start(context)!!
+        await { waiting.startupStatus.startsWith("WAITING_STORAGE:") }
+        assertEquals(DiagnosticSaveFailure.STORAGE_NOT_READY, kind(save("${LegacyProducers.REPORT_PREFIX}waiting.txt", "x")))
+        context.answer = "real"
+        await { waiting.startupStatus == "RUNNING" }
+
+        // The single disk worker is held by another piece of diagnostic work (here: an optional audio
+        // output whose consumer is slow). The report gets no answer in time: busy, not "storage".
+        val release = java.util.concurrent.CountDownLatch(1)
+        val entered = java.util.concurrent.CountDownLatch(1)
+        waiting.audioCaptureProvider().request(File(app.filesDir, LegacyProducers.AUDIO_CAPTURE_DIRECTORY), 102, "media", 1024) { output ->
+            entered.countDown()
+            release.await(10, TimeUnit.SECONDS)
+            output?.stream?.close()
+        }
+        assertTrue(entered.await(5, TimeUnit.SECONDS))
+        val busy = save("${LegacyProducers.REPORT_PREFIX}busy.txt", "x")
+        release.countDown()
+        assertEquals(DiagnosticSaveFailure.BUSY, kind(busy))
+        assertTrue("the worker never opened the abandoned request", volume.list().orEmpty().none { it.endsWith("busy.txt") })
+
+        // A full diagnostic budget and a volume below the floor are different answers.
+        java.io.RandomAccessFile(File(volume, "${LegacyProducers.REPORT_PREFIX}huge.txt"), "rw").use { it.setLength(300L * 1024 * 1024) }
+        assertEquals(DiagnosticSaveFailure.LIMIT_REACHED, kind(save("${LegacyProducers.REPORT_PREFIX}full.txt", "x")))
+        assertTrue(File(volume, "${LegacyProducers.REPORT_PREFIX}huge.txt").delete())
+        ShadowStatFs.registerStats(volume, 4_000_000, 1_000, 1_000)
+        assertEquals(DiagnosticSaveFailure.LOW_SPACE, kind(save("${LegacyProducers.REPORT_PREFIX}low.txt", "x")))
+        ShadowStatFs.registerStats(volume, 4_000_000, 2_000_000, 2_000_000)
+        assertEquals("ok", save("${LegacyProducers.REPORT_PREFIX}fine.txt", "ok").getOrThrow().readText())
+
+        ForensicsRuntime.stop()
+        assertTrue("a stopping generation asks to retry, never claims a storage fault",
+            kind(save("${LegacyProducers.REPORT_PREFIX}stopping.txt", "x")) in setOf(DiagnosticSaveFailure.TRY_LATER, DiagnosticSaveFailure.NOT_RUNNING))
+    }
+
     /** What the gap costs: the same disk, listed with and without the app directory. */
     @Test fun producersBuiltWithoutTheAppDirectoryDoNotSeeItsHistory() {
         volume.mkdirs()

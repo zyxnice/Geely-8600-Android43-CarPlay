@@ -71,7 +71,7 @@ internal class VideoPipelineStats(
         superseded++
     }
 
-    /** A picture shown ahead of the newest one of its pass instead of being superseded. */
+    /** A picture actually submitted for display ahead of the newest one of its pass, instead of being superseded. */
     fun paced() {
         if (!RuntimeDiagnostics.enabled()) return
         paced++

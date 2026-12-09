@@ -17,7 +17,7 @@
 - `audio-raw-head-feedback.enabled`：无线音乐的播放位置按 51 的方式回答（混音器取走的位置）。
 - `video-newest-output-only.enabled`：主屏按 51 的方式只显示每轮最新的一张已解码画面。
 
-装车后先读日志确认改动有没有起作用，再谈效果。音频看 `feedback_timing` 或 `track_plan` 行末尾的 `outputLatency=`：`platform:NNms` 表示采用了系统报告的 NN 毫秒，`none`、`unreported`、`implausible` 表示这台车上这项改动不起作用。视频看 `pipeline` 行末尾的 `pacePeriodUs=`（应接近 17,543）和 `paced=`（多显示的画面数），以及 `superseded=` 是否下降。这些都是软件计数，口型偏差和画面流畅度要用外部设备拍屏录音、在有和没有对照文件时各测几次。
+装车后先读日志确认改动有没有起作用，再谈效果。音频看 `feedback_timing` 或 `track_plan` 行末尾的 `outputLatency=`：`platform:NNms` 表示采用了系统报告的 NN 毫秒，`none`、`unreported`、`implausible` 表示这台车上这项改动不起作用。视频看 `pipeline` 行末尾的 `pacePeriodUs=`（应接近 17,543）和 `paced=`（实际多交给显示的画面数，是否真的显示出来要拍屏确认），以及 `superseded=` 是否下降。这些都是软件计数，口型偏差和画面流畅度要用外部设备拍屏录音、在有和没有对照文件时各测几次。
 
 主机测试的结果和没有覆盖的项目见[工作记录](aegis/work/2026-12-08-app-performance/20-checkpoint.md)。
 

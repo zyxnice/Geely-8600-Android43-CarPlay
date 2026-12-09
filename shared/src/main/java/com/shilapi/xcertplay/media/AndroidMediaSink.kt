@@ -784,8 +784,11 @@ private class VideoDecoder(
     private val latestDecodedOutput = performance.stage == "B"
     // Worker-owned. Off (period 0) leaves the pass showing only its newest picture.
     private val pacing = VideoOutputPacing(if (latestDecodedOutput) displayPeriodNs else 0L)
+    // The predecessor the policy has just allowed. It is counted by what its release then does, because the
+    // render gate below (recovery boundary, surface, shutdown) can still refuse it.
+    private var allowedPredecessorPtsUs = NO_PREDECESSOR
     private val keepPredecessor: ((Long) -> Boolean)? = if (!pacing.enabled) null else { presentationTimeUs ->
-        pacing.mayShowPredecessor(System.nanoTime(), presentationTimeUs).also { if (it) pipeline.paced() }
+        pacing.mayShowPredecessor(System.nanoTime(), presentationTimeUs).also { if (it) allowedPredecessorPtsUs = presentationTimeUs }
     }
     init { pipeline.pacePeriodMicros = pacing.periodMicros }
     // Only the carplay-video worker drains the codec; reuse its output metadata across polls.
@@ -1184,6 +1187,9 @@ private class VideoDecoder(
         bytes: Int,
     ) {
         val requestRender = requested && running && outputSurface != null && recoveryPolicy.canRender(presentationTimeUs)
+        // Cleared before the codec call: a release that throws is counted as nothing.
+        val allowedPredecessor = requested && presentationTimeUs == allowedPredecessorPtsUs
+        if (allowedPredecessor) allowedPredecessorPtsUs = NO_PREDECESSOR
         val started = System.nanoTime()
         val render = outputGate?.release(requestRender) { codec.releaseOutputBuffer(index, it) }
             ?: requestRender.also { codec.releaseOutputBuffer(index, it) }
@@ -1201,6 +1207,8 @@ private class VideoDecoder(
             traceIndex?.release(presentationTimeUs, render, submittedNs,
                 if (requested) "output_rejected" else "not_requested")
             pipeline.output(render)
+            // Shown ahead of the newest picture, or returned unrendered behind it after all.
+            if (allowedPredecessor) { if (render) pipeline.paced() else pipeline.superseded() }
             pipeline.released(presentationTimeUs, render, submittedNs)
         }
         if (render) {
@@ -1261,6 +1269,7 @@ private class VideoDecoder(
         const val MAX_INPUT_SIZE = 8 * 1024 * 1024
         const val INPUT_TIMEOUT_US = 10_000L
         const val MAX_FRAME_AGE_NS = 250_000_000L
+        const val NO_PREDECESSOR = Long.MIN_VALUE
         val START_CODE = byteArrayOf(0x00, 0x00, 0x00, 0x01)
     }
 }

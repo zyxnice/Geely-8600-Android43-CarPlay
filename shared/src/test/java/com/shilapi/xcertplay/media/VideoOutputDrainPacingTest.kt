@@ -32,7 +32,7 @@ class VideoOutputDrainPacingTest {
     private val surface = Surface(SurfaceTexture(1))
     private val longPeriod = 5_000_000_000L // keeps "the display is still busy" independent of host timing
 
-    @Before fun reset() { script.clear(); released.clear(); closeAfterDequeues = null; dequeues = 0 }
+    @Before fun reset() { script.clear(); released.clear(); closeAfterDequeues = null; dequeues = 0; failReleaseOf = -1 }
 
     @After fun tearDown() { opened.forEach { runCatching { it.close() } }; surface.release() }
 
@@ -93,6 +93,49 @@ class VideoOutputDrainPacingTest {
         assertEquals(listOf(1 to false, 2 to false), released)
         assertEquals("the third output was never taken from the codec", 1, script.size)
         assertEquals(0L, counter(decoder, "paced"))
+    }
+
+    /** Independent review P2: the policy allowed the predecessor, the decoder's own render gate refused it. */
+    @Test fun aPredecessorTheRecoveryGateRefusesIsNotCountedAsShown() {
+        val decoder = decoder(displayPeriodNs = longPeriod)
+        val policy = decoder.javaClass.getDeclaredField("recoveryPolicy").apply { isAccessible = true }.get(decoder) as VideoRecoveryPolicy
+        policy.onRendered()
+        assertEquals(VideoRecoveryPolicy.Action.KEEP_DECODER, policy.begin(referenceGap = true, decoderAvailable = true))
+        val keyFramePtsUs = nowUs()
+        policy.onKeyFrameQueued(keyFramePtsUs, System.nanoTime())
+        // An output from before the recovery keyframe and the keyframe itself, decoded together.
+        pass(decoder, Output(1, keyFramePtsUs - 40_000, 0, 1000), Output(2, keyFramePtsUs, 0, 1000))
+        assertEquals(listOf(1 to false, 2 to true), released)
+        assertEquals("no extra picture reached the Surface", 0L, counter(decoder, "paced"))
+        assertEquals("it was returned unrendered behind a newer picture", 1L, counter(decoder, "superseded"))
+        assertEquals(2L, counter(decoder, "decoded"))
+        assertEquals(1L, counter(decoder, "rendered"))
+    }
+
+    @Test fun aPredecessorIsNotCountedAsShownWhenThereIsNoSurfaceToShowItOn() {
+        val decoder = decoder(displayPeriodNs = longPeriod)
+        decoder.javaClass.getDeclaredField("outputSurface").apply { isAccessible = true }.set(decoder, null)
+        pass(decoder, picture(1), picture(2))
+        assertEquals(listOf(1 to false, 2 to false), released)
+        assertEquals(0L, counter(decoder, "paced"))
+        assertEquals(0L, counter(decoder, "rendered"))
+    }
+
+    @Test fun aPredecessorWhoseReleaseFailsIsNotCountedAsShown() {
+        val decoder = decoder(displayPeriodNs = longPeriod)
+        failReleaseOf = 1
+        script.add(picture(1)); script.add(picture(2))
+        try { drain(decoder); org.junit.Assert.fail("the codec failure reaches the worker") } catch (expected: java.lang.reflect.InvocationTargetException) {
+            assertEquals("codec closed", expected.targetException.message)
+        }
+        assertEquals("the failed index was tried once and the newer one left to codec teardown", listOf(1 to true), released)
+        assertEquals(0L, counter(decoder, "paced"))
+        failReleaseOf = -1
+        released.clear()
+        // Nothing reached the Surface in the failed pass, so the display is still estimated idle.
+        pass(decoder, picture(3), picture(4))
+        assertEquals(listOf(3 to true, 4 to true), released)
+        assertEquals("only the picture that was really shown is counted", 1L, counter(decoder, "paced"))
     }
 
     @Test fun theSinkGivesOnlyTheMainScreenDecoderTheDisplayPeriodAndTheSwitchTurnsItOff() {
@@ -163,6 +206,7 @@ class VideoOutputDrainPacingTest {
 
         @Implementation override fun releaseOutputBuffer(index: Int, render: Boolean) {
             released.add(index to render)
+            if (index == failReleaseOf) throw IllegalStateException("codec closed")
         }
     }
 
@@ -171,5 +215,6 @@ class VideoOutputDrainPacingTest {
         private val released = ArrayList<Pair<Int, Boolean>>()
         private var closeAfterDequeues: Pair<Int, Closeable>? = null
         private var dequeues = 0
+        private var failReleaseOf = -1
     }
 }

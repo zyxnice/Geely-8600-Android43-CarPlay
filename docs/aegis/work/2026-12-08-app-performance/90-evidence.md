@@ -378,3 +378,25 @@ GREEN（`output/slice-a1d/green-target.log`、`green-xml/`）：本类 5 项通�
 - A1c 的四项用例未改、全部通过：无外部目录、外部目录等于 files、经 `.` 到达时仍只有一个 producer 和一份上界；两个独立目录仍各有完整上界；关闭时为 0。
 
 未覆盖与限制：去重在构造 producer 列表时判定一次；之后才被换成链接的目录由各自 producer 每次扫描时的 `strictSize` 拒绝，这条路径没有单独加用例。
+
+## 52 续接 A4 / A6：断开期间重建的 Host 与被丢弃的请求（P3-1、P3-4，2026-12-09，Mac）
+
+新增 `common/src/test/.../HostRebuildDuringReleaseTest.kt` 4 项。真实 `CarPlayHostActivity` 走完整生命周期（创建、启动、恢复、销毁、再建一个），真实 `CarPlayController` 与真实关闭门；只把清理线程池换成可暂停的，好在“请求断开”与“旧控制器关闭完成”之间插入重建。断言看的是替换 Host **实际显示**的卡片（最后一次绑定到视图上的模型），不是重新计算出来的模型。
+
+RED（未修复的 Host，`output/slice-a4/red.log`、`red.xml`，当时的 3 项全部失败）：
+
+- 从桌面重建：断开干净完成、门已释放、旧续程回报成功一次之后，替换 Host 仍显示“Ending the previous connection / Disconnecting”，没有任何按钮。
+- 带传输请求启动的新实例：同样停在这张卡。
+- 旧 Host 自己的重连（不是用户请求的断开）期间重建：替换 Host 同样停在这张卡。
+
+第一次修法（收到关闭完成通知时立即重绘）在同一组用例上仍然失败：替换 Host 换成了“Connecting to iPhone / Opening CarPlay”，因为那一刻门还在报告停止中。改为等这一批 stop 结束后的通知再重绘。
+
+GREEN（`output/slice-a4/green-target.log`、`green-rebuild.log`、`green-xml/`）：本类 4 项通过；连同 `UncleanTeardownDeadEndReproTest`（15）、`CarPlayCloseGateTest`（5）、`CarPlayHostDisplaySizeTest`（19）和四个 `Host*` 类共 9 个类 75 项，0 失败 0 错误 0 跳过（其中 74 项在加入 A6 刻画用例之前一起跑过，第 75 项随本类单独跑）。确认的事实：
+
+- 请求的断开完成后，替换 Host 显示空闲首页，传输选择可用；它没有控制器，不是 owner，没有会话。
+- 带传输请求启动的实例同样回到空闲首页，不停在空转的“连接中”，也不自行连接。
+- 旧 Host 的重连：替换 Host 不再显示“正在断开”，没有开始任何连接；旧 Host 的续程照旧跑完。它之后能否起新的连接栈取决于它自己的前置条件，本用例没有安排，也没有断言。
+- A6 刻画用例（修复前后行为相同，不是 RED/GREEN）：断开窗口内的 USB 插入被丢弃，Host 不结束，已保存的传输选择不变，断开完成并再空转 5 秒后仍是空闲首页，没有新的控制器或会话。
+- 既有的阻塞、复查、迟到清理、重入 stop 等 15 项用例未改、全部通过。
+
+未覆盖与限制：全部是 Robolectric sdk 29 上的主机结果；H53 上语言切换、字体缩放等真实重建没有现场验证。替换 Host 的画面是否如预期需要 52 的实机 Gate 2。旧 Host 在自己已被销毁之后继续重连是既有设计（会话比界面活得久，由新 Host 接管），本片没有改它，也没有为它补用例。

@@ -4483,6 +4483,18 @@ class CarPlayHostActivity : ComponentActivity() {
             switchingTransport = false
             shuttingDown.set(false)
             showHostHome()
+        } else if (observedTeardown?.let { it.owner !== this } == true) {
+            // This Host was built while ANOTHER Host's ordinary close was still releasing, and that close
+            // has now completed cleanly. Its continuation runs on the old Host and cannot redraw this one,
+            // which would otherwise keep the buttonless "disconnecting" card. The gate is already released;
+            // only the picture follows. After a requested disconnect this is the idle home, as on the old
+            // Host: requests that arrived during the close were not carried out and are not revived.
+            // The close is published before its stop batch has ended; until then the home would still be
+            // computed as a session. The gate notifies again when the batch is finished.
+            if (CarPlayBackgroundSession.isStopping()) return
+            val finished = observedTeardown
+            observedTeardown = null
+            if (finished?.stopRequested == true) showHostHome() else updateDebugOverlays()
         }
     }
 
@@ -5737,6 +5749,9 @@ internal object CarPlayBackgroundSession {
             stopWaiters.toList().also { stopWaiters.clear() }
         }
         callbacks.forEach { it(clean) }
+        // A Host that only observes (built during another Host's close) learns here that the batch is over.
+        // A failed batch is published by blockClose itself, after its own ordering; nothing is added there.
+        if (clean) changed()
     }
 
     data class Snapshot(

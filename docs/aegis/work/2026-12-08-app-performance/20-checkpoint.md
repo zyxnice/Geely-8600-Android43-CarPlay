@@ -12,7 +12,7 @@
 | A2b | 已提交（主题 “fix: name unreadable free space, plain busy…”） | A2 独立审查三项 P2：读不到空间归为存储未就绪；“繁忙”不再声称在记录故障（六语言）；原异常在页面生命周期判断之前记录。两个入口与属主先 RED 后 GREEN。 |
 | A3 | 已提交（主题 “perf: sample the budget status on demand…”） | P2-2：先测量（空闲 11.5 秒 4 遍 producer 扫描、2 次根扫描；生产中无读者），再把状态采样改为按需；准入的新鲜扫描不变。 |
 | A5 | 已提交（主题 “fix: close an audio capture without waiting for a budget scan…”） | P3-2：媒体线程关闭 capture 不再等准入或 Store 扫描，预留由磁盘 worker 归还，归还前照常计费。P3-3：flush 失败后仍关闭文件，未确认的关闭照旧保留债务与当前代。真实 `media.onAudio`、真实 UDP 包与真实 runtime 上先 RED 后 GREEN。 |
-| A4 / A6 | 待做 | P3-1 重建重绘复现；P3-4 intent 契约结论。 |
+| A4 / A6 | 已提交（主题 “fix: redraw a Host that was rebuilt…”） | P3-1：普通断开期间重建的 Host 在断开干净完成后重绘（请求的断开回到空闲首页），真实 Activity 全生命周期上先 RED 后 GREEN；门的释放规则未改。P3-4：保留为设计限制并用一个刻画用例固定，理由见 10-intent。 |
 | B | 证据已到，分析中 | Windows 51 实车基线 12 个文件已在任务 `inputs/field51`，SHA 与清单一致。结论与改动另记。 |
 
 A1 实际跑过的检查（Mac，主机）：定向 14 个类 99 项先行通过；最终源码完整 `:common:testDebugUnitTest` 558 项、0 失败、0 错误、36 跳过，`:mobile:lintGeelyUsb` 通过。shared 本片未改动、未重跑，此前两项 Mac `dalvik_cache_alias` 失败的事实不变。没有 API18 设备或 H53 结果。

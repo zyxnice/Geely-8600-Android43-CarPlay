@@ -15,7 +15,9 @@
 | A5b | 已提交（主题 “fix: return the promises of closed captures before the last facts…”） | A5 独立审查 P2：停止落在下一轮 tick 之前时，先归还已确认关闭的采集预留，再处理最后的故障；未关闭或未确认的写入者不提前归还。真实 runtime、Store 和正常关闭的 capture 上先 RED（连续 4 次）后 GREEN。 |
 | A4 / A6 | 已提交（主题 “fix: redraw a Host that was rebuilt…”） | P3-1：普通断开期间重建的 Host 在断开干净完成后重绘（请求的断开回到空闲首页），真实 Activity 全生命周期上先 RED 后 GREEN；门的释放规则未改。P3-4：保留为设计限制并用一个刻画用例固定，理由见 10-intent。 |
 | B1 | 已提交（主题 “fix: tell the phone which audio sample is audible…”） | 无线 AAC 音乐流回答手机的播放位置由“混音器取走的位置”改为“已出声的位置”（减去平台自报的轨道以下输出延迟，读不到或不可信时为 0，与 51 相同）；带诊断字段和车上对照开关。主机上证明了映射与接线，车上的实际效果未验证。 |
-| B（其余） | 进行中 | 51 实车基线 12 个文件在任务 `inputs/field51`，按 JSON 窗口裁切的统计见 90-evidence。 |
+| B2 | 已提交（主题 “perf: show the decoded picture just before the newest…”） | 主屏解码输出：同一轮取出两张时，在估计显示队列为空的前提下把紧挨着最新的前一张也提交（最多多等一个刷新周期），其余情况与 51 相同；带计数和车上对照开关。51 四个窗口里约一成已解码帧被退回是这项的依据。主机上证明了选择逻辑和接线，画面是否更顺未验证。 |
+| B（分配） | 查过，未改 | 视频每帧两个数组约占回收量一半，受本地库接口限制去不掉；另一半没有归因，需要设备上的分配跟踪。 |
+| 现场数据 | 已读入 | 晚间两段 51 基线（PID 4317，用户确认都是静态听歌）在任务 `inputs/field51-evening-20261209-6b9589949d17`；早间两段（PID 10897）内容未经用户确认，仍按未知处理。 |
 
 A1 实际跑过的检查（Mac，主机）：定向 14 个类 99 项先行通过；最终源码完整 `:common:testDebugUnitTest` 558 项、0 失败、0 错误、36 跳过，`:mobile:lintGeelyUsb` 通过。shared 本片未改动、未重跑，此前两项 Mac `dalvik_cache_alias` 失败的事实不变。没有 API18 设备或 H53 结果。
 

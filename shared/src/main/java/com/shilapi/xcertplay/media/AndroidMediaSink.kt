@@ -362,8 +362,18 @@ class AndroidMediaSink(
      * False reports the raw head as before; it exists for an on-vehicle comparison of the two.
      */
     private val audibleAudioFeedback: Boolean = true,
+    /**
+     * The main screen also shows the decoded picture just before the newest one of a dequeue pass while
+     * the display queue is estimated empty (see [VideoOutputPacing]). False shows only the newest, as
+     * before; it exists for an on-vehicle comparison of the two.
+     */
+    private val pacedVideoOutput: Boolean = true,
 ) : MediaSink {
     private val appContext = context?.applicationContext
+    private val mainDisplayPeriodNs: Long = if (!pacedVideoOutput) 0L else VideoOutputPacing.periodNs(runCatching {
+        @Suppress("DEPRECATION")
+        (appContext?.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager)?.defaultDisplay?.refreshRate
+    }.getOrNull())
     private val audioManager = appContext?.systemService(AudioManager::class.java, "audio")
     private val geelyAudio = if (geelyAudioRouting) GeelyAudioCapabilities.detect() else null
     private val audioFocusCoordinator = AudioFocusCoordinator(
@@ -685,6 +695,8 @@ class AndroidMediaSink(
             type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null
         },
         onMainPictureRendered = mainRenderCallback(type, statsLabel),
+        // The main screen only: the HUD and mirror outputs keep showing the newest picture of a pass.
+        displayPeriodNs = if (type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null) mainDisplayPeriodNs else 0L,
     )
 
     /** Readiness notify for the main screen stream only, bound to the sink epoch current at decoder
@@ -734,6 +746,7 @@ private class VideoDecoder(
     traceDirectory: File? = null,
     private val submittedFrameCounter: AtomicLong? = null,
     private val onMainPictureRendered: (() -> Unit)? = null,
+    displayPeriodNs: Long = 0L,
 ) : Closeable {
     // Diagnostic I/O and formatting stay off receive/decode/UI threads.
     private val traceLog = traceDirectory?.takeIf { RuntimeDiagnostics.enabled() }?.let { directory ->
@@ -769,6 +782,12 @@ private class VideoDecoder(
     private val pipeline = VideoPipelineStats(report = { report(it) })
     // Output selection remains scoped to the B hardware candidate.
     private val latestDecodedOutput = performance.stage == "B"
+    // Worker-owned. Off (period 0) leaves the pass showing only its newest picture.
+    private val pacing = VideoOutputPacing(if (latestDecodedOutput) displayPeriodNs else 0L)
+    private val keepPredecessor: ((Long) -> Boolean)? = if (!pacing.enabled) null else { presentationTimeUs ->
+        pacing.mayShowPredecessor(System.nanoTime(), presentationTimeUs).also { if (it) pipeline.paced() }
+    }
+    init { pipeline.pacePeriodMicros = pacing.periodMicros }
     // Only the carplay-video worker drains the codec; reuse its output metadata across polls.
     private val outputInfo = MediaCodec.BufferInfo()
     private val thread = Thread(::run, "carplay-video").apply { isDaemon = true; start() }
@@ -1103,7 +1122,7 @@ private class VideoDecoder(
 
     private fun drainOutput(codec: MediaCodec) {
         val info = outputInfo
-        val batch = if (latestDecodedOutput) VideoOutputBatch { index, pts, flags, bytes, render ->
+        val batch = if (latestDecodedOutput) VideoOutputBatch(keepPredecessor) { index, pts, flags, bytes, render ->
             releaseVideoOutput(codec, index, pts, flags, render, bytes)
         } else null
         var outputs = 0
@@ -1152,7 +1171,7 @@ private class VideoDecoder(
                 }
             }
         } finally {
-            batch?.finish(completed && running)
+            if (batch?.finish(completed && running) == true) pipeline.superseded()
         }
     }
 
@@ -1187,6 +1206,7 @@ private class VideoDecoder(
         if (render) {
             if (flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) recoveryPolicy.onRendered()
             stats.onRendered()
+            pacing.onRendered(submittedNs)
         }
         if (render && !renderedFrameLogged) {
             renderedFrameLogged = true

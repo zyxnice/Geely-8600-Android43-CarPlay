@@ -3708,6 +3708,7 @@ class CarPlayHostActivity : ComponentActivity() {
             h53WirelessAacEnabled = wirelessEnabled &&
                 com.shilapi.xcertplay.network.GeelyFactoryHotspot.enabled(this),
             audibleAudioFeedback = audibleAudioFeedback(),
+            pacedVideoOutput = pacedVideoOutput(),
             onAudioDiagnostic = { message ->
                 if (!RuntimeDiagnostics.enabled()) return@AndroidMediaSink
                 if (message.startsWith("AAC: ")) {
@@ -4073,6 +4074,18 @@ class CarPlayHostActivity : ComponentActivity() {
             runCatching { getExternalFilesDir(null)?.let { File(it, AUDIO_RAW_HEAD_FEEDBACK_MARKER).isFile } }.getOrNull() == true
         if (rawHeadRequested) Log.i(TAG, "Wireless AAC feedback reports the raw playback head (comparison marker present)")
         return !rawHeadRequested
+    }
+
+    /**
+     * The main screen shows the decoded picture just before the newest one of a pass while the display
+     * queue is estimated empty. A marker file restores "newest only", the behaviour of 51, so the two can be
+     * compared on the vehicle with the same package. Read once per session, off the media threads.
+     */
+    private fun pacedVideoOutput(): Boolean {
+        val newestOnlyRequested = File(filesDir, VIDEO_NEWEST_OUTPUT_ONLY_MARKER).isFile ||
+            runCatching { getExternalFilesDir(null)?.let { File(it, VIDEO_NEWEST_OUTPUT_ONLY_MARKER).isFile } }.getOrNull() == true
+        if (newestOnlyRequested) Log.i(TAG, "Main video shows only the newest decoded picture of a pass (comparison marker present)")
+        return !newestOnlyRequested
     }
 
     private fun audioCaptureDirectory(): File? {
@@ -5622,6 +5635,7 @@ class CarPlayHostActivity : ComponentActivity() {
         const val AUDIO_CAPTURE_MARKER = "audio-capture.enabled"
         const val AUDIO_CAPTURE_DIRECTORY = "audio-captures"
         const val AUDIO_RAW_HEAD_FEEDBACK_MARKER = "audio-raw-head-feedback.enabled"
+        const val VIDEO_NEWEST_OUTPUT_ONLY_MARKER = "video-newest-output-only.enabled"
         const val PROTOCOL_TRACE_PREFIX = "TRACE "
         const val THREE_FINGER_COUNT = 3
         const val THREE_FINGER_SWIPE_DISTANCE_DP = 72

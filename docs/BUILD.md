@@ -2,7 +2,26 @@
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
-## 51 / 1.2.18-PERF 源码候选（未装车）
+## 52 / 1.2.19-NATIVEFIX 源码候选（未构建、未装车）
+
+52 的版本身份由 `scripts/geely-nativefix-52.init.gradle` 固定：versionCode 52，versionName `1.2.19-NATIVEFIX`。源码在分支 `codex/native-repair-av-perf-20261209`，起点是 51 的 `43819d1`。Mac 上只做了实现和主机测试，没有产出 APK；最终构建、验包、推送和分发都在 Windows 上做：
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-nativefix-52.init.gradle --console=plain
+```
+
+构建前同样要让 `DIPLAY_AUTH_ASSETS_DIR` 保持未设置。验包沿用 51 的门禁：同包名、同 v1 签名、API18、单个 DEX035、三个 helper，以及 78 项受保护的 assets/native 不变。52 没有改本地库、JNI、5GHz 维护、USB 保护、HUD 和导航/媒体音量路由。用 51 的 recipe 或不带 recipe 构建出来的包不是 52，即使源码相同。
+
+52 带两个只用于车上对照的开关。它们是普通的空文件，放在应用内部的 `files` 目录或外部的 `Android/data/com.shihab.diplay.repair1.geely8600/files` 目录下，下一次连接时生效，不会被应用删除，删掉文件后恢复默认：
+
+- `audio-raw-head-feedback.enabled`：无线音乐的播放位置按 51 的方式回答（混音器取走的位置）。
+- `video-newest-output-only.enabled`：主屏按 51 的方式只显示每轮最新的一张已解码画面。
+
+装车后先读日志确认改动有没有起作用，再谈效果。音频看 `feedback_timing` 或 `track_plan` 行末尾的 `outputLatency=`：`platform:NNms` 表示采用了系统报告的 NN 毫秒，`none`、`unreported`、`implausible` 表示这台车上这项改动不起作用。视频看 `pipeline` 行末尾的 `pacePeriodUs=`（应接近 17,543）和 `paced=`（多显示的画面数），以及 `superseded=` 是否下降。这些都是软件计数，口型偏差和画面流畅度要用外部设备拍屏录音、在有和没有对照文件时各测几次。
+
+主机测试的结果和没有覆盖的项目见[工作记录](aegis/work/2026-12-08-app-performance/20-checkpoint.md)。
+
+## 51 / 1.2.18-PERF（2026-12-09 现场记录为车上版本）
 
 版本recipe：`scripts/geely-perf-51.init.gradle`（构建前以文件实际身份为准）。Windows最终构建及验包仍使用原门禁，不在Mac产出分发包：
 

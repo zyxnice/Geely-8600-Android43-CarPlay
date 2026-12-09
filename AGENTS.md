@@ -1,5 +1,7 @@
 # 吉利 8600 维护仓库
 
+- 2026-12-09 52/1.2.19-NATIVEFIX源码候选在分支codex/native-repair-av-perf-20261209（起点43819d1），recipe scripts/geely-nativefix-52.init.gradle；仅Mac主机测试与本地提交，未构建APK、未推送、未装车，现场记录车上为51/1.2.18-PERF（APK55f32a8f13a7）。修复独立审查的取证存储等待、报告失败提示、按需预算采样、帧日志双目录预留与链接拒绝、音频抓取关闭、断开期间Host重建。音画两处：无线AAC feedback改报可听位置（media/PlaybackHeadRtpClock.kt的OutputPathLatency），主屏解码输出在显示队列估计为空时多提交前一张（media/VideoOutputPacing.kt、VideoOutputBatch.kt）；对照文件audio-raw-head-feedback.enabled、video-newest-output-only.enabled恢复51行为。两处实车效果均未验证，禁止写成口型或帧率已改善；现场两段数据为静态听歌。唯一工作记录docs/aegis/work/2026-12-08-app-performance，变更见docs/CHANGES-20261209.md。
+
 - 2026-12-08最新实装49/1.2.16-STOCK5G，业务源c84ec54、APK4d2de0e4767b。集成75bb最新原生UI、无人值守取证及显式永久5GHz维护；原生状态149/40MHz已读回，但用户反馈49尚未连接CarPlay，未通过连接验收，随后ConnectBot离线。禁止把47音画触控通过或原厂方案旧验证外推49。当前事实入口docs/GEELY-8600-STATUS.md、变更快照docs/CHANGES-20261208.md，构建scripts/geely-stock-hotspot-49.init.gradle。用户要求2026-12-09在车旁恢复通道后补主要功能实机截图，尚未执行；现场就绪前不连接或操作车机，截图不触发热点恢复/重启。下方43/44等“当前”均为历史。
 
 - 2026-12-01 当前实装44/1.2.12-AUTO（业务源3d44ac2，APK767ba58951e4），桌面名diplay、首页DiPlay 1.2.12。Boot/launcher恢复既有auto_connect与已选手机/保存transport；取消、返回及重复启动请求不自动重连。本轮无代理Open点击，已实车自动连接Wi-Fi并提交MAIN首帧，590→720保留会话；用户明确暂不重启，整机冷启动下次验证。scripts/geely-startup-44.init.gradle、docs/AUTO-CONNECT-44-20261201.md；旧43记录仍作为已验收布局基线。

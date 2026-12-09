@@ -543,3 +543,18 @@ GREEN（`output/slice-b2/green-target.log`、`green-xml/`、`green-media.log`、
 ## 52 续接：A4 独立审查的结论（只读）
 
 `NATIVE-REPAIR-A4-INDEPENDENT-REVIEW.md`（任务外的 windows-evidence 目录）没有提出 P1 或 P2。它保留的两项现场缺口与本记录一致：替换 Host 的实际画面需要 52 的实机 Gate 2；真实的新会话接管没有现场验证。
+
+## 52 续接：最终源码上的完整主机检查（2026-12-09，M5）
+
+在 B1b 提交的源码上（之后的提交只有文档和版本 recipe），一次调用跑完 shared、common 的全部单元测试和 Geely 变体的 lint，日志 `output/final/full-verification.log`，结果 XML 在 `output/final/full-xml-shared/`、`full-xml-common/`：
+
+| | 类 | 用例 | 失败 | 错误 | 跳过 |
+|---|---:|---:|---:|---:|---:|
+| shared | 177 | 1011 | 0 | 0 | 4 |
+| common | 94 | 593 | 0 | 0 | 36 |
+
+lint：0 错误、6 条警告。B2 提交时也完整跑过一次（`output/final/b2-full-verification.log`：shared 176 个类 996 项、common 94 个类 593 项，同样 0 失败），两次之间 shared 多出的 15 项是 B1b 新增的用例。
+
+带 52 的 recipe 处理 `geelyUsb` 清单（`output/final/recipe-52-manifest.log`），合并后的清单是 versionCode 52、versionName `1.2.19-NATIVEFIX`。没有执行打包任务，`mobile/build/outputs/apk` 不存在。
+
+这些都是 M5 主机上的结果：Robolectric sdk 29，不是 API18 的 Dalvik，也不是 H53。跳过的用例没有逐项列出原因，数量与此前各次记录一致（shared 4、common 36）。没有 APK，所以签名、DEX 版本、受保护内容和包体都没有在这一侧核对。

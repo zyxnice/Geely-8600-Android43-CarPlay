@@ -20,6 +20,30 @@
 | B（分配） | 查过，未改 | 视频每帧两个数组约占回收量一半，受本地库接口限制去不掉；另一半没有归因，需要设备上的分配跟踪。 |
 | 现场数据 | 已读入 | 晚间两段 51 基线（PID 4317，用户确认都是静态听歌）在任务 `inputs/field51-evening-20261209-6b9589949d17`；早间两段（PID 10897）内容未经用户确认，仍按未知处理。 |
 
+## 52 源码候选的收口状态（2026-12-09，M5）
+
+代码在 B1b 的提交处定稿，之后只有文档和版本 recipe 的提交。没有推送、没有上传、没有构建 APK、没有连接或操作车机；车上仍是 51。
+
+最终源码上的完整主机检查（M5，JDK 25，Robolectric sdk 29，日志和结果在任务 `output/final/`）：
+
+- `:shared:testDebugUnitTest`：177 个类 1011 项，0 失败、0 错误、4 跳过。
+- `:common:testDebugUnitTest`：94 个类 593 项，0 失败、0 错误、36 跳过。
+- `:mobile:lintGeelyUsb`：0 错误，6 条警告（与之前记录的数量相同，本轮没有逐条比对内容）。
+- 版本 recipe：带 `scripts/geely-nativefix-52.init.gradle` 处理 `geelyUsb` 清单，得到 versionCode 52、versionName `1.2.19-NATIVEFIX`。只处理了清单，没有打包。
+
+shared 的测试在 M5 上通过，依赖主机测试用的 init 脚本把测试 JVM 的临时目录指到一个不经过符号链接的路径；产品里的路径校验没有为此改动。旧 Mac 上两项 `dalvik_cache_alias` 失败的历史记录不变。
+
+交给 Windows 的事项，按顺序：核对并转推这个分支；用 52 的 recipe 完整构建；按既有门禁验包（同签名、API18、DEX035、78 项受保护内容、三个 helper）；独立审查 B1b 与 B2；分发。这些都没有在 Mac 上做。
+
+装车之后才能回答的问题，都还没有答案：
+
+1. H53 报告的输出延迟是多少，B1 在这台车上是否起作用（读 `outputLatency=`）。
+2. 手机对更晚的播放位置如何反应，口型偏差有没有变化。需要外部设备同时拍屏和录音，有、无 `audio-raw-head-feedback.enabled` 各测几次。
+3. 多提交的那张画面是否真的被显示（读 `paced=`、`pacePeriodUs=`，再用拍屏确认），持续运动画面是否更顺，触控延迟有没有可感知的变化。需要有、无 `video-newest-output-only.enabled` 的同内容对照。到现在为止的四段现场数据都不是持续运动场景。
+4. A1/A1b：H53 的外部存储状态是否让取证正常进入 `RUNNING`（见下方 A1 的只读核对）。
+5. A2、A4 的界面：失败提示和重建后的首页需要实机 Gate 2。
+6. 触控、USB、冷启动和长时间使用，52 都没有测过。
+
 A1 实际跑过的检查（Mac，主机）：定向 14 个类 99 项先行通过；最终源码完整 `:common:testDebugUnitTest` 558 项、0 失败、0 错误、36 跳过，`:mobile:lintGeelyUsb` 通过。shared 本片未改动、未重跑，此前两项 Mac `dalvik_cache_alias` 失败的事实不变。没有 API18 设备或 H53 结果。
 
 A1 装车后第一步只读核对（由协调者在获得停车确认后执行，本会话不操作车机）：能力报告里 `startup=RUNNING`、`storageWait` 为 `attempts=1`、`budgetState` 不是 `SCAN_UNKNOWN`；并记录 `EXTERNAL_STORAGE`、`/sdcard` 是否为链接及 `Environment` 状态。如果 H53 的主存储长期报告非 `mounted`，52 会停在 `WAITING_STORAGE` 而 51 会直接运行，这是本片引入的行为差异，需要实车事实确认。A1b 之后同理：若 H53 在已挂载时 `getExternalFilesDir(null)` 长期返回 null，52 会停在 `WAITING_STORAGE:SCAN_UNKNOWN:external_files_dir:unavailable`；装车后只读核对时一并看 `startup` 字段。

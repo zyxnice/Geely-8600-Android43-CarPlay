@@ -33,11 +33,20 @@ internal data class OutputPathLatency(val frames: Int, val note: String) {
     }
 }
 
-/** Maps the frames accepted by one AudioTrack back to their RTP positions. Guarded by its caller. */
-internal class PlaybackHeadRtpClock {
+/**
+ * Maps the frames accepted by one AudioTrack back to their RTP positions. Guarded by its caller.
+ *
+ * [sampleRate] lets the clock follow the output path while the head stands still; zero leaves it unaware
+ * of time (the head less the latency, nothing more).
+ */
+internal class PlaybackHeadRtpClock(private val sampleRate: Int = 0) {
     private class Span(val firstFrame: Long, val firstSample: Long, var endFrame: Long)
 
+    /** A head value and the earliest moment it was seen. */
+    private class Seen(val atNs: Long, val frames: Long)
+
     private val spans = ArrayDeque<Span>()
+    private val seen = ArrayDeque<Seen>()
 
     /** Frames the mixer has taken from the track: the raw playback head, unwrapped. */
     var playedFrames = 0L
@@ -61,16 +70,35 @@ internal class PlaybackHeadRtpClock {
     }
 
     /**
-     * [outputLatencyFrames] is how far the audible position trails the head (zero keeps the raw head). The
+     * [outputLatencyFrames] is how long a frame takes from the head to the ear (zero keeps the raw head). The
      * audible position never moves backwards: a larger latency reading holds it until the head catches up.
+     *
+     * What is audible at [nowNs] is what the head showed one output path earlier. While the head runs that is
+     * the head less the latency. Once the head stops (the buffer ran dry, the track was paused) the frames
+     * already taken keep coming out, so each head value seen earlier is credited with the time since it was
+     * seen: after one output path the audible position has reached it, and it never passes the head. A
+     * resumed head therefore does not walk the position through a tail that was heard during the stall.
+     * This assumes the output path keeps running after the head stops; if the device itself has stopped, the
+     * answer is early by at most the latency. Without [nowNs] only the subtraction is applied.
      */
-    fun advance(rawHead: Int, outputLatencyFrames: Int = 0) {
+    fun advance(rawHead: Int, outputLatencyFrames: Int = 0, nowNs: Long? = null) {
         val written = spans.peekLast()?.endFrame ?: return
         // The unsigned head and the committed write count are within one AudioTrack buffer.
         // Signed subtraction across the 32-bit rollover recovers their small difference.
         val head = written + (rawHead - written.toInt()).toLong()
         playedFrames = head.coerceIn(playedFrames, written)
-        audibleFrames = maxOf(audibleFrames, playedFrames - outputLatencyFrames.coerceAtLeast(0))
+        val latency = outputLatencyFrames.coerceAtLeast(0)
+        var audible = maxOf(audibleFrames, playedFrames - latency)
+        if (nowNs != null && sampleRate > 0) {
+            if (seen.isEmpty() || seen.last.frames != playedFrames) seen.addLast(Seen(nowNs, playedFrames))
+            for (earlier in seen) {
+                val stillOnItsWay = (latency - framesIn(nowNs - earlier.atNs)).coerceAtLeast(0)
+                audible = maxOf(audible, earlier.frames - stillOnItsWay)
+            }
+            // An entry is superseded once a later one has fully come out; a few entries cover any stall.
+            while (seen.size > 1 && (seen.size > MAX_SEEN || framesIn(nowNs - secondSeenAtNs()) >= latency)) seen.removeFirst()
+        }
+        audibleFrames = audible
         // At the boundary the last old frame has played, even if a new range is being prebuffered. A range
         // is kept until the AUDIBLE position has left it, which is later than the head leaving it.
         while (spans.size > 1 && audibleFrames > spans.first.endFrame) spans.removeFirst()
@@ -83,8 +111,16 @@ internal class PlaybackHeadRtpClock {
         return (span.firstSample + audibleFrames - span.firstFrame) and RTP_MASK
     }
 
+    private fun secondSeenAtNs(): Long = seen.iterator().let { it.next(); it.next().atNs }
+
+    /** Frames the output path passes in [elapsedNs]; a stall is credited no further than a minute. */
+    private fun framesIn(elapsedNs: Long): Long =
+        if (elapsedNs <= 0) 0 else elapsedNs.coerceAtMost(MAX_CREDIT_NS) * sampleRate / 1_000_000_000L
+
     companion object {
         private const val RTP_MASK = 0xffff_ffffL
+        private const val MAX_SEEN = 8
+        private const val MAX_CREDIT_NS = 60_000_000_000L
 
         /** Reverse sampleTimestampUs, which truncates to whole microseconds on codec input. */
         fun sampleFromPts(ptsUs: Long, sampleRate: Int): Long =

@@ -1303,12 +1303,13 @@ private class AudioRenderer(
     private var mappedChannel: AudioChannel? = null
     private val queue = LinkedBlockingQueue<AudioPacket>(MAX_QUEUED_PACKETS)
     private val h53WirelessAac = usesH53WirelessAac(h53WirelessAacEnabled, format)
-    private val playbackClock = if (h53WirelessAac) PlaybackHeadRtpClock() else null
+    private val playbackClock = if (h53WirelessAac) PlaybackHeadRtpClock(format.sampleRate) else null
+    /** The monotonic time the playback clock is told; replaceable so a test can hold it still. */
+    @Volatile internal var monotonicNanos: () -> Long = System::nanoTime
     /** False reports the raw playback head to the phone (the earlier behaviour); set before [start]. */
     @Volatile var audibleFeedback = true
     // Written under the playback clock's lock (track creation, feedback reads); read by the PCM writer.
     @Volatile private var outputLatency = OutputPathLatency.OFF
-    private var trackCapacityFrames = -1
     // Only the audio worker uses this storage; writePcm completes before the next packet.
     private val aacDiagnostics = if (h53WirelessAac && RuntimeDiagnostics.enabled()) {
         AacDecodeDiagnostics(inspectSamples = false)
@@ -1368,12 +1369,14 @@ private class AudioRenderer(
         return {
             synchronized(clock) {
                 // Track release detaches under the same lock. Writes do not hold this lock.
+                var sampledAtNs = 0L
                 track?.let {
                     // Re-read with every feedback (about every two seconds): the output can be rerouted.
                     outputLatency = outputPathLatency(it)
-                    clock.advance(it.playbackHeadPosition, outputLatency.frames)
-                }
-                val sampledAtNs = System.nanoTime()
+                    val head = it.playbackHeadPosition
+                    sampledAtNs = monotonicNanos()
+                    clock.advance(head, outputLatency.frames, sampledAtNs)
+                } ?: run { sampledAtNs = monotonicNanos() }
                 val latency = outputLatency
                 clock.rtpSample()?.let {
                     AudioPlaybackPosition(it, clock.playedFrames, sampledAtNs, aacDiagnostics?.streamId,
@@ -1383,18 +1386,30 @@ private class AudioRenderer(
         }
     }
 
-    /** Once per new track, before any PCM is written to it: its capacity and the platform's figure below it. */
-    private fun measureOutputPath(built: AudioTrack, capacityFrames: Int) {
+    /** Once per new track, before any PCM is written to it: the platform's figure for the path below it. */
+    private fun measureOutputPath(built: AudioTrack) {
         val clock = playbackClock ?: return
-        synchronized(clock) {
-            trackCapacityFrames = capacityFrames
-            outputLatency = outputPathLatency(built)
-        }
+        synchronized(clock) { outputLatency = outputPathLatency(built) }
     }
 
-    private fun outputPathLatency(track: AudioTrack): OutputPathLatency =
-        if (!audibleFeedback) OutputPathLatency.OFF
-        else OutputPathLatency.of(PortableAudio.reportedLatencyMillis(track), trackCapacityFrames, format.sampleRate)
+    /** The frame count of the native track behind [track] as it is now. */
+    private fun trackFrames(track: AudioTrack): Int =
+        PortableAudio.bufferSizeInFrames(track).takeIf { it > 0 } ?: PortableAudio.legacyBufferCapacityFrames(track)
+
+    /**
+     * The platform's total and the track's frame count have to describe the same native track. The platform
+     * can rebuild that track under the same AudioTrack object with a larger buffer and a correspondingly
+     * larger total, so the frame count is read again with every total, and on both sides of it.
+     */
+    private fun outputPathLatency(track: AudioTrack): OutputPathLatency {
+        if (!audibleFeedback) return OutputPathLatency.OFF
+        repeat(2) {
+            val frames = trackFrames(track)
+            val total = PortableAudio.reportedLatencyMillis(track)
+            if (trackFrames(track) == frames) return OutputPathLatency.of(total, frames, format.sampleRate)
+        }
+        return OutputPathLatency(0, "buffer_changing")
+    }
 
     fun submit(rtp: ByteArray, sample: Int) {
         if (started) {
@@ -1568,11 +1583,8 @@ private class AudioRenderer(
             )
         }
         track = built
-        val measuredFrames = if (h53WirelessAac) {
-            PortableAudio.bufferSizeInFrames(built).takeIf { it > 0 }
-                ?: PortableAudio.legacyBufferCapacityFrames(built)
-        } else -1
-        measureOutputPath(built, measuredFrames)
+        val measuredFrames = if (h53WirelessAac) trackFrames(built) else -1
+        measureOutputPath(built)
         val capacityBytes = (measuredFrames.takeIf { it > 0 && it <= Int.MAX_VALUE / frameBytes }?.times(frameBytes)
             ?: PortableAudio.bufferSizeInFrames(built).takeIf { it > 0 }?.times(frameBytes)
             ?: PortableAudio.bufferSizeBytes(built)).coerceAtLeast(minBuffer)
@@ -1994,7 +2006,7 @@ private class AudioRenderer(
             if (clock != null && rtpSample != null && framesWritten > 0) {
                 synchronized(clock) {
                     if (clock.recordWrite(totalWrittenFrames, framesWritten, rtpSample + written / frameBytes)) {
-                        clock.advance(track.playbackHeadPosition, outputLatency.frames)
+                        clock.advance(track.playbackHeadPosition, outputLatency.frames, monotonicNanos())
                     }
                 }
             }
@@ -2035,6 +2047,10 @@ private class AudioRenderer(
             // The hardware buffer has actually drained. Pause without flushing or discarding PCM,
             // then use the configured start threshold again when music resumes.
             track.pause()
+            // Tell the clock when the head stopped: what the mixer took before this still comes out.
+            playbackClock?.let { clock ->
+                synchronized(clock) { clock.advance(track.playbackHeadPosition, outputLatency.frames, monotonicNanos()) }
+            }
             playbackStarted = false
             prebufferBytes = 0
             rebufferCount++

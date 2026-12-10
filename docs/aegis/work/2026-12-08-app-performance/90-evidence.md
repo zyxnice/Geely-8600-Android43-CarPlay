@@ -877,7 +877,7 @@ W1 最终版和 W2 之后：shared 的 `network`、`orchestration`、`transport`
 - `:mobile:lintGeelyUsb`：0 错误、6 警告（与 52、53 相同）。
 - 54 的 recipe 只核对了清单：`:mobile:processGeelyUsbManifest --init-script scripts/geely-wifistart-54.init.gradle` 得到 versionCode 54、versionName `1.2.21-WIFISTART`（`output/slice-w3/recipe54-manifest.log`）。没有组装 APK。
 
-这些是主机结果，53 的结果不能外推到 54，54 的主机结果也不能外推到车上。API 18 上的运行、DEX、签名和原生库门禁由 Windows 构建时检查；本轮改的是 `vendor/jmdns` 的三个 Java 文件，只用了已有的语言和库特性，没有改原生库、资源和签名相关文件。写下这一段时修正后的差异还没有经过新的独立审查；之后的复核和测试审查见下一节。
+这些是主机结果，53 的结果不能外推到 54，54 的主机结果也不能外推到车上。Windows 构建时检查的是实际包对 API 18 的静态引用兼容性、DEX035、签名和受保护的资产与原生库；在 API 18 车机上的实际运行、连接耗时和音画只能由实车验收，构建不能代替；本轮改的是 `vendor/jmdns` 的三个 Java 文件，只用了已有的语言和库特性，没有改原生库、资源和签名相关文件。写下这一段时修正后的差异还没有经过新的独立审查；之后的复核和测试审查见下一节。
 
 ### 54 的独立审查收口：产品 P2 已关闭，本轮只修测试（M5）
 
@@ -916,3 +916,7 @@ W1 最终版和 W2 之后：shared 的 `network`、`orchestration`、`transport`
 - 受影响回归（`affected-regression.log`）：shared 三个包 61 个类 312 项，common 四个类 29 项，0 失败，shared 跳过 1 项。
 
 `7303ddb` 上那次完整检查（shared 1046 项）是中间结果，以这一次为准。测试修订（`73c8649`）和措辞修订（`67926c0`）还没有经过新的独立审查。相对 `7303ddb`，产品源码只有 `Prober.java` 的注释不同，Windows 的真实报文对照仍对应同一行为。
+
+文档独立审查（`inputs/M5-54-FINAL-DOCS-REVIEW-20261210.md`，针对 `be1558e`）没有 P1/P2，两条 P3 都成立：“冲突后一律 1 秒”的说法过宽（已在 `67926c0` 和随后的文档提交里限定为主机未宣告时）；上一节曾把“API 18 上的运行”写成 Windows 构建会检查，这是错的，已改成上面的说法。53 那一节里的同类旧句是当时的记录，没有改，也不外推到 54。
+
+Windows 父任务已在 `67926c0` 上开始构建和验包；从该提交起产品源码、测试和 recipe 不再改动，其后只有文档提交。各头的含义：功能 `7303ddb`，测试 `73c8649`，构建源 `67926c0`，文档头以任务目录的 `NATIVE-WIFISTART-54-RESULT.json` 为准。

@@ -100,8 +100,13 @@ public class HostInfo implements DNSStatefulObject {
             if (aName.isEmpty()) {
                 aName = addr.getHostName();
             }
-            if (aName.contains("in-addr.arpa") || aName.equalsIgnoreCase(addr.getHostAddress()) || aName.equalsIgnoreCase(addr.getHostName())) {
-                aName = ((jmdnsName != null) && (!jmdnsName.isEmpty()) ? jmdnsName : addr.getHostAddress());
+            // DiPlay local change: a caller that supplied a name keeps it whichever way this test goes,
+            // so the reverse lookup behind addr.getHostName() could only cost time. An address built
+            // from numeric text has no cached host name, which makes that lookup a blocking resolver
+            // call. Without a supplied name the test is evaluated exactly as upstream.
+            final boolean nameSupplied = (jmdnsName != null) && (!jmdnsName.isEmpty());
+            if (!nameSupplied && (aName.contains("in-addr.arpa") || aName.equalsIgnoreCase(addr.getHostAddress()) || aName.equalsIgnoreCase(addr.getHostName()))) {
+                aName = addr.getHostAddress();
             }
         } catch (final IOException e) {
             logger.warn("Could not initialize the host network interface on {}because of an error: {}", addr, e.getMessage(), e);

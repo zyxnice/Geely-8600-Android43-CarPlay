@@ -8,8 +8,8 @@ Apache License 2.0 and is retained verbatim at
 
 Only the classes under `javax/jmdns/**` are changed. Most changes exist because Android 4.3
 (API 18) lacks the API involved and leave mDNS behaviour as upstream. The exceptions are listed
-under "Functional change" and "Timing and lookup changes" below; the second group does alter what
-the library does on the wire and when, and each entry says how.
+under "Functional change" and "Timing and lookup changes" below; the second group changes how long
+two local waits take, not what is sent on the wire.
 
 ## Functional change
 
@@ -24,12 +24,14 @@ development host only; see `docs/aegis/work/2026-12-08-app-performance/90-eviden
 
 | File | Change | Reason and effect |
 |---|---|---|
-| `impl/tasks/state/Canceler.start`, `impl/constants/DNSConstants.CANCEL_WAIT_INTERVAL` | The goodbye (TTL 0) rounds sent by `close()` are 250 ms apart instead of `ANNOUNCE_WAIT_INTERVAL` (1000 ms) | `close()` blocks until the rounds finish, and the app's wireless teardown waits for `close()`. Still three rounds with the same records. **Deviation:** RFC 6762 section 6 asks for at least one second between multicasts of the same record; the two repeated goodbyes are now closer than that. A listener that honours the first goodbye is unaffected; one that rate-limits may ignore the repeats. |
-| `impl/JmDNSImpl.closeMulticastSocket`, `impl/constants/DNSConstants.LISTENER_EXIT_POLL_INTERVAL` | The wait for the listener thread to end re-checks every 20 ms instead of every 1000 ms | Upstream waits on the JmDNS monitor "expecting notification", but nothing notifies it, so every close sat out the whole second. The loop still leaves only when the listener thread is dead. |
+| `impl/JmDNSImpl.closeMulticastSocket` | After closing the socket, the wait for the listener thread to end is `Thread.join(1000)` in a loop instead of `wait(1000)` on the JmDNS monitor in a loop | Upstream waits on the monitor "expecting notification", but nothing in the library notifies that monitor when the listener ends, so every close sat out a full second after the thread was already gone. `join` is woken by the thread's own termination. The loop still leaves only when the listener thread is dead, and re-checks at the same one-second interval. Upstream avoided `join` because the joining thread once held a lock the listener needed; neither caller of this method (`close()`, `__recover()`) holds the JmDNS monitor or the IO lock at this point. |
 | `impl/HostInfo.newHostInfo` | When the caller supplies a non-empty name, the name comparison that calls `InetAddress.getHostName()` is skipped | The supplied name was kept whichever way that comparison went, so the reverse lookup behind `getHostName()` could not change the result; for an address built from numeric text it is a blocking resolver call. With no name, or an empty one, the code runs as upstream, lookup included. |
 
-Not changed: probing and announcing still use upstream's one-second pacing, so a newly created
-responder answers for its service about five seconds after creation.
+Nothing sent on the wire changes. In particular the goodbye (TTL 0) rounds sent by `close()` keep
+upstream's pacing of one second (`ANNOUNCE_WAIT_INTERVAL`), as RFC 6762 section 6 requires between
+multicasts of the same record, so a close still takes about two seconds. A shorter spacing was
+tried and withdrawn for that reason. Probing and announcing also keep upstream's one-second pacing,
+so a newly created responder answers for its service about five seconds after creation.
 
 ## Local diagnostics
 

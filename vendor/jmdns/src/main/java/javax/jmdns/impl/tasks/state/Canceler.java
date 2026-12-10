@@ -60,8 +60,7 @@ public class Canceler extends DNSStateTask {
      */
     @Override
     public void start(Timer timer) {
-        // DiPlay local change: see DNSConstants.CANCEL_WAIT_INTERVAL. Upstream used ANNOUNCE_WAIT_INTERVAL.
-        timer.schedule(this, 0, DNSConstants.CANCEL_WAIT_INTERVAL);
+        timer.schedule(this, 0, DNSConstants.ANNOUNCE_WAIT_INTERVAL);
     }
 
     /*

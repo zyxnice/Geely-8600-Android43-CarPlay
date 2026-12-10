@@ -14,9 +14,9 @@ java {
 //
 // See README.md for the full, enumerated list of modifications. Most are required for Android 4.3
 // (API 18) and leave behaviour as upstream; README.md "Timing and lookup changes" lists the ones that
-// do not: goodbye pacing and the listener-exit wait in close(), and one skipped reverse lookup.
-// mDNS record parsing, service registration, probing/announcing, group selection, joinGroup, TTL and
-// error recovery are untouched.
+// do not: the wait for the listener thread in close(), and one skipped reverse lookup.
+// mDNS record parsing, service registration, probing/announcing/goodbye pacing, group selection,
+// joinGroup, TTL and error recovery are untouched.
 dependencies {
     api libs.slf4j
 }

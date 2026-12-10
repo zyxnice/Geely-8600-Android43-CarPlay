@@ -530,21 +530,21 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
                 // monitor, checking on each notify (or timeout) that the
                 // listener thread has stopped.
                 //
-                while (_incomingListener != null && _incomingListener.isAlive()) {
-                    synchronized (this) {
-                        try {
-                            if (_incomingListener != null && _incomingListener.isAlive()) {
-                                // wait time is arbitrary, we're really expecting notification.
-                                // DiPlay local change: nothing ever notifies this monitor when the
-                                // listener ends, so upstream's wait(1000) always ran its full second.
-                                // The loop still only leaves once the listener thread is dead; it now
-                                // re-checks every LISTENER_EXIT_POLL_INTERVAL instead.
-                                logger.debug("closeMulticastSocket(): waiting for jmDNS monitor");
-                                this.wait(DNSConstants.LISTENER_EXIT_POLL_INTERVAL);
-                            }
-                        } catch (InterruptedException ignored) {
-                            // Ignored
-                        }
+                // DiPlay local change: upstream waited here on the JmDNS monitor, a second at a time,
+                // "expecting notification" - but nothing notifies that monitor when the listener ends,
+                // so every close sat out the whole second after the listener was already gone.
+                // Thread.join() is woken by the thread's own termination, which is the condition this
+                // loop is about. The loop still ends only when the listener thread is dead, with the
+                // same one-second re-check. The comment above avoided join() because the joining
+                // thread held a lock the listener needed; neither caller of this method (close(),
+                // __recover()) holds the JmDNS monitor or the IO lock at this point.
+                final Thread listener = _incomingListener;
+                while (listener != null && listener.isAlive()) {
+                    try {
+                        logger.debug("closeMulticastSocket(): waiting for the listener thread to end");
+                        listener.join(1000);
+                    } catch (InterruptedException ignored) {
+                        // Ignored
                     }
                 }
                 _incomingListener = null;

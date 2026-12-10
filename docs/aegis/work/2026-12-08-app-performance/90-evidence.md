@@ -581,3 +581,99 @@ lint：0 错误、6 条警告。此前在 B2 和 B1b 提交时各完整跑过一
 ## Windows 52 交付（2026-12-09）
 
 M5 最终构建源 `17fc4d1` 已在 Windows 构建验包，shared1014/common593 零失败、47跳过，Lint零错误6警告；源码已推送对应开发分支，实际 APK `2adc4a62ac67` 已上传 OSS，匿名完整下载核验通过。完整身份、兼容性检查范围和待验项目见[52 发布记录](../../../RELEASE-52-20261209.md)。之后仅更新交付文档，不改变已构建产品。52 未装车；上述 M5 阶段的“未构建/未推送”按当时状态保留。
+
+## 12 月 10 日：52 实车结果，以及“手机画面、车内声音”场景的取证（M5）
+
+现场采集由 Windows 父任务完成并经私有通道传到 M5，放在任务目录 `inputs/field52-20261210-e125bde00884` 和 `inputs/field52-supplement-20261210-c408b0bdbd17`。M5 没有连接或操作车机。原始日志没有改动；统计时按时间和 PID 裁切，只在分析时去掉完全重复的行。
+
+### 用户反馈和现场数字
+
+52（APK `2adc4a62ac67`）覆盖安装成功。用户确认无线 CarPlay 的画面、声音、触控正常。
+
+| 项目 | 结果 | 能说明什么 |
+|---|---|---|
+| 地图拖动缩放加音乐，07:38:02–07:39:02 | 用户确认画面流畅、音乐正常、无断联 | 主观通过 |
+| 同一窗口 9 个完整的 5 秒统计 | 接收均值 34.122 fps，提交均值 32.278 fps；decoded 1536、rendered 1452、superseded 84、paced 53；刷新周期 17543 微秒 | B2 的策略在车上实际多提交了 53 张。这是软件提交计数，不是屏幕上的帧率；51 没有同场景数据，不能算提升比例；没有采到 Surface 纹理更新 |
+| 音乐流反馈，07:39:36–07:39:48，7 条 | `outputLatencyFrames=7680`、`platform:160ms` | B1 的修正量被采用。160 毫秒是系统自报值，不是实测 |
+| 手机本机视频的音画同步 | 未通过。“声音仍明显比画面晚”；画面在 iPhone 屏幕，声音在车内喇叭，App 是抖音 | 52 的音画目标没有达到。只测了抖音；没有外部拍摄，没有偏差数值 |
+
+### 控制通道上实际收发的内容
+
+第三段采集（07:44:54–07:45:14，428 行）带有控制连接的原始字节。用 `tools/field52_wire.py` 解出其中的 plist，以下是手机实际发出和收到的内容：
+
+- 07:45:04.50 手机对音乐流发 SETUP：`type=102`、`audioType=media`、`audioFormat=0x800000`、`spf=1024`、`audioLatencyMs=1000`、`controlPort=56760`、`supportsHighAccuracyTimestamps=true`。
+- 车机回应：`type=102`、`dataPort`、`controlPort`、`streamConnectionID`。没有延迟字段。
+- `/feedback` 约每 2 秒一次，请求体为空；回应每条流一项：`type`、`sampleRate=48000`、`streamConnectionID`、`timestamp`、`timestampRawNs`、`sampleTime`。相邻两次的 `timestamp` 之差与 `timestampRawNs` 之差一致。
+- 新流的第一条反馈（07:45:05.32，播放位置还读不到）报的是 `sampleTime=0` 配当前时刻，而此时这个采样还没有响。51 的行为相同，影响未知，本轮没有改。
+
+采集没有覆盖连接开始，所以日志里没有 `/info` 的实际响应。
+
+### `/info` 的音频延迟宣告（代码序列化，不是抓包）
+
+用生产的 `AirPlayInfoPlist.build` 和 `BplistCodec` 编码后再解码（输出在任务 `output/slice-c1/info-serialized-probe.txt`）：
+
+- `audioLatencies` 共 9 项：100、100/`default`、100/`media`、100/`telephony`、100/`speechRecognition`、100/`alert`、101、101/`default`、102/`default`。输入、输出延迟全部是 0。
+- `audioFormats` 里音乐流是 102/`media`；`audioLatencies` 里没有 102/`media`，也没有不带 `audioType` 的 102。
+
+这说明车机向手机宣告的输出延迟是 0，并且没有针对实际使用的那条流的条目。手机是否使用这项宣告、找不到匹配项时怎么处理，没有证据。父任务给的公开资料里，有的原厂车机对 102/`media` 宣告了非零值，有的没有 102 条目；它们是别的车型，不能套到本车。
+
+### 车机实际的出声延迟
+
+`tools/feedback_latency.py` 从三段 52 日志的 `feedback_timing` 行算出（输出在 `output/slice-c1/field52-feedback-latency.jsonl`）。“到达到出声”指：以首包到达时刻加流内时间为基准，回答手机的那个（已出声的）采样落后多少。
+
+| 流 | 样本数 | 到达到出声 | 最新已收到的采样领先出声采样 |
+|---|---|---|---|
+| `79f3d2a770`（07:39:36 起） | 7 | 857–869 毫秒 | 597–853 毫秒 |
+| `cf6c2e6e17`（至 07:44:59） | 10 | 877–890 毫秒 | 469–837 毫秒 |
+| `e67fe9aac6`（07:45:04 新建） | 3 | 986–996 毫秒 | 661–885 毫秒 |
+
+- “到达到出声”在一条流内稳定，流与流之间差约 130 毫秒：这个延迟是每条流起播过程留下的，不是按某个目标控制的。
+- 最后一列随手机的发包节奏摆动。包大约每 400 毫秒到一批（`maxRxGapMs` 约 390），一批刚到时领先最多，约 0.84–0.89 秒。
+- 新流起播：首包到达后 332 毫秒调用 `play()`，当时写入了 309 毫秒的数据；到 07:45:05.32（首包后 656 毫秒）一共只收到 18 个包（384 毫秒的声音）。按之后的播放位置倒推，稳定后的播放线比“一调用 `play()` 就连续播放”晚约 0.5 秒。日志里这条流没有 `rebuffer_begin`。原因没有查实，可能是第一批放完后等第二批时停顿过，也可能是这条输出通路的启动延迟。
+- 稳定后音轨里约有 506 毫秒数据（容量 520 毫秒），包在队列里最长等了 304 毫秒。
+
+对照手机提出的 1000 毫秒：如果手机在采样产生时发包、期望 1000 毫秒后出声，车机大约准时或略早。但手机可能提前或推后发包，现有日志无法知道，所以这只是估算。
+
+### 这些数据回答不了的问题，以及为什么
+
+要判断“车机晚了多少”，需要手机认为每个采样该在什么时候响。车机丢掉了手机发到音频控制端口的全部数据，没有其他来源。所以 10-intent 里的两种解释现在分不开。52 的 160 毫秒没有带来可感知的变化，与“抖音不按线路延迟推迟画面”相符，但也可能是手机不用反馈位置做对齐，不能据此下结论。
+
+### C1：读取控制端口上的宣告（只观测）
+
+复现，产品未改时（`output/slice-c1/red.log`）：`CarPlayAudioTimelineTest` 5 项全部失败。测试经真实的 `CarPlayMediaEngine.onAudio`、真实 UDP 端口和会话自己的 timing 端口时钟，向 SETUP 回应里的 `controlPort` 发包，再取 `onFeedback` 的诊断行；包到达了端口，诊断行里没有任何痕迹。
+
+改动：
+
+- `AudioStream.runControl` 把收到的包交给新增的 `AudioControlPackets`：计数；每种类型的前 2 个包、每条流最多 12 个，各记录一行（类型、长度、到达时刻、前 32 字节的十六进制）；类型 212 且长度不少于 20 字节的包按公开 AirPlay 接收端的格式读出“RTP 采样、手机时钟时刻、第二个 RTP 采样”，保留最新一个。
+- `feedback_timing` 行末尾增加 `controlPackets`、`timeAnnouncements`；有宣告时再加 `announcedAheadOfFeedbackMs`（把宣告的采样按手机时钟推到当前时刻，减去回答手机的采样）、`announcedSecondAheadMs`、`phoneClock`、`phoneClockRttUs`、`announcedRxLagUs`、`announcedAgeMs` 和三个原始值。手机时钟还没同步时写 `phoneClock=unsynced`、`announcedAheadOfFeedbackMs=unknown`。
+- 原始字节行带 `headHex=`，会被导出报告的过滤规则整行去掉，只留在 logcat。
+- 播放、缓冲、发给手机的内容都没有变；没有新线程、开关或文件。只用到 API 18 已有的调用。
+
+修复后：`CarPlayAudioTimelineTest` 5 项、`AudioControlPacketsTest` 6 项通过；`CarPlayAudioStreamIsolationTest` 原有断言只把行尾改成新的结尾。相关回归（shared 的 `airplay`、`media`、`forensics` 三个包 66 个类 379 项，common 的 `DiagnosticRedactorTest` 10 项）零失败。
+
+完整主机检查（M5，日志和结果在 `output/slice-c1/final/`）：
+
+- `:shared:testDebugUnitTest`：179 个类 1025 项，0 失败、0 错误、4 跳过。
+- `:common:testDebugUnitTest`：94 个类 594 项，0 失败、0 错误、36 跳过。
+- `:mobile:lintGeelyUsb`：0 错误、6 警告（与 52 相同）。
+
+这些证明的是：车机能读到并如实记录控制端口上的包，换算在手机时钟上进行，RTP 回绕和异常包不会出错。没有证明的是：这部手机在 CarPlay 上是否发这种包、格式是否相同、两个采样各是什么含义。测试里的包是按公开实现构造的，不是本车抓到的。
+
+### 需要父任务安排的现场读取（按价值排序，M5 不执行）
+
+1. 不需要新包，用户自己就能做：同一次无线连接里，用 iPhone 自带的“照片”或 Safari 播放一段有人说话的视频，与抖音对比，各说一句“同步、晚一点、明显晚”。目的是分清楚晚的只是抖音，还是手机上的播放器都晚。
+2. 需要装 53（要用户新的装车指令）：抖音视频连续播放时只读采集 logcat 至少 20 秒，不清缓冲，并且要包含这条音乐流开始后的头几秒（可以让用户暂停再继续，或切一次视频）。需要的标签是 `DiPlay-AAC` 和 `xcertplay-usb`。要看的字段：`Audio control type=102 event=control_packet …` 各行，以及 `feedback_timing` 行里的 `controlPackets`、`timeAnnouncements`、`announcedSecondAheadMs`、`announcedAheadOfFeedbackMs`、`announcedRxLagUs`、`phoneClock`。
+3. 顺带，同样只读：一段覆盖 CarPlay 连接开始的 logcat，取 `/info` 那一次的 `airplay control tx wireHex=`，确认手机实际收到的延迟宣告。
+
+第 2 项结果的读法：
+
+| 现象 | 含义 | 下一步 |
+|---|---|---|
+| `timeAnnouncements=0`，但 `controlPackets` 大于 0 | 手机发了别的类型的包 | 按原始字节行确认格式后再解析，不猜 |
+| `controlPackets=0` | 手机不在这个端口宣告时间线 | 这条路走不通，回到 `/info` 宣告和反馈语义 |
+| `announcedSecondAheadMs` 约 1000 | 第一个采样是“现在该响的” | `announcedAheadOfFeedbackMs` 就是车机落后手机安排的毫秒数，正数为晚 |
+| `announcedSecondAheadMs` 约 0 | 第一个采样是“现在发出的” | 落后量是 `announcedAheadOfFeedbackMs` 减 1000 |
+| 落后量在正负几十毫秒内，而抖音仍明显晚（第 1 项里系统播放器同步） | 车机符合手机的安排，抖音没有补偿线路延迟 | 车机的时序改动无效；可选的只有低延迟流类型，需要单独决定 |
+| 落后量明显为正 | 车机落后于手机的安排 | 按测到的数值让渲染器对齐宣告的时间，再测 |
+
+`announcedRxLagUs` 应该是几毫秒到几十毫秒的正数。如果它是很大的数或负数，说明包里的时刻和 timing 端口不是同一个时钟，上面的落后量不能用。

@@ -1,0 +1,17 @@
+// Candidate 53 / 1.2.20-AVTIMELINE: 52 plus reading the phone's audio control-port packets for the log.
+// No lip-sync fix is in it. The 52 artifact and its recipe stay as they are.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(53)
+                        out.versionName.set('1.2.20-AVTIMELINE')
+                    }
+                }
+            }
+        }
+    }
+}

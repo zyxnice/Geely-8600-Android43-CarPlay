@@ -532,7 +532,8 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
                 //
                 // DiPlay local change: upstream waited here on the JmDNS monitor, a second at a time,
                 // "expecting notification" - but nothing notifies that monitor when the listener ends,
-                // so every close sat out the whole second after the listener was already gone.
+                // so a close that found the listener still alive here (every one measured) sat out
+                // the whole second while the listener ended within milliseconds.
                 // Thread.join() is woken by the thread's own termination, which is the condition this
                 // loop is about. The loop still ends only when the listener thread is dead, with the
                 // same one-second re-check. The comment above avoided join() because the joining

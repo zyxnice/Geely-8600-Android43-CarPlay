@@ -5,8 +5,11 @@ import javax.jmdns.JmDNS
 import javax.jmdns.ServiceEvent
 import javax.jmdns.ServiceInfo
 import javax.jmdns.ServiceListener
+import javax.jmdns.impl.DNSStatefulObject
 import javax.jmdns.impl.JmDNSImpl
 import javax.jmdns.impl.ServiceInfoImpl
+import javax.jmdns.impl.constants.DNSState
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeNoException
 import org.junit.Test
@@ -19,9 +22,10 @@ import org.junit.Test
  *
  * A close has two parts. First the goodbye: three rounds one second apart, which is the pace the
  * protocol asks for (RFC 6762 section 6) and must stay. Then the socket is closed and the close
- * waits for the listener thread to end. That second part used to take a further full second after
- * the thread was already gone, waiting for a wake-up nothing sends. These tests bound the second
- * part only, and check that the first part was not shortened to get there.
+ * waits for the listener thread to end. In every run measured, that second part took a further full
+ * second, waiting for a wake-up nothing sends while the thread was already on its way out. These
+ * tests bound the second part only, and check the first part round by round so that it cannot be
+ * shortened to make a close faster.
  *
  * The responder runs on loopback with the calls CarPlayBonjour makes in interface mode. Both waits
  * are paced by the library, not by the radio. Nothing is sent to a real network.
@@ -76,37 +80,59 @@ class InterfaceMdnsShutdownTest {
         assertTrue("the close returned while the listener thread was still alive", !listener.isAlive)
     }
 
-    /** When the goodbye finished and when the close returned, both measured from the start of the close. */
-    private class TimedClose(val goodbyeDoneMs: Long, val returnedMs: Long) {
-        fun assertGoodbyeKeptItsPace() = assertTrue(
-            "the goodbye finished after $goodbyeDoneMs ms; three rounds a second apart take about 2000",
-            goodbyeDoneMs >= GOODBYE_MIN_MS,
-        )
+    /**
+     * [roundsDoneMs]: when each goodbye round had been sent, [returnedMs]: when the close returned;
+     * all measured from the start of the close.
+     */
+    private class TimedClose(val roundsDoneMs: List<Long>, val returnedMs: Long) {
+        fun assertGoodbyeKeptItsPace() {
+            assertEquals("goodbye rounds seen, at $roundsDoneMs ms", 3, roundsDoneMs.size)
+            for (index in 1 until roundsDoneMs.size) {
+                val gap = roundsDoneMs[index] - roundsDoneMs[index - 1]
+                assertTrue("goodbye rounds ${index} and ${index + 1} were $gap ms apart, at $roundsDoneMs ms", gap >= ROUND_GAP_MIN_MS)
+            }
+        }
 
         fun assertNoDeadTimeAfterTheGoodbye() = assertTrue(
-            "the close returned ${returnedMs - goodbyeDoneMs} ms after the goodbye finished " +
-                "(goodbye $goodbyeDoneMs ms, close $returnedMs ms)",
-            returnedMs - goodbyeDoneMs < MAX_AFTER_GOODBYE_MS,
+            "the close returned ${returnedMs - roundsDoneMs.last()} ms after the last goodbye round " +
+                "(rounds at $roundsDoneMs ms, close $returnedMs ms)",
+            returnedMs - roundsDoneMs.last() < MAX_AFTER_GOODBYE_MS,
         )
     }
 
     private fun timedClose(responder: JmDNS): TimedClose {
-        val impl = responder as JmDNSImpl
+        val state = cancelStateOf(responder as JmDNSImpl)
         val started = System.nanoTime()
-        val goodbyeDoneNs = java.util.concurrent.atomic.AtomicLong()
+        // The responder's state moves one step each time a goodbye round has been sent:
+        // CANCELING_1 -> CANCELING_2 -> CANCELING_3 -> CANCELED.
+        val roundsDone = java.util.concurrent.CopyOnWriteArrayList<Long>()
         val watcher = Thread {
-            // The responder is cancelled once the last goodbye round has been sent.
-            while (!impl.isCanceled && !Thread.currentThread().isInterrupted) {
-                try { Thread.sleep(5) } catch (_: InterruptedException) { return@Thread }
+            var awaiting = listOf(DNSState.CANCELING_2, DNSState.CANCELING_3, DNSState.CANCELED)
+            while (awaiting.isNotEmpty() && !Thread.currentThread().isInterrupted) {
+                val now = state()
+                val reached = awaiting.indexOf(now)
+                if (reached >= 0) {
+                    val atMs = (System.nanoTime() - started) / 1_000_000
+                    // A step the 2 ms sampling stepped over is recorded at the same instant, so a
+                    // compressed goodbye shows up as rounds with no gap between them.
+                    repeat(reached + 1) { roundsDone += atMs }
+                    awaiting = awaiting.drop(reached + 1)
+                }
+                try { Thread.sleep(2) } catch (_: InterruptedException) { return@Thread }
             }
-            goodbyeDoneNs.set(System.nanoTime())
         }.apply { isDaemon = true; start() }
         responder.close()
-        val returnedNs = System.nanoTime()
+        val returnedMs = (System.nanoTime() - started) / 1_000_000
         watcher.join(2_000)
         watcher.interrupt()
-        assertTrue("the responder never reached the cancelled state", goodbyeDoneNs.get() != 0L)
-        return TimedClose((goodbyeDoneNs.get() - started) / 1_000_000, (returnedNs - started) / 1_000_000)
+        return TimedClose(roundsDone.toList(), returnedMs)
+    }
+
+    /** Reads the responder's own state field; the library exposes only "cancelling" and "cancelled". */
+    private fun cancelStateOf(responder: JmDNSImpl): () -> DNSState {
+        val hostState = responder.localHost.javaClass.getDeclaredField("_state").apply { isAccessible = true }.get(responder.localHost)
+        val field = DNSStatefulObject.DefaultImplementation::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        return { field.get(hostState) as DNSState }
     }
 
     private fun responderOnLoopback(): JmDNS {
@@ -133,8 +159,11 @@ class InterfaceMdnsShutdownTest {
     private companion object {
         const val RESPONDER_NAME = "diplay-shutdown-test"
 
-        /** Rounds at 0, 1 and 2 seconds; a little under 2000 allows for timer granularity. */
-        const val GOODBYE_MIN_MS = 1_900L
+        /**
+         * RFC 6762 section 6: at least one second between multicasts of the same record. The library
+         * sends its rounds a second apart; a little under that allows for timer and sampling jitter.
+         */
+        const val ROUND_GAP_MIN_MS = 950L
 
         /**
          * Unchanged, the library spent 1000 ms here. Closing the socket and seeing the listener

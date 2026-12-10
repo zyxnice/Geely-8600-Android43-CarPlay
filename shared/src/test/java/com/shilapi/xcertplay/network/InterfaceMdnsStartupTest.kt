@@ -21,15 +21,24 @@ import org.junit.Test
  * The protocol sets the pace (RFC 6762 sections 8.1 and 8.3): a random 0-250 ms before the first
  * probe, 250 ms between probes, 250 ms after the last probe in which a conflict must still be
  * honoured, then two announcements a second apart. The library kept that pace only for a responder
- * whose host was already announced. A new one probed a second apart, as after a conflict, and so
- * could not answer for its service until about five seconds after it was created.
+ * whose host was already announced. A new one probed a second apart, as after a conflict, and on
+ * the hosts measured could not answer for its service until about five seconds after it was created.
  *
  * The first tests are the part that changed: a responder that has met no conflict. The rest are
  * what must not change: the wait between the last probe and the first announcement and between the
- * announcements, the one-second pace after a conflict or a recovery, the limit on how often probing
- * may restart, and a close during probing. Two of them hold the thread that reports a conflict at
- * the point where another thread can register a service, because that is where a slower pace could
- * be lost.
+ * announcements, a conflict in that wait still being honoured, the one-second pace of a host that is
+ * not announced after a conflict or a recovery, the limit on how often probing may restart, and a
+ * close during probing. Two of them hold the thread that reports a conflict at the point where
+ * another thread can register a service, because that is where a slower pace could be lost. A host
+ * that is already announced keeps the library's fast pace whatever happened before; one test shows
+ * that for a service added to it.
+ *
+ * What is real and what is not. The responder, its socket, timers, states and tasks are the
+ * library's own, and every message is recorded where the library hands it to the socket and is then
+ * sent. Conflicts and questions are not received from the network: the tests build the bytes, the
+ * library parses them, and they enter through the two methods the listener thread calls for a
+ * message it has read, so the listener's own receiving, filtering and choice of reply address are
+ * not exercised. The reply in the question test does arrive on a real UDP socket.
  *
  * These are timings of the library on a test host. The messages are really sent: on a host whose
  * multicast route does not stay on loopback (a macOS host with a dual-stack Java socket is one) they
@@ -133,17 +142,15 @@ class InterfaceMdnsStartupTest {
     @Test fun aServiceRegisteredWhileALostTieBreakIsBeingHandledDoesNotBringTheFastPaceBack() = withResponder { responder, sinceCreated ->
         val firstName = responder.localHost.name
         awaitProbe(responder, firstName)
-        val released = CountDownLatch(1)
-        val resume = CountDownLatch(1)
-        responder.pauseNextQueryBeforeItsReply { released.countDown(); resume.await(5, TimeUnit.SECONDS) }
-        val handler = Thread { responder.deliverQuery(MdnsMessage.probeClaiming(firstName, OTHER_HOST), OTHER_HOST) }.apply { start() }
-        assertTrue("the query never reached its reply step", released.await(5, TimeUnit.SECONDS))
-
         val service = testService("interleaved")
-        val registeredMs = sinceCreated()
-        responder.registerService(service)
-        resume.countDown()
-        handler.join(5_000)
+        var registeredMs = -1L
+        whileAnotherThreadIsHeld(
+            holdAt = { hold -> responder.pauseNextQueryBeforeItsReply(hold) },
+            handle = { responder.deliverQuery(MdnsMessage.probeClaiming(firstName, OTHER_HOST), OTHER_HOST) },
+        ) {
+            registeredMs = sinceCreated()
+            responder.registerService(service)
+        }
         Thread.sleep(1_300)
 
         val renamed = responder.localHost.name
@@ -163,18 +170,14 @@ class InterfaceMdnsStartupTest {
         responder.registerService(denied)
         val firstName = denied.qualifiedName
         awaitProbe(responder, firstName)
-        val released = CountDownLatch(1)
-        val resume = CountDownLatch(1)
-        responder.pauseWhenRecordArrives(OTHER_HOST_NAME) { released.countDown(); resume.await(5, TimeUnit.SECONDS) }
-        val handler = Thread {
-            responder.deliverResponse(MdnsMessage.serviceResponse(firstName, 9, OTHER_HOST_NAME, OTHER_HOST), OTHER_HOST)
-        }.apply { start() }
-        assertTrue("the response never reached its address record", released.await(5, TimeUnit.SECONDS))
-
-        val registeredMs = sinceCreated()
-        responder.registerService(testService("bystander"))
-        resume.countDown()
-        handler.join(5_000)
+        var registeredMs = -1L
+        whileAnotherThreadIsHeld(
+            holdAt = { hold -> responder.pauseWhenRecordArrives(OTHER_HOST_NAME, hold) },
+            handle = { responder.deliverResponse(MdnsMessage.serviceResponse(firstName, 9, OTHER_HOST_NAME, OTHER_HOST), OTHER_HOST) },
+        ) {
+            registeredMs = sinceCreated()
+            responder.registerService(testService("bystander"))
+        }
         Thread.sleep(1_300)
 
         val renamed = denied.qualifiedName
@@ -184,6 +187,50 @@ class InterfaceMdnsStartupTest {
         println("MDNS-STARTUP $seen")
         assertTrue("the renamed service was never probed for: $seen", again.isNotEmpty())
         assertTrue("the denied service was probed for again within a second: $seen", again[0] - registeredMs >= SECOND_MIN_MS)
+    }
+
+    /**
+     * The last probe has gone out and the first announcement has not. The protocol asks for at least
+     * 250 ms here in which a conflict is still honoured; the library waits a second. A response that
+     * denies the host name in that wait has to withdraw the announcement that was already scheduled,
+     * and the name has to be probed for again at the one-second pace and only then announced.
+     *
+     * By this point the library counts the host as announcing, not probing, and in that state it
+     * re-probes without choosing a new name, so the test follows whatever name the host has
+     * afterwards. Only the host name was denied: the service is not reverted by the library and its
+     * own announcements are recorded here without being judged.
+     */
+    @Test fun aConflictBetweenTheLastProbeAndTheFirstAnnouncementWithdrawsItAndProbingStartsOver() = withResponder { responder, sinceCreated ->
+        val service = testService("window")
+        responder.registerService(service)
+        val firstName = responder.localHost.name
+        val probed = sinceCreated() + 4_500
+        while (responder.probesFor(firstName).size < 3 && sinceCreated() < probed) Thread.sleep(2)
+        Thread.sleep(60)
+        val before = responder.timesOf(responder.probesFor(firstName))
+        assertEquals("probes before the conflict, at $before ms", 3, before.size)
+        assertTrue("the first announcement had already gone out; the window was missed", responder.announcementsOf(firstName).isEmpty())
+
+        val conflictMs = sinceCreated()
+        responder.deliverResponse(MdnsMessage.addressResponse(firstName, OTHER_HOST), OTHER_HOST)
+        fun names() = setOf(firstName, responder.localHost.name)
+        fun again() = names().flatMap { responder.timesOf(responder.probesFor(it)) }.filter { it > conflictMs }.sorted()
+        fun announced() = names().flatMap { responder.timesOf(responder.announcementsOf(it)) }.sorted()
+        while (!(again().size >= 3 && announced().size >= 2) && sinceCreated() < conflictMs + 8_000) Thread.sleep(20)
+
+        val probes = again()
+        val announcements = announced()
+        val seen = "probes $before ms, conflict at $conflictMs ms, host then ${responder.localHost.name}, probes after it $probes ms, " +
+            "host announcements $announcements ms; service announcements ${responder.timesOf(responder.announcementsOf(service.qualifiedName))} ms"
+        println("MDNS-STARTUP $seen")
+        assertEquals("probes after the conflict: $seen", 3, probes.size)
+        assertTrue("probed again within a second of the conflict: $seen", probes[0] - conflictMs >= SECOND_MIN_MS)
+        assertTrue("probes after the conflict less than a second apart: $seen", probes[1] - probes[0] >= SECOND_MIN_MS && probes[2] - probes[1] >= SECOND_MIN_MS)
+        assertEquals("host announcements: $seen", 2, announcements.size)
+        assertTrue("the announcement scheduled before the conflict was still sent: $seen", announcements[0] > probes[2])
+        assertTrue("announced too soon after probing again: $seen", announcements[0] - probes[2] >= SECOND_MIN_MS)
+        assertTrue("announcements too close: $seen", announcements[1] - announcements[0] >= SECOND_MIN_MS)
+        assertTrue("the host did not end up announced: $seen", responder.isAnnounced)
     }
 
     @Test fun afterARecoveryProbingIsASecondApart() = withResponder { responder, sinceCreated ->
@@ -245,12 +292,117 @@ class InterfaceMdnsStartupTest {
         assertTrue("the tenth task probed within a second: $seen", tenth[0] - registeredMs[8] >= SECOND_MIN_MS)
     }
 
-    @Test fun aCloseDuringProbingSendsNoFurtherProbeAndNeverAnnounces() {
+    @Test fun aCloseDuringProbingSendsNoFurtherProbeAndNeverAnnounces() = closeDuringProbing {}
+
+    /** The responder of the close test is the real one, so a failure before its measured close must not leave the socket or the threads behind. */
+    @Test fun aFailureBeforeTheMeasuredCloseStillReleasesTheResponder() {
+        var leaked: ObservedResponder? = null
+        var socket: java.net.MulticastSocket? = null
+        var threads = emptyList<Thread>()
+        try {
+            val failure = try {
+                closeDuringProbing { responder ->
+                    leaked = responder
+                    socket = responder.socket
+                    threads = Thread.getAllStackTraces().keys.filter { it.name in RESPONDER_THREADS && it.isAlive }
+                    throw AssertionError(INJECTED)
+                }
+                null
+            } catch (error: AssertionError) {
+                error
+            }
+            assertEquals("the injected failure did not come out of the test body", INJECTED, failure?.message)
+            assertEquals("threads of the responder before the failure", RESPONDER_THREADS, threads.map { it.name }.toSet())
+            assertTrue("the state timer is expected to be a non-daemon thread", threads.any { it.name.endsWith(".State.Timer") && !it.isDaemon })
+            assertTrue("the socket was left open", socket!!.isClosed)
+            threads.forEach { it.join(2_000) }
+            assertEquals("threads left running", emptyList<String>(), threads.filter { it.isAlive }.map { it.name })
+        } finally {
+            // This check must not leave anything behind either, whichever way it went.
+            try {
+                leaked?.close()
+            } finally {
+                leaked?.forget()
+                threads.forEach { it.join(3_000) }
+            }
+        }
+    }
+
+    /** A failure on the test's thread while the handling thread is held must still let that thread finish before the responder is closed. */
+    @Test fun aFailureWhileTheHandlingThreadIsHeldStillLetsItFinish() = withResponder { responder, _ ->
+        val firstName = responder.localHost.name
+        awaitProbe(responder, firstName)
+        val handler = java.util.concurrent.atomic.AtomicReference<Thread>()
+        try {
+            val failure = try {
+                whileAnotherThreadIsHeld(
+                    holdAt = { hold -> responder.pauseNextQueryBeforeItsReply(hold) },
+                    handle = {
+                        handler.set(Thread.currentThread())
+                        responder.deliverQuery(MdnsMessage.probeClaiming(firstName, OTHER_HOST), OTHER_HOST)
+                    },
+                ) { throw AssertionError(INJECTED) }
+                null
+            } catch (error: AssertionError) {
+                error
+            }
+            assertEquals("the injected failure did not come out", INJECTED, failure?.message)
+            assertTrue("the handling thread was still running when the failure came out", handler.get()?.isAlive == false)
+            assertTrue("the responder was closed under the handling thread", responder.socket?.isClosed == false)
+        } finally {
+            handler.get()?.join(6_000)
+        }
+    }
+
+    @Test fun aFailureOnTheHandlingThreadIsReported() {
+        val failure = try {
+            whileAnotherThreadIsHeld(holdAt = {}, handle = { throw IllegalStateException(INJECTED) }) {}
+            null
+        } catch (error: AssertionError) {
+            error
+        }
+        assertEquals(INJECTED, failure?.cause?.message)
+    }
+
+    /**
+     * Runs [handle] on a thread of its own, which stops where [holdAt] has arranged, and [whileHeld]
+     * on the calling thread at that moment. Whatever [whileHeld] does, the other thread is then let
+     * go and waited for, and anything it threw is thrown here.
+     */
+    private fun whileAnotherThreadIsHeld(holdAt: (hold: () -> Unit) -> Unit, handle: () -> Unit, whileHeld: () -> Unit) {
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val thrown = java.util.concurrent.atomic.AtomicReference<Throwable>()
+        holdAt { held.countDown(); release.await(5, TimeUnit.SECONDS) }
+        val handler = Thread {
+            try {
+                handle()
+            } catch (error: Throwable) {
+                thrown.set(error)
+            }
+        }
+        handler.start()
+        var reached = false
+        try {
+            val deadline = System.nanoTime() + 5_000_000_000L
+            while (!reached && handler.isAlive && System.nanoTime() < deadline) reached = held.await(10, TimeUnit.MILLISECONDS)
+            if (reached) whileHeld()
+        } finally {
+            release.countDown()
+            handler.join(5_000)
+        }
+        assertTrue("the handling thread did not finish", !handler.isAlive)
+        thrown.get()?.let { throw AssertionError("the handling thread failed", it) }
+        assertTrue("the handling thread never reached the point where it is held", reached)
+    }
+
+    private fun closeDuringProbing(beforeTheMeasuredClose: (ObservedResponder) -> Unit) {
         val responder = create()
         try {
             val service = testService("closing")
             responder.registerService(service)
             awaitProbe(responder, service.qualifiedName)
+            beforeTheMeasuredClose(responder)
 
             val closingNanos = System.nanoTime()
             responder.close()
@@ -266,7 +418,12 @@ class InterfaceMdnsStartupTest {
             assertTrue("the service was not cancelled", (service as ServiceInfoImpl).isCanceled)
             assertTrue("the host was not cancelled", responder.isCanceled)
         } finally {
-            responder.forget()
+            // Always closed: the close above is the one being measured and is not reached by a test that fails first.
+            try {
+                responder.close()
+            } finally {
+                responder.forget()
+            }
         }
     }
 
@@ -277,9 +434,12 @@ class InterfaceMdnsStartupTest {
             created[responder] = createdNanos
             test(responder) { (System.nanoTime() - createdNanos) / 1_000_000 }
         } finally {
-            responder.close()
-            created.remove(responder)
-            responder.forget()
+            try {
+                responder.close()
+            } finally {
+                created.remove(responder)
+                responder.forget()
+            }
         }
     }
 
@@ -320,6 +480,8 @@ class InterfaceMdnsStartupTest {
         const val HOST = "diplay-startup-test"
         const val SERVICE_TYPE = "_diplay-test._tcp.local."
         const val QUESTION_ID = 0x4242
+        const val INJECTED = "injected by the test"
+        val RESPONDER_THREADS = setOf("SocketListener($HOST)", "JmDNS($HOST).Timer", "JmDNS($HOST).State.Timer")
 
         /** The protocol's pace puts the first probe within 250 ms; the pace after a conflict puts it at 1000 ms. */
         const val FIRST_PROBE_BY_MS = 700L

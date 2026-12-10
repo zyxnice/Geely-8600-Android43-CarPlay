@@ -39,15 +39,18 @@ This one does change when packets are sent, for one case only.
 
 | File | Change | Reason and effect |
 |---|---|---|
-| `impl/tasks/state/Prober.start` | An instance that has met no conflict and has not been through `recover()` probes at the protocol's pace (a random 0-250 ms, then 250 ms apart), as upstream already does for an instance whose host is announced | Upstream takes that pace only when the host is announced, and otherwise waits `PROBE_CONFLICT_INTERVAL` (one second) before and between probes. "Not announced" is the state after a conflict, which is what that interval is for (RFC 6762 section 8.2), but it is equally the state of an instance that has just been created. Every new responder therefore probed for three seconds and, with the two announcements, could not answer for its service until about five seconds after creation. On a development host the second announcement now goes out about 2.7 s after creation instead of about 5.0 s. |
+| `impl/tasks/state/Prober.start` | An instance that has met no conflict and has not been through `recover()` probes at the protocol's pace (a random 0-250 ms, then 250 ms apart), as upstream already does for an instance whose host is announced | Upstream takes that pace only when the host is announced, and otherwise waits `PROBE_CONFLICT_INTERVAL` (one second) before and between probes. "Not announced" is the state after a conflict, which is what that interval is for (RFC 6762 section 8.2), but it is equally the state of an instance that has just been created. A new responder therefore probed a second apart and, with the two announcements, could not answer for its service until about five seconds after creation on the hosts measured. On a development host the second announcement now goes out about 2.7 s after creation instead of about 5.0 s. |
 | `impl/JmDNSImpl` (`_neverContested`, `isNeverContested`, `markContested`, `recover`) and `impl/DNSStatefulObject.DefaultImplementation.revertState` | The flag behind the row above. It starts true and is only ever set to false: in `revertState()`, before the state is reverted and its task released, and in `recover()`, before the state is cancelled | The library reverts a state only when it has detected a conflict for that name, and the revert is what lets a new probe task take the name. Setting the flag there, rather than after the conflict has been handled, means a probe task started at that moment by another thread (a `registerService` call) cannot take the released name and still read the instance as uncontested. |
 
 What stays as upstream, and is checked by `InterfaceMdnsStartupTest` and `InterfaceMdnsShutdownTest`
 in `shared`: one second between the last probe and the first announcement (the protocol asks for at
-least 250 ms in which a conflict must still be honoured), one second between the two announcements,
-the one-second pace after a conflict or a recovery and from the tenth probe task within five seconds,
-no answer for a name before it is announced, the existing fast pace for a service added to an
-announced host, and the goodbye rounds.
+least 250 ms in which a conflict must still be honoured, and a conflict in that second withdraws the
+scheduled announcement), one second between the two announcements, the one-second pace of an
+instance whose host is not announced after a conflict or a recovery, the same pace from the tenth
+probe task within five seconds, no answer for a name before it is announced, the existing fast pace
+for a service added to an announced host (including one that met a conflict earlier), and the goodbye
+rounds. The tests feed conflicts and questions to the methods the listener thread calls; they do not
+receive them from the network.
 
 Known limits of the upstream code, not changed here and not to be read as full RFC 6762 conformance:
 the throttle (ten probe tasks within five seconds, then one second apart) is not the protocol's

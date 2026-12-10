@@ -1,27 +1,33 @@
-# 12 月 10 日续接：手机本机视频的声音晚于画面（当前状态以本节为准）
+# 12 月 10 日：Wi-Fi 连接速度优先，音画同步保留（当前状态以本节为准）
 
-52 已装车。连接、画面、声音、触控和 60 秒地图拖动得到用户确认；音画同步没有通过：iPhone 屏幕上看抖音，声音从车内喇叭出，仍明显晚。只测了抖音，没有物理测量。需求和假设在 `10-intent.md` 文末同日一节，证据在 `90-evidence.md` 文末同日一节。
+52 已装车。连接、画面、声音、触控和 60 秒地图拖动得到用户确认；音画同步没有通过：iPhone 屏幕上看抖音，声音从车内喇叭出，仍明显晚。只测了抖音，没有物理测量。
+
+同一天用户把顺序改为先做 Wi-Fi 连接速度，音画同步随后继续。需求和假设在 `10-intent.md` 文末 12 月 10 日两节，证据在 `90-evidence.md` 文末 12 月 10 日两节。
 
 | 项目 | 状态 |
 |---|---|
-| Windows 52 交付文档（`5c3a367`，8 个文档文件） | 已校验 bundle 并快进合入，没有产品改动 |
-| 根因 | 没有定位到。现有日志缺少手机对出声时刻的宣告，车机把音频控制端口上的包全部丢弃 |
-| C1 | 已提交（主题 “diag: read what the phone announces on the audio control port”）。只观测：读取并记录控制端口的包，在 `feedback_timing` 行里给出与手机宣告的差距。真实入口上先 RED（5 项）后 GREEN |
-| 音画同步的修复 | 没有做。方向取决于 C1 在车上读到的数值，见 90-evidence 里的读法表 |
-| `/info` 延迟宣告 | 已确认代码序列化的结果全为 0 且没有 102/`media` 条目；没有改，原因见 10-intent |
-| 53 身份 | 建议 53 / `1.2.20-AVTIMELINE`，recipe `scripts/geely-avtimeline-53.init.gradle`；52 的 recipe 和包不动。是否构建由 Windows 决定 |
+| W1：无线拆除在 mDNS 的 goodbye 之后白等 1 秒 | 已提交，分两次：第一次（主题 “wifi: stop the mDNS responder holding every wireless teardown for three seconds”）同时把 goodbye 间隔缩到 250 毫秒；协调方指出这与 RFC 6762 第 6 节冲突，第二次（主题 “wifi: keep the goodbye pacing; remove only the dead second after it”）恢复了 1 秒节奏，只去掉其后的 1 秒空等。最终状态：先 RED（3 项，goodbye 结束后 1004–1010 毫秒才返回）后 GREEN；主机上 `close()` 从约 3.0 秒到约 2.0 秒。只作用于拆除、重试、重连，不作用于冷启动后的第一次连接 |
+| W2：建链时一次无用的反向 DNS 查询 | 已提交（主题 “wifi: drop a reverse DNS lookup from the wireless bring-up that could not change anything”）。先 RED（2 项，查询 1 次）后 GREEN（0 次）；没有给名字的路径保持原样并有测试 |
+| 车上的连接秒数 | 没有测。没有任何现场日志覆盖无线连接的开始。上面两项不能写成“快了几秒” |
+| USB 建链提速 | 没有做 |
+| C1（音频控制端口观测） | 已提交。独立审查的两项 P2 已处理：原始行补上流标识、本地端口和来源（主题 “diag: say which stream read a control packet, on which port and from whom”）；软件估算与声学出声的措辞已更正 |
+| 音画同步的根因和修复 | 没有定位，没有修。方向取决于 C1 在车上读到的数值，见 90-evidence 的读法表 |
+| 53 身份 | 53 / `1.2.20-WIFILINK-AVDIAG`，recipe `scripts/geely-wifilink-avdiag-53.init.gradle`（原暂定名 AVTIMELINE 已改）。52 的 recipe 和包不动。是否构建由 Windows 决定 |
 
-最终源码上的完整主机检查（M5）：shared 179 个类 1025 项、common 94 个类 594 项，均 0 失败；Lint 0 错误 6 警告。原件在任务 `output/slice-c1/final/`。
+最终源码上的完整主机检查（M5）：shared 182 个类 1037 项、common 94 个类 594 项，均 0 失败；Lint 0 错误 6 警告。原件在任务 `output/final-20261210/`。
 
 没有推送、没有上传、没有构建 APK、没有连接或操作车机。
 
-下一步需要的最少证据，按顺序：
+下一步需要的最少现场证据：
 
-1. 用户对比 iPhone 自带播放器（照片或 Safari）与抖音，不需要新包。
-2. 装 53 后，抖音播放时只读采集一段包含音乐流开头的 logcat，读 `control_packet` 行和 `feedback_timing` 行的新字段。
-3. 一段覆盖连接开始的 logcat，取 `/info` 的实际响应。
+1. Wi-Fi：一段从点击连接（或开机自动连接）到出画面的带时间戳 logcat，标签 `xcertplay-usb`。读这些已有的行之间的间隔：`wireless bring-up generation=`、`wireless hotspot backend=`、`wireless AirPlay listener attached`、`wireless Bonjour services started`、`Bluetooth connect completed elapsedMs=`、`iap2 tx=0x5703`/`0x4301`、`wireless bonjour: control probe attempts=`、第一条 `airplay rx`；断开或重试时读 `teardown resource=… elapsedMs=` 和 `teardown end elapsedMs=`。有了它才能知道哪一段最长、W1/W2 在车上值多少。
+2. 音画同步：用户对比 iPhone 自带播放器（照片或 Safari）与抖音，不需要新包。
+3. 音画同步：装 53 后，抖音播放时只读采集一段包含音乐流开头的 logcat，读 `control_packet` 行和 `feedback_timing` 行的新字段。
+4. 一段覆盖连接开始的 logcat 同时能给出 `/info` 的实际响应（与第 1 条可以是同一段）。
 
-仍需实车确认的：控制端口上是否有时间宣告及其格式；车机相对手机安排的实际偏差；任何后续修复对口型的实际效果（需要外部拍摄或至少用户对照）。
+仍需实车确认的：W1/W2 之后的实际连接和重连时间；W2 的那次查询在本车是否真的发生、占多久；控制端口上是否有时间宣告及其格式；任何音画同步修复的实际效果。
+
+待独立审查：本轮四个产品提交（W1 两次、W2、C1 审查修改）还没有经过独立审查；W1 的第二次提交是对协调方协议意见的回应，需要复审确认。
 
 # 52 续接（2026-12-09，原生 Mac Fable；52 候选的记录）
 

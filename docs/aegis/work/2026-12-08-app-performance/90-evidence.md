@@ -662,7 +662,7 @@ M5 最终构建源 `17fc4d1` 已在 Windows 构建验包，shared1014/common593 
 ### 需要父任务安排的现场读取（按价值排序，M5 不执行）
 
 1. 不需要新包，用户自己就能做：同一次无线连接里，用 iPhone 自带的“照片”或 Safari 播放一段有人说话的视频，与抖音对比，各说一句“同步、晚一点、明显晚”。目的是分清楚晚的只是抖音，还是手机上的播放器都晚。
-2. 需要装 53（要用户新的装车指令）：抖音视频连续播放时只读采集 logcat 至少 20 秒，不清缓冲，并且要包含这条音乐流开始后的头几秒（可以让用户暂停再继续，或切一次视频）。需要的标签是 `DiPlay-AAC` 和 `xcertplay-usb`。要看的字段：`Audio control type=102 event=control_packet …` 各行，以及 `feedback_timing` 行里的 `controlPackets`、`timeAnnouncements`、`announcedSecondAheadMs`、`announcedAheadOfFeedbackMs`、`announcedRxLagUs`、`phoneClock`。
+2. 需要装 53（要用户新的装车指令）：抖音视频连续播放时只读采集 logcat 至少 20 秒，不清缓冲，并且要包含这条音乐流开始后的头几秒（可以让用户暂停再继续，或切一次视频）。需要的标签是 `DiPlay-AAC` 和 `xcertplay-usb`。要看的字段：`Audio control type=102 audioStream=<n> … event=control_packet …` 各行（`audioStream` 与同一条流的 `feedback_timing` 行相同，行内还有 `audioType`、`streamConnectionID`、`localControlPort` 和来源 `from=`），以及 `feedback_timing` 行里的 `controlPackets`、`timeAnnouncements`、`announcedSecondAheadMs`、`announcedAheadOfFeedbackMs`、`announcedRxLagUs`、`phoneClock`。
 3. 顺带，同样只读：一段覆盖 CarPlay 连接开始的 logcat，取 `/info` 那一次的 `airplay control tx wireHex=`，确认手机实际收到的延迟宣告。
 
 第 2 项结果的读法：
@@ -677,3 +677,110 @@ M5 最终构建源 `17fc4d1` 已在 Windows 构建验包，shared1014/common593 
 | 落后量明显为正 | 车机落后于手机的安排 | 按测到的数值让渲染器对齐宣告的时间，再测 |
 
 `announcedRxLagUs` 应该是几毫秒到几十毫秒的正数。如果它是很大的数或负数，说明包里的时刻和 timing 端口不是同一个时钟，上面的落后量不能用。
+
+## 12 月 10 日（二）：Wi-Fi 连接速度（M5，主机取证）
+
+用户把顺序改为 Wi-Fi 连接速度优先。这一节的数字全部来自 M5 主机；没有任何现场日志覆盖无线连接的开始，车上的连接秒数没有测。原件在任务目录 `output/slice-w1/`、`output/slice-w2/`。
+
+### 已确认的固定等待
+
+用临时测试在回环地址上按 `CarPlayBonjour` 的调用方式创建、注册、关闭响应器，逐步计时（探针测试已删除，输出保留在 `slice-w1/jmdns-timing-probe.txt`）：
+
+| 步骤 | 主机耗时 | 由什么决定 |
+|---|---:|---|
+| `JmDNS.create` | 7 毫秒 | 套接字和线程；另含一次反向查询，见 W2 |
+| `registerService` 调用本身 | 0 毫秒 | 这个版本不等待宣告 |
+| 服务进入可应答状态 | 创建后约 5.05 秒 | 库的定时器：探测和宣告各按 1 秒节奏 |
+| `close()`，有服务 | 3.03 秒 | 库的定时器 |
+| `close()`，没有服务 | 3.02 秒 | 同上 |
+
+`close()` 的 3 秒分两段：三轮 goodbye（0、1、2 秒）占 2 秒，之后 `closeMulticastSocket` 的 `wait(1000)` 占 1 秒。第二段用另一个线程每 100 毫秒采样关闭线程的调用栈确认（`slice-w1/close-stack-probe.log`；那次采样是在试验性的 250 毫秒 goodbye 间隔下做的，所以前一段只有 0.5 秒）：前一段停在 `waitForCanceled`，随后整整 1 秒停在 `closeMulticastSocket` 的 `wait(1000)`。它的注释写的是“等待通知”，但在整个库里搜索，没有任何代码通知这个监视器（唯一的 `notifyAll` 在另一个对象 `ServiceInfoImpl` 上），所以每次都等满 1 秒。
+
+这次关闭在调用链上的位置：`CarPlayController.closeWirelessStack` 同步调用 `CarPlayBonjour.close()`，后者同步调用库的 `close()`。建链失败时先拆除再上报失败；重试和重连要等上一次拆除完成；Host 给整个拆除的时限是 4 秒，其中 mDNS 一项就占 3 秒。冷启动后的第一次连接没有旧响应器，`runWireless` 开头的 `closeWirelessStack()` 不会调用到它，所以这一项不在冷启动的路径上。
+
+### W1：先失败、后修复
+
+`InterfaceMdnsShutdownTest`（真实的库，回环地址，与 `CarPlayBonjour` 相同的调用：加监听、注册 `_airplay._tcp` 服务、关闭）：
+
+第一版（已被取代，记录留作过程）：测试给整个 `close()` 定时长门槛。未改时 3 项失败，3026、3030、3029 毫秒（`slice-w1/red.log`）；把 goodbye 间隔改成 250 毫秒后仍失败，1520、1527、1535 毫秒（`green-1.log`），由此找到第二段等待；再把第二段改成 20 毫秒轮询后通过，约 0.52–0.55 秒（`green-2.log`）。这一版已提交。
+
+协调方随后指出（任务目录 `inputs/M5-WIFI-20261210-RFC6762-GATE.md`）：RFC 6762 第 6 节要求同一条记录的两次组播至少相隔 1 秒，250 毫秒的例外只用于回应探测；第 10.1 节的 goodbye 是 TTL 为 0 的主动应答，适用同一限制。没有线上报文或手机行为的证据能支持缩短，这个意见成立。整段时长门槛本身也有问题：它只有压缩 goodbye 才能通过。
+
+最终版：
+
+- 恢复上游的 1 秒 goodbye 节奏（`DNSConstants`、`Canceler` 与上游相同）。
+- 第二段改为对监听线程 `join(1000)` 并循环到线程结束。
+- 测试改为分别断言：goodbye 从开始关闭起至少用了 1900 毫秒（节奏没有被压缩）；goodbye 结束到 `close()` 返回不超过 400 毫秒；`close()` 返回的那一刻监听线程已经不存活。
+- 把库的这一个文件临时换回上游版本跑新测试（`red-v2.log`）：3 项失败，goodbye 都在 2024 毫秒结束，`close()` 在 3028、3029、3034 毫秒返回，即其后空等 1004、1005、1010 毫秒；“返回时监听线程已结束”那一项在上游也通过，它是关闭门没有被削弱的对照。
+- 换回修改后（`green-v2.log`）：4 项通过，`close()` 约 2.01–2.03 秒。
+
+测试同时断言服务走完了取消状态（三轮 goodbye 每轮发送后才前进一步）。回环上组播不回送，goodbye 包本身没有在线上观察到。
+
+关于 `join` 的安全性：上游注释说当年不能 `join` 是因为调用方持有监听线程需要的 IO 锁。按现在的源码，这个方法只有 `close()` 和 `__recover()` 两个调用方，前者不是同步方法，后者在自己新开的线程里运行，两者在这一点上都不持有库对象的监视器或 IO 锁；`CarPlayBonjour` 调用 `close()` 时只可能持有自己的 `lifecycleLock`，监听线程不使用它。这是读代码的结论，没有专门的并发测试。
+
+### W2：先失败、后修复
+
+`InterfaceMdnsHostNameLookupTest` 通过真实的 `JmDNS.create(数字地址, 名字)` 入口，用测试 JVM 的解析器提供者（`ReverseLookupWatch`，只对被观察的地址计数并应答，其余全部交给 JDK 自带解析器）统计反向查询次数：
+
+- 未改时：给了名字 `carplay-020000000002`，反向查询 1 次；名字恰好等于反向名时也是 1 次。2 项失败（`slice-w2/red-2.log`）。
+- 没有给名字、名字为空两种情况：有反向查询，响应器名字是数字地址形式（`127-0-0-1.local.`）。改动前后都通过，说明这条路径没有被动到，也说明观察器确实看得到查询。
+- 修改后 4 项通过：给了名字时查询 0 次，名字不变（`green-1.log`）。
+
+第一次写这两个对照用例时预期写错了（以为没给名字时会用反向名），实际库在那种情况下最终用的是数字地址。改的是测试的预期，不是产品（`red.log` 是写错预期的那一次）。
+
+Android 4.3 上这次调用是否真的发生：按 AOSP 4.3_r3 源码，`InetAddress.getByName(数字文本)` 经 `parseNumericAddressNoThrow`、`disallowDeprecatedFormats` 到 `Libcore.os.inet_pton`；本地方法 `Posix_inet_pton` 调用 `sockaddrToInetAddress`，最后以空主机名调用 `getByAddress`；`getHostName()` 在主机名为空时调用 `getHostByAddrImpl`，即 `getnameinfo(NI_NAMEREQD)`。三个源文件由协调方提供，SHA-256 已在 M5 重新计算并与说明一致。这是标准平台的推断：OEM 的 libcore 可能不同，查询在车上要多久（取决于当时的 DNS 路径）没有数据。
+
+### 回归
+
+W1 最终版和 W2 之后：shared 的 `network`、`orchestration`、`transport` 三个包 60 个类 299 项，common 的 `CarPlayCloseGateTest`、`UncleanTeardownDeadEndReproTest`、`HostRevealReevaluationTest`、`WirelessDisconnectReportTest` 4 个类 29 项，零失败（`slice-w1/regress-v2.log`；W1 第一版时的同一组是 298 项，`slice-w2/regress-1.log`）。
+
+### 结论的等级
+
+| 说法 | 等级 |
+|---|---|
+| 库的 `close()` 固定约 3.0 秒，现在约 2.0 秒 | 主机实测；由库内的定时和等待决定，与无线电无关 |
+| 每次无线拆除、重试、重连因此少等约 1 秒 | 由调用链推出；车上没有测 |
+| 冷启动后的第一次连接因 W1 变快 | 不成立：那条路径上没有响应器要关 |
+| goodbye 的内容和节奏与上游相同 | 源码与上游一致，测试断言节奏；线上报文没有观察 |
+| 给了名字时不再做反向查询 | 主机实测（查询次数） |
+| Android 4.3 上原来会做这次查询 | 读 AOSP 源码推断；本车没有验证 |
+| 这次查询在车上占多少时间 | 未知 |
+| 从点击到出画面快了多少 | 未测，不作声明 |
+| `join` 不会重现上游当年的死锁 | 读代码的结论（调用方不持有相关的锁）；没有并发测试 |
+
+### 没有改的
+
+- 新建的响应器约 5 秒后才能应答自己的服务。它是否落在关键路径上取决于蓝牙、iAP2 和手机加入 Wi-Fi 各用多久，没有现场时间无法判断。
+- 协调方提出的“启动 mDNS 阻塞蓝牙”：主机上创建和注册合计不到 10 毫秒，除 W2 的查询外没有发现固定等待。车上绑定服务、挂监听的耗时没有测。
+- 热点已就绪时直接返回；已选手机时不做 profile 查询；iAP2 控制循环和发现是事件驱动的；Host 的重连退避是策略。这些都没有改。
+- USB 的建链提速没有做。
+
+### 需要父任务安排的现场读取（M5 不执行）
+
+一段从点击连接（或开机自动连接）到出画面的带时间戳 logcat（`logcat -v threadtime`，标签 `xcertplay-usb`），最好再含一次断开后的自动重连。读已有的这些行之间的间隔：
+
+`wireless bring-up generation=` → `wireless hotspot backend=` → `wireless AirPlay listener attached` → `wireless Bonjour services started` → `Bluetooth connect completed elapsedMs=` → `iap2 tx=0x5703` → `iap2 tx=0x4301` → `wireless bonjour: control probe attempts=` → 第一条 `airplay rx`；断开侧读 `teardown resource=Bonjour … elapsedMs=` 和 `teardown end elapsedMs=`。
+
+目的：知道哪一段最长；`listener attached` 到 `Bonjour services started` 的间隔在 52 上含 W2 的那次查询，在 53 上不含；`teardown resource=Bonjour` 在 52 上应约 3 秒，在 53 上应约 2 秒。不需要改任何车机设置。
+
+## 12 月 10 日（二）：C1 独立审查的两项 P2
+
+审查报告在任务目录 `inputs/c1-review-20261210-e7fc1079f784`，没有 P1。
+
+1. 原始 `control_packet` 行只有流类型，无法与 `feedback_timing` 行对应。`CarPlayAudioControlOriginTest`（真实 SETUP 入口和真实 UDP 端口）4 项在未改时全部失败（`output/slice-c1r/red.log`）：行里没有流标识、端口和来源。修改后每条原始行带 `audioStream=<n>`（进程内不重复的序号）、`audioType`、`streamConnectionID`、`localControlPort` 和 `from=<地址>:<端口>`，`feedback_timing` 行带同一个 `audioStream=<n>`。用例覆盖：同一条流两种行的键一致；同类型不同 audioType 的两条流各自署名；被替换的流和新流键不同；另一个来源端口发来的包照常读取并记录其来源。接收条件、播放、发给手机的内容没有变。回归：shared 的 `airplay`、`media`、`forensics` 三个包 67 个类 383 项，common 的 `DiagnosticRedactorTest` 10 项，零失败（`green-1.log`）。带来源地址的原始行仍然因为 `headHex=` 被排除在导出报告之外，`audioStream` 字段在报告的截断长度内。
+2. `10-intent.md` 把软件估算写成了声学出声：已在此前的文档提交中改为“按软件估算……不是声学测量”，本轮又把第 6 点限定为“反馈里的采样位置已扣减，不是声学验证”。
+
+没有覆盖到的：旧流的读线程在关闭后仍在途的那一条日志，没有做成确定性的测试；它带的是旧实例不可变的序号，由“替换后键不同”的用例间接保证。
+
+审查记录的既有限制没有改：`NtpClock` 的三个 volatile 不是同一次更新的原子快照，读单条 `phoneClockRttUs` 时要记得这一点。
+
+## 12 月 10 日（二）：最终源码上的完整主机检查（M5）
+
+在包含 W1、W2 和 C1 审查修改的源码上重新完整执行（`--rerun-tasks`，日志和结果在 `output/final-20261210/`）：
+
+- `:shared:testDebugUnitTest`：182 个类 1037 项，0 失败、0 错误、4 跳过。比 C1 那一次多 3 个类 12 项，就是本轮新增的三组测试（4、4、4 项）。W1 第一版时的同一检查是 1036 项，原件移到了 `output/final-20261210/superseded-before-goodbye-restore/`。
+- `:common:testDebugUnitTest`：94 个类 594 项，0 失败、0 错误、36 跳过。
+- `:mobile:lintGeelyUsb`：0 错误、6 警告（与 52 相同）。
+- 53 的 recipe 只核对了清单：`:mobile:processGeelyUsbManifest --init-script scripts/geely-wifilink-avdiag-53.init.gradle` 得到 versionCode 53、versionName `1.2.20-WIFILINK-AVDIAG`。没有组装 APK。
+
+这些是主机结果。API 18 上的运行、DEX、签名和原生库的门禁由 Windows 构建时检查；本轮没有改动原生库、资源和签名相关文件。

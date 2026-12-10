@@ -2,12 +2,12 @@
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
-## 53 / 1.2.20-AVTIMELINE 观测候选（未构建）
+## 53 / 1.2.20-WIFILINK-AVDIAG 候选（未构建）
 
-53 的版本身份由 `scripts/geely-avtimeline-53.init.gradle` 固定：versionCode 53，versionName `1.2.20-AVTIMELINE`。它在 52 之上只增加音频控制端口的读取和日志，不含音画同步修复；内容和用途见[12 月 10 日变更记录](CHANGES-20261210.md)。52 的 recipe 和已发布的包不变。是否构建由 Windows 决定，命令与 52 相同，只换 init 脚本：
+53 的版本身份由 `scripts/geely-wifilink-avdiag-53.init.gradle` 固定：versionCode 53，versionName `1.2.20-WIFILINK-AVDIAG`。它在 52 之上去掉无线链路上的两处固定等待（一处在拆除和重连时，一处在建链时；都在 `vendor/jmdns` 里，改动清单见该目录的 README），并增加音频控制端口的读取和日志。不含音画同步修复；Wi-Fi 的改动只有主机测量，车上的连接时间没有测。内容和边界见[12 月 10 日变更记录](CHANGES-20261210.md)。52 的 recipe 和已发布的包不变。是否构建由 Windows 决定，命令与 52 相同，只换 init 脚本：
 
 ```powershell
-.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-avtimeline-53.init.gradle --console=plain
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-wifilink-avdiag-53.init.gradle --console=plain
 ```
 
 52 的两个对照开关在 53 里照旧有效。53 没有新增开关。

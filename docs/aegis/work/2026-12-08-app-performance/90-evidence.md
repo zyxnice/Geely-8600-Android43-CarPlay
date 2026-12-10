@@ -694,7 +694,7 @@ M5 最终构建源 `17fc4d1` 已在 Windows 构建验包，shared1014/common593 
 | `close()`，有服务 | 3.03 秒 | 库的定时器 |
 | `close()`，没有服务 | 3.02 秒 | 同上 |
 
-`close()` 的 3 秒分两段：三轮 goodbye（0、1、2 秒）占 2 秒，之后 `closeMulticastSocket` 的 `wait(1000)` 占 1 秒。第二段用另一个线程每 100 毫秒采样关闭线程的调用栈确认（`slice-w1/close-stack-probe.log`；那次采样是在试验性的 250 毫秒 goodbye 间隔下做的，所以前一段只有 0.5 秒）：前一段停在 `waitForCanceled`，随后整整 1 秒停在 `closeMulticastSocket` 的 `wait(1000)`。它的注释写的是“等待通知”，但在整个库里搜索，没有任何代码通知这个监视器（唯一的 `notifyAll` 在另一个对象 `ServiceInfoImpl` 上），所以每次都等满 1 秒。
+`close()` 的 3 秒分两段：三轮 goodbye（0、1、2 秒）占 2 秒，之后 `closeMulticastSocket` 的 `wait(1000)` 占 1 秒。第二段用另一个线程每 100 毫秒采样关闭线程的调用栈确认（`slice-w1/close-stack-probe.log`；那次采样是在试验性的 250 毫秒 goodbye 间隔下做的，所以前一段只有 0.5 秒）：前一段停在 `waitForCanceled`，随后整整 1 秒停在 `closeMulticastSocket` 的 `wait(1000)`。它的注释写的是“等待通知”，但在整个库里搜索，没有任何代码通知这个监视器（唯一的 `notifyAll` 在另一个对象 `ServiceInfoImpl` 上），所以只要进入这次等待就会等满 1 秒；主机上测到的每一次都进入了。
 
 这次关闭在调用链上的位置：`CarPlayController.closeWirelessStack` 同步调用 `CarPlayBonjour.close()`，后者同步调用库的 `close()`。建链失败时先拆除再上报失败；重试和重连要等上一次拆除完成；Host 给整个拆除的时限是 4 秒，其中 mDNS 一项就占 3 秒。冷启动后的第一次连接没有旧响应器，`runWireless` 开头的 `closeWirelessStack()` 不会调用到它，所以这一项不在冷启动的路径上。
 
@@ -710,11 +710,21 @@ M5 最终构建源 `17fc4d1` 已在 Windows 构建验包，shared1014/common593 
 
 - 恢复上游的 1 秒 goodbye 节奏（`DNSConstants`、`Canceler` 与上游相同）。
 - 第二段改为对监听线程 `join(1000)` 并循环到线程结束。
-- 测试改为分别断言：goodbye 从开始关闭起至少用了 1900 毫秒（节奏没有被压缩）；goodbye 结束到 `close()` 返回不超过 400 毫秒；`close()` 返回的那一刻监听线程已经不存活。
-- 把库的这一个文件临时换回上游版本跑新测试（`red-v2.log`）：3 项失败，goodbye 都在 2024 毫秒结束，`close()` 在 3028、3029、3034 毫秒返回，即其后空等 1004、1005、1010 毫秒；“返回时监听线程已结束”那一项在上游也通过，它是关闭门没有被削弱的对照。
-- 换回修改后（`green-v2.log`）：4 项通过，`close()` 约 2.01–2.03 秒。
+- 测试改为分别断言三件事。一，goodbye 发了三轮，相邻两轮至少相隔 950 毫秒：响应器的状态每发完一轮前进一步（`CANCELING_1→2→3→CANCELED`），测试每 2 毫秒读一次这个状态并记下每一步的时刻。二，最后一轮发完到 `close()` 返回不超过 400 毫秒。三，`close()` 返回的那一刻监听线程已经不存活。
+- 把 `JmDNSImpl.java` 临时换回上游版本跑（`red-v3.log`，结果 XML 在 `red-v3-xml/`）：3 项失败，都失败在第二件事上。三轮分别在约 3、1012、2018 毫秒发完，`close()` 在其后 1008、1010、1015 毫秒才返回。第三件事在上游也通过，它是“关闭门没有被削弱”的对照。
+- 换回修改后（`green-v3.log`，XML 在 `green-v3-xml/`）：4 项通过，`close()` 约 2.02 秒。
+- 反向检查（`mutation-250ms-goodbye.log`）：临时把 goodbye 间隔改成 250 毫秒，3 项失败在第一件事上（“第 1、2 轮相隔 249–256 毫秒”）。说明这组测试会拦住压缩节奏的改法。检查后已恢复。
+- 中间一版只断言 goodbye 总共不少于 1900 毫秒（`red-v2.log`、`green-v2.log`），已被上面逐轮的版本取代。
 
-测试同时断言服务走完了取消状态（三轮 goodbye 每轮发送后才前进一步）。回环上组播不回送，goodbye 包本身没有在线上观察到。
+状态前进发生在每轮 `send` 之后，所以上面的时刻是“已发送”的时刻；回环上组播不回送，报文本身没有在线上抓到。
+
+独立审查（任务目录 `inputs/wifi-w1-review-20261210-9d5c5564db6a`）针对第一版提交给出一项 P2：goodbye 间隔 250 毫秒违反 RFC 6762 第 6 节，必须恢复。结论与上面的最终版一致。它另外指出的三点及处理：
+
+- 第一版缺少 GREEN 的结果 XML：最终版的 RED、GREEN 的 XML 都保留了。
+- `green-1.log` 名为 green 实际是失败的一次：是的，上文已按失败记录。
+- 原注释“每次都等满 1 秒”说得过头：监听线程如果在检查之前已经结束，就不会进入那次等待。主机上测到的每一次都等满了；代码注释、库的说明和本文已改成这个说法。
+
+与审查建议不同的一处：审查建议保留 20 毫秒轮询加 `isAlive()`；最终版用的是 `join(1000)` 加 `isAlive()` 循环。两者的出口条件相同（线程不再存活）；选 `join` 是因为它由线程结束本身唤醒，不需要新增一个调出来的常量。这一点需要复审确认。
 
 关于 `join` 的安全性：上游注释说当年不能 `join` 是因为调用方持有监听线程需要的 IO 锁。按现在的源码，这个方法只有 `close()` 和 `__recover()` 两个调用方，前者不是同步方法，后者在自己新开的线程里运行，两者在这一点上都不持有库对象的监视器或 IO 锁；`CarPlayBonjour` 调用 `close()` 时只可能持有自己的 `lifecycleLock`，监听线程不使用它。这是读代码的结论，没有专门的并发测试。
 
@@ -727,6 +737,8 @@ M5 最终构建源 `17fc4d1` 已在 Windows 构建验包，shared1014/common593 
 - 修改后 4 项通过：给了名字时查询 0 次，名字不变（`green-1.log`）。
 
 第一次写这两个对照用例时预期写错了（以为没给名字时会用反向名），实际库在那种情况下最终用的是数字地址。改的是测试的预期，不是产品（`red.log` 是写错预期的那一次）。
+
+独立审查（同一目录的 W2 报告）对这一提交没有提出 P1、P2 或 P3，并用自己的探针在两种 JVM 状态下得到同样的计数。它保留的限制这里一并记下：测试地址是回环地址，而产品拒绝回环地址，所以测试验证的是“传给库的地址对象和名字分支”，不是车上的地址和网络；解析器观察器对整个 shared 单测 JVM 生效，现在的测试是顺序执行的，将来如果在同一个 JVM 里并行执行需要另行隔离；第一版 RED 的结果 XML 没有保留；反向查询的同步调用不等于一定发出 DNS 报文，系统可能由 hosts 或缓存直接回答。
 
 Android 4.3 上这次调用是否真的发生：按 AOSP 4.3_r3 源码，`InetAddress.getByName(数字文本)` 经 `parseNumericAddressNoThrow`、`disallowDeprecatedFormats` 到 `Libcore.os.inet_pton`；本地方法 `Posix_inet_pton` 调用 `sockaddrToInetAddress`，最后以空主机名调用 `getByAddress`；`getHostName()` 在主机名为空时调用 `getHostByAddrImpl`，即 `getnameinfo(NI_NAMEREQD)`。三个源文件由协调方提供，SHA-256 已在 M5 重新计算并与说明一致。这是标准平台的推断：OEM 的 libcore 可能不同，查询在车上要多久（取决于当时的 DNS 路径）没有数据。
 
@@ -770,15 +782,17 @@ W1 最终版和 W2 之后：shared 的 `network`、`orchestration`、`transport`
 1. 原始 `control_packet` 行只有流类型，无法与 `feedback_timing` 行对应。`CarPlayAudioControlOriginTest`（真实 SETUP 入口和真实 UDP 端口）4 项在未改时全部失败（`output/slice-c1r/red.log`）：行里没有流标识、端口和来源。修改后每条原始行带 `audioStream=<n>`（进程内不重复的序号）、`audioType`、`streamConnectionID`、`localControlPort` 和 `from=<地址>:<端口>`，`feedback_timing` 行带同一个 `audioStream=<n>`。用例覆盖：同一条流两种行的键一致；同类型不同 audioType 的两条流各自署名；被替换的流和新流键不同；另一个来源端口发来的包照常读取并记录其来源。接收条件、播放、发给手机的内容没有变。回归：shared 的 `airplay`、`media`、`forensics` 三个包 67 个类 383 项，common 的 `DiagnosticRedactorTest` 10 项，零失败（`green-1.log`）。带来源地址的原始行仍然因为 `headHex=` 被排除在导出报告之外，`audioStream` 字段在报告的截断长度内。
 2. `10-intent.md` 把软件估算写成了声学出声：已在此前的文档提交中改为“按软件估算……不是声学测量”，本轮又把第 6 点限定为“反馈里的采样位置已扣减，不是声学验证”。
 
-没有覆盖到的：旧流的读线程在关闭后仍在途的那一条日志，没有做成确定性的测试；它带的是旧实例不可变的序号，由“替换后键不同”的用例间接保证。
+复审（任务目录 `inputs/reviews-latest-20261210-bb0f1afc3692`）确认这两项 P2 已关闭，另给出一项不阻断的 P3：旧流的读线程如果在套接字被关闭之后才写日志，`localControlPort` 会读到 -1。已改为读线程启动时读一次端口号（主题 “diag: read the control port number once, while the socket is still bound”），相关三组测试 15 项通过（`output/slice-c1r/green-2-localport.log`）。
+
+没有覆盖到的：“收到包之后、写日志之前套接字被关闭”这个时序没有做成确定性的测试，需要在读线程里加暂停点才能强制它。那条在途日志带的序号、音频类型、连接号是旧实例不可变的值，由“替换后键不同”的用例间接保证；端口号现在也是启动时取的固定值。序号是进程内递增的 32 位整数，只在本进程的诊断生命周期内不重复。
 
 审查记录的既有限制没有改：`NtpClock` 的三个 volatile 不是同一次更新的原子快照，读单条 `phoneClockRttUs` 时要记得这一点。
 
 ## 12 月 10 日（二）：最终源码上的完整主机检查（M5）
 
-在包含 W1、W2 和 C1 审查修改的源码上重新完整执行（`--rerun-tasks`，日志和结果在 `output/final-20261210/`）：
+在最后一个产品提交（主题 “diag: read the control port number once, while the socket is still bound”，其后只有文档提交）上重新完整执行（`--rerun-tasks`，日志和结果在 `output/final-20261210/`）。本轮中途每次改动产品或测试后都重跑过，较早的三次结果分别移到了同目录下的 `superseded-*` 子目录，数字以这一次为准：
 
-- `:shared:testDebugUnitTest`：182 个类 1037 项，0 失败、0 错误、4 跳过。比 C1 那一次多 3 个类 12 项，就是本轮新增的三组测试（4、4、4 项）。W1 第一版时的同一检查是 1036 项，原件移到了 `output/final-20261210/superseded-before-goodbye-restore/`。
+- `:shared:testDebugUnitTest`：182 个类 1037 项，0 失败、0 错误、4 跳过。比 C1 那一次多 3 个类 12 项，就是本轮新增的三组测试（4、4、4 项）。W1 第一版时的同一检查是 1036 项。
 - `:common:testDebugUnitTest`：94 个类 594 项，0 失败、0 错误、36 跳过。
 - `:mobile:lintGeelyUsb`：0 错误、6 警告（与 52 相同）。
 - 53 的 recipe 只核对了清单：`:mobile:processGeelyUsbManifest --init-script scripts/geely-wifilink-avdiag-53.init.gradle` 得到 versionCode 53、versionName `1.2.20-WIFILINK-AVDIAG`。没有组装 APK。

@@ -10,7 +10,7 @@
 | W2：建链时一次无用的反向 DNS 查询 | 已提交（主题 “wifi: drop a reverse DNS lookup from the wireless bring-up that could not change anything”）。先 RED（2 项，查询 1 次）后 GREEN（0 次）；没有给名字的路径保持原样并有测试 |
 | 车上的连接秒数 | 没有测。没有任何现场日志覆盖无线连接的开始。上面两项不能写成“快了几秒” |
 | USB 建链提速 | 没有做 |
-| C1（音频控制端口观测） | 已提交。独立审查的两项 P2 已处理：原始行补上流标识、本地端口和来源（主题 “diag: say which stream read a control packet, on which port and from whom”）；软件估算与声学出声的措辞已更正 |
+| C1（音频控制端口观测） | 已提交。独立审查的两项 P2 已处理并经复审关闭：原始行补上流标识、本地端口和来源（主题 “diag: say which stream read a control packet, on which port and from whom”）；软件估算与声学出声的措辞已更正 |
 | 音画同步的根因和修复 | 没有定位，没有修。方向取决于 C1 在车上读到的数值，见 90-evidence 的读法表 |
 | 53 身份 | 53 / `1.2.20-WIFILINK-AVDIAG`，recipe `scripts/geely-wifilink-avdiag-53.init.gradle`（原暂定名 AVTIMELINE 已改）。52 的 recipe 和包不动。是否构建由 Windows 决定 |
 
@@ -27,7 +27,7 @@
 
 仍需实车确认的：W1/W2 之后的实际连接和重连时间；W2 的那次查询在本车是否真的发生、占多久；控制端口上是否有时间宣告及其格式；任何音画同步修复的实际效果。
 
-待独立审查：本轮四个产品提交（W1 两次、W2、C1 审查修改）还没有经过独立审查；W1 的第二次提交是对协调方协议意见的回应，需要复审确认。
+独立审查的状态：W1 的第一次提交已审，结论是一项 P2（goodbye 间隔必须恢复 1 秒），第二次提交已按此修正，测试也按审查要求拆成“逐轮节奏”和“尾部等待”两部分（主题 “test: check each goodbye round's spacing, not just the total”）；修正后的提交正在复审，结论还没有收到，其中用 `join` 代替审查建议的 20 毫秒轮询这一点需要复审确认；在此之前不能说全部审查通过。W2 已审，没有 P1/P2/P3。C1 的两项 P2 经复审关闭，复审给出的一项不阻断的 P3（关闭后的在途日志端口号读到 -1）已改（主题 “diag: read the control port number once, while the socket is still bound”），这个小改动本身还没有复审。
 
 # 52 续接（2026-12-09，原生 Mac Fable；52 候选的记录）
 

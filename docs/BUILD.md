@@ -2,9 +2,9 @@
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
-## 54 / 1.2.21-WIFISTART 源码候选（未构建，未装车）
+## 54 / 1.2.21-WIFISTART 测试包（已构建，未装车）
 
-54 的版本身份由 `scripts/geely-wifistart-54.init.gradle` 固定：versionCode 54，versionName `1.2.21-WIFISTART`。它在 53 之上只改一处：新创建的接口 mDNS 响应器按协议节奏探测（在 `vendor/jmdns`，改动清单见该目录的 README）。开发主机上响应器由创建后约 5.0 秒提前到约 2.7 秒可以应答；车上的连接时间没有测，不含音画同步修复。内容和边界见[12 月 10 日变更记录](CHANGES-20261210.md)。52、53 的 recipe 和已发布的包不变。M5 只做了主机测试、Lint 和清单核对，没有组装 APK；构建、验包和分发由 Windows 完成。命令与 53 相同，只换 init 脚本：
+54 的版本身份由 `scripts/geely-wifistart-54.init.gradle` 固定：versionCode 54，versionName `1.2.21-WIFISTART`。它在53之上加快未遇到冲突、未恢复的新mDNS实例探测，改动和边界见 `vendor/jmdns/README.md`。M5完成代码、测试和本地提交，Windows完成全量测试、Lint、实际APK验包、独立审查和OSS分发；完整身份见[54发布记录](RELEASE-54-20261210.md)。主机上的服务发现提速不等于车上整次连接的收益，不含音画同步修复。52、53的recipe和已发布包保留。复现命令：
 
 ```powershell
 .\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-wifistart-54.init.gradle --console=plain

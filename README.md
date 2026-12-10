@@ -8,9 +8,9 @@ DiPlay 让星越 2019 款原厂 8600 车机（Android 4.3 / API18）使用 USB �
 
 车上是 **52 / `1.2.19-NATIVEFIX`**。12月10日用户确认无线画面、声音、触控与持续地图操作正常；iPhone抖音画面配车内声音仍明显声音晚，音画同步未解决。
 
-**53 / `1.2.20-WIFILINK-AVDIAG` 已构建、验包并上传 OSS，未装车。** [下载53测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-53-WIFILINK-AVDIAG-20261210-e1b45720199d.apk)，完整身份与验证范围见[53发布记录](docs/RELEASE-53-20261210.md)。它减少无线建链中的无用反向DNS查询与重连清理的尾等待，同时增加音频时间线定位日志；实车提速幅度尚未测量。
+**54 / `1.2.21-WIFISTART` 已完成构建、验包和独立审查，已推送开发分支并上传 OSS，未装车。** [下载54测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-54-WIFISTART-20261210-0368f045616d.apk)，身份和验证范围见[54发布记录](docs/RELEASE-54-20261210.md)。新响应器首次探测更早开始；Windows单机真实查询首次应答由约5.2秒降至约2.8秒，车上整次连接能省多少尚未测。音画部分沿用53的诊断，不含抖音延迟修复。
 
-**54 / `1.2.21-WIFISTART` 是源码候选，未构建、未装车。** 它在 53 之上让新创建的 mDNS 响应器按协议节奏探测：开发主机上响应器由创建后约 5.0 秒提前到约 2.7 秒可以应答。这段等待在车上是否和蓝牙、手机入网重叠没有数据，实车连接时间没有测；不含音画同步修复。见[12 月 10 日变更记录](docs/CHANGES-20261210.md)和[构建说明](docs/BUILD.md)。
+**53 / `1.2.20-WIFILINK-AVDIAG` 已构建、验包并上传 OSS，未装车。** [下载53测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-53-WIFILINK-AVDIAG-20261210-e1b45720199d.apk)，完整身份与验证范围见[53发布记录](docs/RELEASE-53-20261210.md)。它减少无线建链中的无用反向DNS查询与重连清理的尾等待，同时增加音频时间线定位日志；实车提速幅度尚未测量。
 
 以下先保留12月9日的历史记录。
 

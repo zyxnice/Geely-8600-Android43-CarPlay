@@ -188,6 +188,8 @@ class AudioStream(
 
     private fun runControl(socket: DatagramSocket) {
         val buffer = ByteArray(DATAGRAM_BYTES)
+        // Read once while bound: a closed socket reports -1, and a line can still be written after close.
+        val localControlPort = socket.localPort
         while (!closed.get()) {
             val packet = DatagramPacket(buffer, buffer.size)
             try {
@@ -202,7 +204,7 @@ class AudioStream(
                 onDiagnostic(
                     "Audio control type=$streamType audioStream=$diagnosticSequence" +
                         (if (diagnosticIdentity.isEmpty()) "" else " $diagnosticIdentity") +
-                        " localControlPort=${socket.localPort} " +
+                        " localControlPort=$localControlPort " +
                         "from=${packet.address?.hostAddress ?: "unknown"}:${packet.port} $line",
                 )
             }

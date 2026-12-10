@@ -108,7 +108,7 @@ class AudioControlPacketsTest {
             while (stream.controlPackets().packets < 3 && System.nanoTime() < deadline) Thread.sleep(10)
             assertEquals(3, stream.controlPackets().packets)
             assertEquals(4242L, stream.controlPackets().latest!!.rtpSample)
-            val shown = diagnostics.filter { it.startsWith("Audio control type=102 event=control_packet ") }
+            val shown = diagnostics.filter { it.startsWith("Audio control type=102 audioStream=") && it.contains(" event=control_packet ") }
             assertEquals(3, shown.size)
             assertTrue(shown.last(), shown.last().contains(" payloadType=212 seen=1 bytes=20 ") &&
                 shown.last().contains(" announcedRtpSample=4242 "))

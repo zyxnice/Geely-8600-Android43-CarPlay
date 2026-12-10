@@ -71,18 +71,19 @@ class DiagnosticRedactorTest {
     }
     @Test fun controlPortPacketBytesStayOutOfReportsWhileTheTimelineFiguresSurvive() {
         // Raw bytes of what the phone sent to an audio control port: logcat only.
-        assertNull(DiagnosticRedactor.redact("Audio control type=102 event=control_packet payloadType=212 seen=1 bytes=20 " +
+        assertNull(DiagnosticRedactor.redact("Audio control type=102 audioStream=7 audioType=media streamConnectionID=10407024132439559473 " +
+            "localControlPort=51234 from=192.168.43.20:6001 event=control_packet payloadType=212 seen=1 bytes=20 " +
             "receivedAtNs=77 headHex=90d40007000003e8 announcedRtpSample=1000 announcedPhoneNs=1000000000 announcedSecondRtpSample=3000"))
         // The 52 feedback line as recorded on the vehicle, followed by the figures derived from an announcement.
         val line = "AAC: stream=e67fe9aac6 event=feedback_timing sampledAtNs=992664662785 rate=48000 firstRtpSample=0 " +
             "feedbackRtpSample=80896 negotiatedLatencyMs=1000 legacyRtpSample=80462 feedbackSource=playback_head " +
             "playbackHeadFrames=87552 streamConnectionID=10407024132439559473 latestReceivedRtpSample=112640 " +
             "rxAheadOfFeedbackMs=661 legacyAheadOfFeedbackMs=-9 outputLatencyFrames=7680 outputLatency=platform:160ms " +
-            "controlPackets=12 timeAnnouncements=9 announcedAheadOfFeedbackMs=1012 announcedSecondAheadMs=1000 " +
+            "audioStream=2147483647 controlPackets=12 timeAnnouncements=9 announcedAheadOfFeedbackMs=1012 announcedSecondAheadMs=1000 " +
             "phoneClock=synced phoneClockRttUs=1500 announcedRxLagUs=2000 announcedAgeMs=498 " +
             "announcedRtpSample=4294967295 announcedPhoneNs=4294967295999999999 announcedSecondRtpSample=4294967295"
         val kept = DiagnosticRedactor.redact(line)!!
-        assertTrue(kept, kept.contains(" timeAnnouncements=9 announcedAheadOfFeedbackMs=1012 announcedSecondAheadMs=1000 phoneClock=synced "))
+        assertTrue(kept, kept.contains(" audioStream=2147483647 controlPackets=12 timeAnnouncements=9 announcedAheadOfFeedbackMs=1012 announcedSecondAheadMs=1000 phoneClock=synced "))
     }
     @Test fun stateTransitionsSurviveWithoutAddressesOrIdentifiers() {
         val line = DiagnosticRedactor.redact("connected peer=C0:A6:00:29:58:0A ip=192.168.31.71 id=0123456789abcdef0123456789abcdef ipv6=fe80::1234:5678:abcd:9%p2p0")!!

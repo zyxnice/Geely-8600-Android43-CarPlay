@@ -81,6 +81,8 @@ class CarPlayMediaEngine(
         @Volatile var latestReceivedRtpSample: Long = -1L,
         /** What the phone sent to this stream's control port; read for the diagnostic line only. */
         @Volatile var controlPackets: (() -> AudioControlPackets.Snapshot)? = null,
+        /** The stream instance's key, the same one its raw control-packet lines carry. */
+        @Volatile var audioStream: Int = 0,
     )
 
     private data class AudioStart(
@@ -207,7 +209,11 @@ class CarPlayMediaEngine(
 
         val capture = audioCaptureDirectory?.let { AudioPacketCapture(it, type, provider = audioCaptureOutputProvider, audioType = audioType) }
         if (capture != null) audioCaptures[streamKey] = capture
-        val audio = AudioStream(key, type, session::logDebug, session.mediaPerformance)
+        val audio = AudioStream(
+            key, type, session::logDebug, session.mediaPerformance,
+            diagnosticIdentity = "audioType=$audioType streamConnectionID=${unsignedPlistDecimal(connectionId ?: 0L)}",
+        )
+        meta.audioStream = audio.diagnosticSequence
         val (dataPort, controlPort) = audio.listen(
             object : AudioStream.Listener {
                 override fun onStarted(firstSample: Int) {
@@ -414,7 +420,8 @@ class CarPlayMediaEngine(
                         (position?.let { " outputLatencyFrames=${it.outputLatencyFrames} outputLatency=${it.outputLatencyNote}" } ?: "") +
                         // What the phone announced for this stream and how far the report is from it.
                         (meta.controlPackets?.let {
-                            AudioControlPackets.describe(it(), sampleTime, meta.format.sampleRate, nowNs, session.phoneClock())
+                            " audioStream=${meta.audioStream}" +
+                                AudioControlPackets.describe(it(), sampleTime, meta.format.sampleRate, nowNs, session.phoneClock())
                         } ?: "")
                     Log.i("DiPlay-AAC", line)
                     if (playbackPosition != null) sink.onAudioFeedbackDiagnostic(line)

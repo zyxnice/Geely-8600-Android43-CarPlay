@@ -93,7 +93,7 @@ class CarPlayAudioTimelineTest {
             fixture.position = AudioPlaybackPosition(52_000L, 59_680L, System.nanoTime(), "timeline-test", 7680, "platform:160ms")
             fixture.feedbackEntry()
             val line = fixture.diagnostics.last()
-            assertTrue(line, line.endsWith(" outputLatencyFrames=7680 outputLatency=platform:160ms controlPackets=0 timeAnnouncements=0"))
+            assertTrue(line, Regex(" outputLatencyFrames=7680 outputLatency=platform:160ms audioStream=\\d+ controlPackets=0 timeAnnouncements=0$").containsMatchIn(line))
         } finally {
             fixture.close()
         }

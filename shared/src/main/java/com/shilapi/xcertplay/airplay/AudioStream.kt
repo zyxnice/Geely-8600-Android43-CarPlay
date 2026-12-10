@@ -31,6 +31,8 @@ class AudioStream(
     private val streamType: Int = -1,
     private val onDiagnostic: (String) -> Unit = {},
     performance: com.shilapi.xcertplay.compat.GeelyMediaOptions = com.shilapi.xcertplay.compat.GeelyMediaOptions(),
+    /** Written into this stream's control-packet lines so they can be tied to its feedback lines. */
+    private val diagnosticIdentity: String = "",
 ) : Closeable {
     interface Listener {
         fun onStarted(firstSample: Int) {}
@@ -53,6 +55,8 @@ class AudioStream(
     private var dataThread: Thread? = null
     private var controlThread: Thread? = null
     private val controlPackets = AudioControlPackets()
+    /** Never reused in this process: a replacement stream and its predecessor differ in every line. */
+    internal val diagnosticSequence: Int = SEQUENCE.incrementAndGet()
     private var started = false
 
     fun listen(listener: Listener): Pair<Int, Int> {
@@ -192,8 +196,15 @@ class AudioStream(
                 if (closed.get()) return else continue
             }
             // Observed only. The first packets of each kind go to the log so the layout can be checked.
+            // Any sender can reach this port and nothing is filtered, so the line names the stream
+            // instance that read the packet, the port it read it on and where it came from.
             controlPackets.onDatagram(buffer, packet.length, System.nanoTime())?.let { line ->
-                onDiagnostic("Audio control type=$streamType $line")
+                onDiagnostic(
+                    "Audio control type=$streamType audioStream=$diagnosticSequence" +
+                        (if (diagnosticIdentity.isEmpty()) "" else " $diagnosticIdentity") +
+                        " localControlPort=${socket.localPort} " +
+                        "from=${packet.address?.hostAddress ?: "unknown"}:${packet.port} $line",
+                )
             }
         }
     }
@@ -214,6 +225,7 @@ class AudioStream(
         joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
 
     private companion object {
+        val SEQUENCE = AtomicInteger()
         const val TAG = "xcertplay-usb"
         const val DATAGRAM_BYTES = 4_096
         const val AUDIO_RECEIVE_BUFFER_BYTES = 512 * 1024

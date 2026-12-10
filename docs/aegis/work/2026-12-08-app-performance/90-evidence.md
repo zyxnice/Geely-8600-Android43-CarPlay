@@ -798,3 +798,8 @@ W1 最终版和 W2 之后：shared 的 `network`、`orchestration`、`transport`
 - 53 的 recipe 只核对了清单：`:mobile:processGeelyUsbManifest --init-script scripts/geely-wifilink-avdiag-53.init.gradle` 得到 versionCode 53、versionName `1.2.20-WIFILINK-AVDIAG`。没有组装 APK。
 
 这些是主机结果。API 18 上的运行、DEX、签名和原生库的门禁由 Windows 构建时检查；本轮没有改动原生库、资源和签名相关文件。
+
+
+## Windows53交付（2026-12-10）
+
+固定M5最终源51cdea5（产品e93d72c）已由Windows构建验包：shared1037/common594零失败、47跳过，Lint0错误6警告。实际APK e1b45720199d，源码已推送开发分支、APK已上传OSS，匿名完整下载校验一致。产品独审无未关闭P1/P2，W1 watcher测试精度限制保留；C1仍仅诊断。完整身份、验证和待实车范围见[53发布记录](../../../RELEASE-53-20261210.md)。后续只改交付文档与recipe注释，执行体未变；53未装车，实车仍52。

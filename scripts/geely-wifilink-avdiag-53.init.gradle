@@ -1,6 +1,6 @@
 // Candidate 53 / 1.2.20-WIFILINK-AVDIAG: 52 plus
-//   - two waits removed from the wireless link's mDNS responder: a dead second at the end of every
-//     teardown close (retry/reconnect, not a cold first connection) and a reverse lookup at bring-up;
+//   - remove an unnecessary reverse lookup at bring-up and avoid the unnotified tail wait when
+//     teardown finds its listener still alive (retry/reconnect, not a cold first connection);
 //   - reading the phone's audio control-port packets for the log.
 // No lip-sync fix is in it, and no on-vehicle connection time has been measured for it.
 // The 52 artifact and its recipe stay as they are.

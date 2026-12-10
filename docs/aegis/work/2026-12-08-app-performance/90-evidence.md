@@ -803,3 +803,78 @@ W1 最终版和 W2 之后：shared 的 `network`、`orchestration`、`transport`
 ## Windows53交付（2026-12-10）
 
 固定M5最终源51cdea5（产品e93d72c）已由Windows构建验包：shared1037/common594零失败、47跳过，Lint0错误6警告。实际APK e1b45720199d，源码已推送开发分支、APK已上传OSS，匿名完整下载校验一致。产品独审无未关闭P1/P2，W1 watcher测试精度限制保留；C1仍仅诊断。完整身份、验证和待实车范围见[53发布记录](../../../RELEASE-53-20261210.md)。后续只改交付文档与recipe注释，执行体未变；53未装车，实车仍52。
+
+
+## 12 月 10 日（三）：54，新建 mDNS 响应器的探测节奏（M5，主机取证）
+
+起点 `892f2eb`。原件都在任务目录的 `output/slice-w3/`（下文只写文件名），完整回归在 `output/final-54-20261210/`。
+
+### 修改前看到的
+
+`CarPlayBonjour.start` 在蓝牙连接之前创建接口响应器并注册 AirPlay 服务，然后立即返回。响应器要先探测三次、再宣告两次，才会应答自己的名字（库里应答的门是"已宣告"）。
+
+- 协议（RFC 6762 §8.1、§8.3，原文 `refs/rfc6762.txt`）：首次探测前随机等 0–250 ms，探测间隔 250 ms，最后一次探测后 250 ms 内仍须服从冲突，之后宣告至少两次、相隔至少 1 秒。
+- 库（`Prober.start`，与官方 3.6.3 源码逐字相同，`refs/jmdns-upstream/`）：只有主机"已宣告"时才用上面的节奏，否则首次延迟和间隔都是 1 秒。刚创建的实例同样"未宣告"。
+- 真实报文（`wire-baseline.log`，在本机真实 IPv4 组播出口上抓到）：探测 1030/2029/3034 ms，宣告 4038/5047 ms；每 100 ms 发一次的查询到 5068 ms 才第一次得到应答。关闭时 goodbye 在 6599/7603/8613 ms，三轮各隔约 1 秒。
+
+### 第一版、独立审查的 P2、修正
+
+第一版（未提交，补丁 `first-candidate-implementation.patch`，SHA-256 `fd432c1e…dce0a`，与审查固定的快照一致）给实例加"尚未争用"标志，在 `handleQuery`/`handleResponse` 末尾和 `__recover` 里置否。线上时间线 `wire-after.log`：探测 142/398/653 ms，宣告 1665/2674 ms。
+
+独立审查（`inputs/review54-owner-p2-20261210`）给出反例：冲突分支先回退状态、放掉 owner，标志在 `ioLock`/`startResponder` 之后才写；其间另一线程注册服务启动的探测任务可以认领被放掉的主机并读到"尚未争用"。探针在第一版上得到 73/150/166 ms、周期 250，在 `892f2eb` 上恒为 1000/1000。结论成立，是本轮引入的，不是上游已有的。
+
+修正：标志改在 `DNSStatefulObject.DefaultImplementation.revertState()` 里、回退状态并放掉 owner 之前写；库里只有四个冲突分支调用这个方法，冲突分支返回"有冲突"时必定已经调用过它。外层两处事后调用删除。`recover()` 的标记提前到 `cancelState()` 之前。标志只会由真变假。没有新线程、没有第二条快路径，`CarPlayController` 未动。
+
+### 同一组入库测试在三份代码上的结果
+
+`InterfaceMdnsStartupTest`（9 项）用库自己的构造入口创建真实响应器，套接字、定时器、状态机都是真的；`ObservedResponder` 只在库把报文交给套接字的那一刻记录时间，然后调用原方法。冲突和查询通过监听线程读到报文后调用的同一个入口送入，字节由测试自己拼，不经库的序列化。
+
+| 代码 | 结果 | 原件 |
+|---|---|---|
+| `892f2eb` | 3 项失败：新实例探测 1009/2017/3019 ms、宣告 4029/5037 ms；查询 5110 ms 才得到应答；第 9 个探测任务也等了 1 秒 | `startup-red-baseline-892f2eb.log`、`xml-startup-red-baseline-892f2eb/` |
+| 第一版 | 2 项失败，就是审查的交错：查询路径上注册后 244 ms 就探测改名后的主机；应答路径上 26 ms 就探测改名后的服务 | `startup-on-first-candidate.log`、`xml-startup-on-first-candidate/` |
+| 修正后 | 9 项通过 | `startup-green.log`、`xml-startup-green/` |
+
+修正后一次运行的数值：新实例主机探测 134/386/645 ms、宣告 1653/2657 ms，服务探测在注册后 86/342/599 ms、宣告 1610/2613 ms；真实 UDP 套接字在 2741 ms 收到对浏览查询的定向应答，且四次宣告全部发出之后才有应答；主机名被否认后 1010 ms 才重新探测，再隔 1002 ms；两条交错用例里改名后的主机和服务都在注册 1 秒后才探测；`recover()` 后 goodbye 三轮各隔约 1 秒，其后 1012 ms 探测，再隔 1011 ms；已宣告实例新加服务在注册后 157/408/665 ms 探测（上游原有的快分支，`892f2eb` 上同样通过）；5 秒内第 9 个探测任务按快节奏、第 10 个等 1 秒。
+
+另外三项核对：
+
+- 审查的探针 `OwnerRaceProbe.java`（SHA-256 `c30d2f5c…f9f`，未改）用修正后的类编译并连跑三次，都是 `delay=1000 period=1000`（`owner-race/fixed-owner-race.log`）。本机是 JDK 25 和 slf4j-api 1.7.36，审查用的是 JDK 17 和 1.7.30。
+- 变异核对：临时让标记失效，冲突、两条交错、恢复共 4 项失败（`startup-mutation-no-mark.log`），随后按哈希恢复。
+- 真实报文上的冲突（`wire-after-conflict.log`，第一版代码、单线程路径）：115 ms 送入否认应答后主机改名，重新探测在 1128/2131/3138 ms，宣告 4142 ms。
+
+受影响回归（`affected-regression.log`）：shared 的 network、orchestration、transport 三个包 61 个类 308 项，common 的 `CarPlayCloseGateTest`、`UncleanTeardownDeadEndReproTest`、`HostRevealReevaluationTest`、`WirelessDisconnectReportTest` 共 29 项，0 失败，shared 跳过 1 项。
+
+### 结论的等级
+
+- 已由主机测试和本机真实报文证明：新建响应器从创建到第二次宣告由约 5.0 秒变为约 2.7 秒；最后一次探测到第一次宣告仍约 1 秒，两次宣告仍相隔约 1 秒；冲突后、恢复后、第 10 个探测任务起仍是 1 秒节奏；goodbye 未变。
+- 没有证明、不得写成结论：车上一次连接快了多少。响应器在蓝牙之前创建，这段等待可能和蓝牙、iAP2、手机入网重叠；重叠多少没有任何现场数据。不能写"冷启动省了 X 秒"。
+- 探针里从临时端口发出的普通查询没有收到单播应答（`firstReplyMs=-1`）。这不是故障：监听线程只对带"请直接回复"位的问题按来源地址回复，其余一律组播回复，抓包端也确实看到了组播应答。入库的查询测试用的是带该位的问题和真实套接字。
+
+### 主机测试会把报文发到开发机所在网络
+
+回环上的抓包一直收不到库发出的报文，加入真实网卡后才收到，来源是本机局域网地址。原因是这台 macOS 上 Java 的双栈套接字不按设定的回环网卡发 IPv4 组播，而走默认组播路由。以 `-Djava.net.preferIPv4Stack=true` 重跑同一探针，报文全部留在回环上（`wire-explore-ipv4stack.log`）。
+
+也就是说 53 的 `InterfaceMdnsShutdownTest`、`InterfaceMdnsHostNameLookupTest` 以及本轮的测试和探针，都在这台开发机的局域网上发出过少量 mDNS 报文；53 的关闭测试用的还是 `_airplay._tcp` 类型、名字 `shutdown-test`、地址 127.0.0.1，注释里却写着"不向真实网络发送"。本轮把服务类型换成 `_diplay-test._tcp`、更正了注释。没有为此改测试 JVM 的参数：那会影响两个模块的全部测试，Windows 上的行为也没有核对过。Windows 构建机上是否外发没有查。
+
+### 没有改的
+
+- `DNSConstants` 的所有间隔、`Announcer`、`Canceler`、应答门、53 的关闭等待。
+- 热点就绪、服务挂接、蓝牙、iAP2、首帧路径、各超时和重试：没有现场时间线，不动。
+- 上游已有的三处与协议不完全一致的行为，见 `vendor/jmdns/README.md` 同名一节。
+- 音画：仍只有 53 的诊断。
+
+### 需要父任务安排的现场读取（M5 不执行）
+
+目的只有一个：判断这段等待在车上是否落在关键路径上。应用进程启动后的第一次无线连接，读 logcat 标签 `DiPlay-H52-mDNS`（进程内只记前 12 个收、发报文）。在 52 或 53 上，若手机的第一个查询（`RX … response=false`）早于第二次宣告（发出的第 7–10 个 `TX … response=true` 附近），而应答要等到宣告之后才出现，54 才可能缩短这一段；若手机的第一个查询本来就晚于 5 秒，54 对这次连接没有可见效果。同一段日志配上"蓝牙已连接""首帧"两个时刻即可算出重叠。
+
+### 54 产品提交上的完整主机检查（M5）
+
+在产品提交 `7303ddb`（主题 "wifi: let a new mDNS responder probe at the protocol's pace"，其后只有文档和 recipe）上完整执行（`--rerun-tasks`，日志、XML 和 Lint 报告在 `output/final-54-20261210/`）：
+
+- `:shared:testDebugUnitTest`：183 个类 1046 项，0 失败、0 错误、4 跳过。比 53 多 1 个类 9 项，就是 `InterfaceMdnsStartupTest`。
+- `:common:testDebugUnitTest`：94 个类 594 项，0 失败、0 错误、36 跳过。
+- `:mobile:lintGeelyUsb`：0 错误、6 警告（与 52、53 相同）。
+- 54 的 recipe 只核对了清单：`:mobile:processGeelyUsbManifest --init-script scripts/geely-wifistart-54.init.gradle` 得到 versionCode 54、versionName `1.2.21-WIFISTART`（`output/slice-w3/recipe54-manifest.log`）。没有组装 APK。
+
+这些是主机结果，53 的结果不能外推到 54，54 的主机结果也不能外推到车上。API 18 上的运行、DEX、签名和原生库门禁由 Windows 构建时检查；本轮改的是 `vendor/jmdns` 的三个 Java 文件，只用了已有的语言和库特性，没有改原生库、资源和签名相关文件。修正后的最终差异还没有经过新的独立审查。

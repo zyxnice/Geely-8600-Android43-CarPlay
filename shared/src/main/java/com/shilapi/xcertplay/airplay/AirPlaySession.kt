@@ -114,6 +114,9 @@ class AirPlaySession(
 
     fun syncedNtp(): BigInteger = ntp.syncedNtp()
 
+    /** Whether the timing port has matched the phone's clock yet, and the mapping it uses. */
+    internal fun phoneClock(): com.shilapi.xcertplay.forensics.PhoneClockSnapshot = ntp.forensicSnapshot()
+
     internal fun logDebug(message: String) = debugLog(message)
 
     internal fun videoFrameRendered() {

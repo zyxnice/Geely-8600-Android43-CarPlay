@@ -79,6 +79,8 @@ class CarPlayMediaEngine(
         @Volatile var start: AudioStart? = null,
         @Volatile var nextFeedbackLogNs: Long = Long.MIN_VALUE,
         @Volatile var latestReceivedRtpSample: Long = -1L,
+        /** What the phone sent to this stream's control port; read for the diagnostic line only. */
+        @Volatile var controlPackets: (() -> AudioControlPackets.Snapshot)? = null,
     )
 
     private data class AudioStart(
@@ -236,6 +238,7 @@ class CarPlayMediaEngine(
                 }
             },
         )
+        meta.controlPackets = audio::controlPackets
         streams[streamKey] = audio
         audioMeta[streamKey] = meta
         return linkedMapOf(
@@ -408,7 +411,11 @@ class CarPlayMediaEngine(
                         "latestReceivedRtpSample=$latestReceived rxAheadOfFeedbackMs=$rxAheadMs " +
                         "legacyAheadOfFeedbackMs=$legacyAheadMs" +
                         // The reported sample trails the head by this much; the note names the source.
-                        (position?.let { " outputLatencyFrames=${it.outputLatencyFrames} outputLatency=${it.outputLatencyNote}" } ?: "")
+                        (position?.let { " outputLatencyFrames=${it.outputLatencyFrames} outputLatency=${it.outputLatencyNote}" } ?: "") +
+                        // What the phone announced for this stream and how far the report is from it.
+                        (meta.controlPackets?.let {
+                            AudioControlPackets.describe(it(), sampleTime, meta.format.sampleRate, nowNs, session.phoneClock())
+                        } ?: "")
                     Log.i("DiPlay-AAC", line)
                     if (playbackPosition != null) sink.onAudioFeedbackDiagnostic(line)
                 }

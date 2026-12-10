@@ -102,7 +102,7 @@ class CarPlayAudioStreamIsolationTest {
             assertEquals(9216L, feedbackEntry()["sampleTime"])
             assertTrue(feedbackDiagnostics.last(), feedbackDiagnostics.last().contains("feedbackRtpSample=9216 ") &&
                 feedbackDiagnostics.last().contains("playbackHeadFrames=9920 ") &&
-                feedbackDiagnostics.last().endsWith(" outputLatencyFrames=4800 outputLatency=platform:100ms"))
+                feedbackDiagnostics.last().endsWith(" outputLatencyFrames=4800 outputLatency=platform:100ms controlPackets=0 timeAnnouncements=0"))
         } finally {
             engine.onSessionClosed(session)
             session.close()

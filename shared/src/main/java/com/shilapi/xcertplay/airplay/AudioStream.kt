@@ -52,6 +52,7 @@ class AudioStream(
     private var controlSocket: DatagramSocket? = null
     private var dataThread: Thread? = null
     private var controlThread: Thread? = null
+    private val controlPackets = AudioControlPackets()
     private var started = false
 
     fun listen(listener: Listener): Pair<Int, Int> {
@@ -178,13 +179,21 @@ class AudioStream(
         } finally { stats.flush(ended = true) }
     }
 
+    /** What the phone has sent to this stream's control port so far; see [AudioControlPackets]. */
+    internal fun controlPackets(): AudioControlPackets.Snapshot = controlPackets.snapshot()
+
     private fun runControl(socket: DatagramSocket) {
         val buffer = ByteArray(DATAGRAM_BYTES)
         while (!closed.get()) {
+            val packet = DatagramPacket(buffer, buffer.size)
             try {
-                socket.receive(DatagramPacket(buffer, buffer.size))
+                socket.receive(packet)
             } catch (_: Exception) {
-                if (closed.get()) return
+                if (closed.get()) return else continue
+            }
+            // Observed only. The first packets of each kind go to the log so the layout can be checked.
+            controlPackets.onDatagram(buffer, packet.length, System.nanoTime())?.let { line ->
+                onDiagnostic("Audio control type=$streamType $line")
             }
         }
     }

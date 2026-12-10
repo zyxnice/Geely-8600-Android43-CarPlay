@@ -333,6 +333,13 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
      */
     private long _lastThrottleIncrement;
 
+    /**
+     * DiPlay local change: true until a conflict reverts the state of this instance's host or of one of
+     * its services, or the instance goes through recover(). It only ever changes from true to false.
+     * Prober reads it to tell the first probe by an instance nobody has contested from a re-probe.
+     */
+    private volatile boolean _neverContested = true;
+
     private final ExecutorService _executor = Executors.newSingleThreadExecutor(new NamedThreadFactory("JmDNS"));
 
     /**
@@ -1847,6 +1854,9 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
         synchronized (_recoverLock) {
             // Stop JmDNS
             // This protects against recursive calls
+            // DiPlay local change: probing after a recovery keeps upstream's slower pace. Marked before
+            // the state is cancelled, so no probe task started from here on can read it unmarked.
+            this.markContested();
             if (this.cancelState()) {
                 final String newThreadName = this.getName() + ".recover()";
                 logger.debug("{} thread {}", newThreadName, Thread.currentThread().getName());
@@ -2330,6 +2340,23 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 
     public void setThrottle(int throttle) {
         this._throttle = throttle;
+    }
+
+    /**
+     * DiPlay local change, see {@link javax.jmdns.impl.tasks.state.Prober#start(java.util.Timer)}.
+     *
+     * @return true while no conflict has reverted a state of this instance and it has not been through recover()
+     */
+    public boolean isNeverContested() {
+        return _neverContested;
+    }
+
+    /**
+     * DiPlay local change. Called by {@link DNSStatefulObject.DefaultImplementation#revertState()} before
+     * it releases a name, and by {@link #recover()} before it cancels the state.
+     */
+    void markContested() {
+        _neverContested = false;
     }
 
     public int getThrottle() {

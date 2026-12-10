@@ -13,10 +13,11 @@ java {
 // Android socket creation. See src/main/java/javax/jmdns/impl/JmDNSImpl.java:openMulticastSocket.
 //
 // See README.md for the full, enumerated list of modifications. Most are required for Android 4.3
-// (API 18) and leave behaviour as upstream; README.md "Timing and lookup changes" lists the ones that
-// do not: the wait for the listener thread in close(), and one skipped reverse lookup.
-// mDNS record parsing, service registration, probing/announcing/goodbye pacing, group selection,
-// joinGroup, TTL and error recovery are untouched.
+// (API 18) and leave behaviour as upstream; README.md "Timing and lookup changes" and "Probe pacing
+// of a new responder" list the ones that do not: the wait for the listener thread in close(), one
+// skipped reverse lookup, and the pace at which an instance that has met no conflict probes.
+// mDNS record parsing, service registration, announcing and goodbye pacing, the pace after a
+// conflict or a recovery, group selection, joinGroup, TTL and error recovery are untouched.
 dependencies {
     api libs.slf4j
 }

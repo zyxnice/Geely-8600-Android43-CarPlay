@@ -27,13 +27,15 @@ import org.junit.Test
  * tests bound the second part only, and check the first part round by round so that it cannot be
  * shortened to make a close faster.
  *
- * The responder runs on loopback with the calls CarPlayBonjour makes in interface mode. Both waits
- * are paced by the library, not by the radio. Nothing is sent to a real network.
+ * The responder is created on the loopback address with the calls CarPlayBonjour makes in interface
+ * mode, under test names and a test service type. Both waits are paced by the library, not by the
+ * radio. The messages are really sent, and on a host whose multicast route does not stay on loopback
+ * they go out on that host's network; see InterfaceMdnsStartupTest.
  */
 class InterfaceMdnsShutdownTest {
     @Test fun afterTheGoodbyeTheCloseReturnsWithoutWaitingOutAnotherSecond() {
         val responder = responderOnLoopback()
-        val service = airPlayService()
+        val service = testService()
         responder.registerService(service)
         Thread.sleep(300)
 
@@ -46,7 +48,7 @@ class InterfaceMdnsShutdownTest {
 
     @Test fun anAnnouncedResponderClosesTheSameWay() {
         val responder = responderOnLoopback()
-        val service = airPlayService()
+        val service = testService()
         responder.registerService(service)
         val deadline = System.nanoTime() + 10_000_000_000L
         while (!(service as ServiceInfoImpl).isAnnounced && System.nanoTime() < deadline) Thread.sleep(20)
@@ -143,7 +145,7 @@ class InterfaceMdnsShutdownTest {
             assumeNoException(error)
             throw error
         }
-        responder.addServiceListener("_carplay-ctrl._tcp.local.", object : ServiceListener {
+        responder.addServiceListener("_diplay-test-ctrl._tcp.local.", object : ServiceListener {
             override fun serviceAdded(event: ServiceEvent) = Unit
             override fun serviceRemoved(event: ServiceEvent) = Unit
             override fun serviceResolved(event: ServiceEvent) = Unit
@@ -151,9 +153,9 @@ class InterfaceMdnsShutdownTest {
         return responder
     }
 
-    private fun airPlayService(): ServiceInfo = ServiceInfo.create(
-        "_airplay._tcp.local.", "shutdown-test", 7000, 0, 0,
-        mapOf("deviceid" to "02:00:00:00:00:02", "features" to "0x44540380,0x61"),
+    private fun testService(): ServiceInfo = ServiceInfo.create(
+        "_diplay-test._tcp.local.", "shutdown-test", 7000, 0, 0,
+        mapOf("purpose" to "test"),
     )
 
     private companion object {

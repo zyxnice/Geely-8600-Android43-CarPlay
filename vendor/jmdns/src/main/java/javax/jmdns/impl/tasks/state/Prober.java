@@ -74,7 +74,17 @@ public class Prober extends DNSStateTask {
         }
         this.getDns().setLastThrottleIncrement(now);
 
-        if (this.getDns().isAnnounced() && this.getDns().getThrottle() < DNSConstants.PROBE_THROTTLE_COUNT) {
+        // DiPlay local change. Upstream probes at the protocol's pace (a random 0-250 ms, then 250 ms
+        // apart; RFC 6762 section 8.1) only once the host is announced, and otherwise waits
+        // PROBE_CONFLICT_INTERVAL before and between probes. "Not announced" is true after a conflict,
+        // which is what that interval is for, but it is just as true for an instance that has only
+        // just been created, so every fresh responder spent three seconds probing and could not
+        // answer for its service until about five seconds after creation. A fresh instance that has
+        // seen no conflict and no recovery now takes the protocol's pace as well. After a conflict or
+        // a recovery, and once the throttle count is reached, the slower pace applies as before.
+        final boolean firstAttempt = this.getDns().isAnnounced()
+                || (this.getDns().isNeverContested() && !this.getDns().isCanceling() && !this.getDns().isCanceled());
+        if (firstAttempt && this.getDns().getThrottle() < DNSConstants.PROBE_THROTTLE_COUNT) {
             timer.schedule(this, JmDNSImpl.getRandom().nextInt(1 + DNSConstants.PROBE_WAIT_INTERVAL), DNSConstants.PROBE_WAIT_INTERVAL);
         } else if (!this.getDns().isCanceling() && !this.getDns().isCanceled()) {
             timer.schedule(this, DNSConstants.PROBE_CONFLICT_INTERVAL, DNSConstants.PROBE_CONFLICT_INTERVAL);

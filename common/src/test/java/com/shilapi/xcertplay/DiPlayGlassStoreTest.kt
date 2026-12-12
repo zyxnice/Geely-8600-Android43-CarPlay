@@ -157,7 +157,7 @@ class DiPlayGlassStoreTest {
     @Test fun aFailedEnvironmentIsLatchedWhileACancelledOneIsNot() {
         val store = DiPlayGlassStore.shared(context)
         val view = View(context)
-        DiPlayGlassToken.probe = { _, stage -> if (stage == "pixels") error("decode failed") }
+        DiPlayGlassToken.probe = { _, stage -> if (stage == "decode") error("decode failed") }
         assertFalse(ready(store, view))
         val after = tasks
         repeat(3) { assertFalse(store.ensure(1920, 590, view)); idle() }
@@ -173,7 +173,7 @@ class DiPlayGlassStoreTest {
         val store = DiPlayGlassStore.shared(context)
         val view = View(context)
         val gate = Gate("blur", at = 400).apply { install() }   // inside the light blur, after decode/pixels
-        assertFalse(store.ensure(1920, 590, view))
+        assertFalse(store.ensure(1920, 591, view)) // nonstandard window keeps the eager cold build
         gate.awaitRunning()
         store.release()
         gate.resume()
@@ -193,17 +193,34 @@ class DiPlayGlassStoreTest {
         DiPlayGlassStore.executor = threaded
         val store = DiPlayGlassStore.shared(context)
         val gate = Gate("blur", at = 400).apply { install() }
-        assertFalse(store.ensure(1920, 590, null))
+        assertFalse(store.ensure(1920, 591, null))
         gate.awaitRunning()
-        assertFalse(store.ensure(1920, 720, null))   // queued behind the held 590 build
+        assertFalse(store.ensure(1920, 720, null))   // queued behind the held 591 build
         gate.resume()
         drain()
         assertEquals(true, gate.cancelledOnResume)
-        assertEquals("the 590 build stopped at once; the next checkpoint is the 720 build's decode",
+        assertEquals("the 591 build stopped at once; the next checkpoint is the 720 build's decode",
             "decode", gate.after.first())
         idle()
         assertTrue(store.ensure(1920, 720, null))
         assertEquals(720, store.envBitmap!!.height)
+    }
+
+    @Test fun releaseDuringAssetInflationStopsAtTheNextChunkWithoutFallback() {
+        val store = DiPlayGlassStore.shared(context)
+        val view = View(context)
+        assertTrue(ready(store, view))
+        DiPlayGlassStore.executor = threaded
+        val gate = Gate("asset", at = 2).apply { install() }
+        assertNull(store.glass("panel", 456, 104, 1432, 462, 32, view))
+        gate.awaitRunning()
+        store.release("home hidden")
+        gate.resume()
+        drain()
+        assertEquals(true, gate.cancelledOnResume)
+        assertTrue(gate.after.isEmpty())
+        assertTrue(shadowOf(Looper.getMainLooper()).isIdle)
+        assertFalse(store.ready)
     }
 
     @Test fun aGlassRenderStopsMidwayWhenReleasedAndTheNextGenerationMatchesTheKit() {
@@ -291,7 +308,7 @@ class DiPlayGlassStoreTest {
         val store = a.store
         DiPlayGlassStore.executor = threaded
         val gate = Gate("blur", at = 400).apply { install() }
-        assertFalse(store.ensure(1920, 590, b))   // b attached last: it owns the size
+        assertFalse(store.ensure(1920, 591, b))   // b attached last: it owns the size
         gate.awaitRunning()
         a.visibility = View.GONE                   // a's panel hidden (projection revealed in that window)
         a.visibility = View.VISIBLE
@@ -301,7 +318,7 @@ class DiPlayGlassStoreTest {
         drain(); idle()
         assertEquals(false, gate.cancelledOnResume)
         assertTrue("b's build ran on to its later stages", gate.after.contains("downsample"))
-        assertTrue("b's environment is ready", store.ensure(1920, 590, b))
+        assertTrue("b's environment is ready", store.ensure(1920, 591, b))
         assertEquals(submitted, tasks)
         DiPlayGlassToken.probe = null
         root.removeView(b)                         // b detaches: a is the visible owner now

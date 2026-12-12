@@ -40,7 +40,7 @@ class DiPlayGlassReuseTest {
 
     /** The Host home's surfaces at 590 (variant, x, y, w, h, radius), as laid out by the approved design. */
     private val home = listOf(
-        listOf("control", 768, 18, 384, 64, 32), listOf("control", 1666, 18, 222, 64, 32),
+        listOf("control", 768, 18, 384, 64, 32), listOf("control", 1698, 18, 190, 64, 32),
         listOf("tile", 32, 104, 400, 223, 32), listOf("tileOn", 32, 343, 400, 223, 32),
         listOf("panel", 456, 104, 1432, 462, 32),
     )
@@ -81,8 +81,10 @@ class DiPlayGlassReuseTest {
         val store = DiPlayGlassStore.shared(context)
         val view = View(context)
         val first = open(store, view)
-        assertTrue("the first open computes the levels", count("blur") > 0)
-        assertTrue("and every glass", count("render") > 0)
+        assertEquals("cold home must not build the blur pyramid", 0, count("blur"))
+        assertEquals("cold home must not render pixels", 0, count("render"))
+        assertEquals("precomputed pixels never go to the disk writer", 0L, store.pendingDiskBytes)
+        assertTrue(File(context.cacheDir, "diplay-glass").walk().none { it.isFile })
 
         for (cause in listOf("trim 20", "home hidden", "low memory")) {
             store.release(cause)

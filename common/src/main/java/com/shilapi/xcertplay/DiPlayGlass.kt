@@ -367,8 +367,10 @@ internal class DiPlayGlassStore private constructor(private val context: Context
         @Volatile var decodeMs = -1L
         @Volatile var levelsMs = -1L
         var hits = 0
+        var packaged = 0
         var misses = 0
         var batchLogged = false
+        var panelDrawn = false
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -444,8 +446,7 @@ internal class DiPlayGlassStore private constructor(private val context: Context
 
     /**
      * Returns the cached glass bitmap or schedules it (the view is invalidated when it is ready). The task
-     * first looks in the disk cache (ADR-0019); only a miss computes, building the epoch's levels first when
-     * the environment task skipped them because this size had cached glass.
+     * prefers exact precomputed assets, then the versioned disk cache. Only a miss needs blur levels.
      */
     fun glass(variant: String, x: Int, y: Int, w: Int, h: Int, radius: Int, requester: View): Bitmap? {
         if (!ensure(envW, envH, requester)) return null
@@ -457,14 +458,19 @@ internal class DiPlayGlassStore private constructor(private val context: Context
         val e = epoch
         val ew = envW
         val eh = envH
-        executor.execute {
+        val diskKey = "${ew}x$eh|$key"
+        val piece = DiPlayGlassAssets.pieces[diskKey]
+        val task = Runnable {
             // stale (released/resized while queued): no work, and a dropped epoch no longer holds its environment
-            if (e.token.cancelled || !e.published) return@execute
-            val diskKey = "${ew}x$eh|$key"
-            val cached = if (w > 0 && h > 0) disk?.read(ew, eh, diskKey, w, h) else null
-            if (e.token.cancelled) return@execute
+            if (e.token.cancelled || !e.published) return@Runnable
             var computed: IntArray? = null
+            var packaged = false
             val result = runCatching {
+                val asset = piece?.let { readAsset(it, e.token) }
+                packaged = asset != null
+                e.token.check("lookup")
+                val cached = asset ?: if (w > 0 && h > 0) disk?.read(ew, eh, diskKey, w, h) else null
+                e.token.check("lookup")
                 val px = cached ?: run {
                     val built = e.env ?: buildLevels(e, ew, eh)
                     DiPlayGlassKit.render(built, x.toFloat(), y.toFloat(), w, h, radius.toFloat(), variant, e.token)
@@ -473,18 +479,43 @@ internal class DiPlayGlassStore private constructor(private val context: Context
                 e.token.check("bitmap")
                 Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
             }
-            if (result.exceptionOrNull() is CancellationException) return@execute
+            if (result.exceptionOrNull() is CancellationException) return@Runnable
             result.exceptionOrNull()?.let { Log.w(TAG, "Glass render failed for $variant", it) }
             val px = computed
             main.post {
-                val published = finish(e.token, key, result.getOrNull(), e, hit = cached != null)
+                val published = finish(e.token, key, result.getOrNull(), e, hit = px == null, packaged = packaged)
                 // Persist only what the main thread has just published to the current epoch, through the bounded
                 // write owner (held pixel bytes capped, dropped on overflow, cancelled with the epoch's token): a
                 // write never runs ahead of the visible generation and never outlives a release or resize.
                 if (published && px != null) writer?.offer(e.token, ew, eh, diskKey, w, h, px)
             }
         }
+        // The label-sized Home button can vary by font/locale. Queue its expensive fallback only
+        // after this draw has submitted all fixed surfaces, including the much larger main panel.
+        if (piece == null && variant == "control" && DiPlayGlassAssets.supports(ew, eh)) {
+            main.post { if (!e.token.cancelled) executor.execute(task) }
+        } else {
+            executor.execute(task)
+        }
         return null
+    }
+
+    private fun readAsset(piece: DiPlayGlassAssets.Piece, token: DiPlayGlassToken): IntArray? {
+        return try {
+            context.assets.open(piece.path).use { DiPlayGlassAssets.read(piece, it, token) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "Precomputed glass rejected for ${piece.key}, using fallback", error)
+            null
+        }
+    }
+
+    /** First panel draw for this epoch, not the display compositor's presentation time. */
+    fun panelDrawn() {
+        if (epoch.panelDrawn) return
+        epoch.panelDrawn = true
+        Log.i(TAG, "glass ${envW}x$envH panel drawn in ${android.os.SystemClock.uptimeMillis() - epoch.startedAt} ms")
     }
 
     /** Warm path: the levels of [e] from its published raster, built once on the worker (cancellable). */
@@ -520,13 +551,13 @@ internal class DiPlayGlassStore private constructor(private val context: Context
     /** Pixel bytes held by queued/running cache writes (diagnostics / tests). */
     internal val pendingDiskBytes: Long get() = writer?.heldBytes ?: 0L
 
-    /** Environment task: decode the raster; build the levels only when no glass of this size is cached. */
+    /** Standard windows never warm the disk cache or compute levels before the first glass request. */
     private fun loadForEpoch(app: Context, w: Int, h: Int, e: Epoch): Pair<Bitmap, DiPlayGlassKit.Environment?> {
         val started = android.os.SystemClock.uptimeMillis()
         val bitmap = decodeRaster(app, w, h, e.token)
         e.decodeMs = android.os.SystemClock.uptimeMillis() - started
         try {
-            if (disk?.hasAny(w, h) == true) return bitmap to null   // warm: glass comes from the cache
+            if (DiPlayGlassAssets.supports(w, h) || disk?.hasAny(w, h) == true) return bitmap to null
             val levelsStarted = android.os.SystemClock.uptimeMillis()
             val built = DiPlayGlassKit.buildEnvironment(pixelsOf(bitmap, w, h, e.token), w, h, e.token)
             e.levelsMs = android.os.SystemClock.uptimeMillis() - levelsStarted
@@ -555,7 +586,10 @@ internal class DiPlayGlassStore private constructor(private val context: Context
     }
 
     /** Publishes a finished task on the main thread; true when [bitmap] became the current epoch's material. */
-    private fun finish(token: DiPlayGlassToken, key: String, bitmap: Bitmap?, e: Epoch? = null, hit: Boolean = false): Boolean {
+    private fun finish(
+        token: DiPlayGlassToken, key: String, bitmap: Bitmap?, e: Epoch? = null,
+        hit: Boolean = false, packaged: Boolean = false,
+    ): Boolean {
         if (token.cancelled) { bitmap?.recycle(); return false }   // stale: never published
         inFlight.remove(key)
         if (bitmap != null) {
@@ -566,12 +600,13 @@ internal class DiPlayGlassStore private constructor(private val context: Context
             failed += key   // latched: that surface keeps its fallback fill, no resubmission from onDraw
         }
         if (e != null && e === epoch) {
+            if (bitmap != null && packaged) e.packaged++
             if (bitmap != null) { if (hit) e.hits++ else e.misses++ }
             if (!e.batchLogged && inFlight.none { it.startsWith(GLASS) }) {
                 e.batchLogged = true
                 val levels = if (e.levelsMs >= 0) "${e.levelsMs} ms" else "skipped (cache)"
                 Log.i(TAG, "glass ${envW}x$envH first batch ready in ${android.os.SystemClock.uptimeMillis() - e.startedAt} ms: " +
-                    "decode ${e.decodeMs} ms, levels $levels, glass hit=${e.hits} miss=${e.misses}")
+                    "decode ${e.decodeMs} ms, levels $levels, glass hit=${e.hits} miss=${e.misses} packaged=${e.packaged}")
             }
         }
         wake(key)
@@ -1055,6 +1090,7 @@ internal class DiPlayGlassBackground(
             canvas.scale(b.width().toFloat() / glass.width, b.height().toFloat() / glass.height)
             canvas.drawBitmap(glass, 0f, 0f, bitmapPaint)
             canvas.restore()
+            if (variant == DiPlayGlassVariant.PANEL) shell?.store?.panelDrawn()
         } else {
             val solid = shell?.reduceTransparency == true
             fill.color = when {

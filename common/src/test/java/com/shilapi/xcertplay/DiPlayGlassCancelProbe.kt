@@ -80,11 +80,11 @@ class DiPlayGlassCancelProbe {
 
     @Test fun environmentBuildReleasedWhileRunning() {
         val t = System.nanoTime()
-        DiPlayGlassStore.loadEnvironment(context, 1920, 590)
+        DiPlayGlassStore.loadEnvironment(context, 1920, 591)
         val full = ms(t)
         val started = CountDownLatch(1)
         DiPlayGlassStore.executor = Executor { r -> pool.execute { started.countDown(); r.run() } }
-        DiPlayGlassStore.shared(context).ensure(1920, 590, View(context))
+        DiPlayGlassStore.shared(context).ensure(1920, 591, View(context))
         started.await()
         releaseWhileRunning("environment", "blurFixed", full)
     }

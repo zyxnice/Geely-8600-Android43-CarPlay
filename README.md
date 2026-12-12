@@ -14,6 +14,10 @@ DiPlay 让星越 2019 款原厂 8600 车机（Android 4.3 / API18）使用 USB �
 
 ![无线 CarPlay 实际投影的应用列表](docs/images/2026-12-09/carplay-apps.png)
 
+## 玻璃材质测试版 58 · 2026-12-12
+
+[58 / 1.2.25-GLASS](docs/RELEASE-58-20261212.md) 是基于 57 的本地测试包。固定布局的玻璃材质在电脑上预先生成，车机保留原有文字、控件、交互和阴影。非标准尺寸按原算法处理。最近实装仍为 54，58 的实车耗时和 CarPlay 连接回归待测。
+
 ## 无线连接测试版 57 · 2026-12-12
 
 [下载 57 / `1.2.24-WAKE`](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-57-WAKE-20261212-b558a6b28307.apk) · [发布记录](docs/RELEASE-57-20261212.md) · [车测清单](docs/TESTING.md)

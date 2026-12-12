@@ -1,0 +1,14 @@
+// 58 / 1.2.25-GLASS. Stage B, 57 wireless path, diagnostics on, no authentication assets.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.getByName('androidComponents')
+            ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                variant.outputs.each { out ->
+                    out.versionCode.set(58)
+                    out.versionName.set('1.2.25-GLASS')
+                }
+            }
+        }
+    }
+}

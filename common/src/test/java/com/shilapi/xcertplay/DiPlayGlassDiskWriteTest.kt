@@ -56,17 +56,18 @@ class DiPlayGlassDiskWriteTest {
     private fun entries() = cacheRoot.walkTopDown().filter { it.isFile && it.name.endsWith(".px") }.toList()
     private fun resumeDisk() { while (stalled.isNotEmpty()) stalled.removeAt(0).run() }
 
-    /** The 590 home's five glass surfaces (as DiPlayGlassReuseTest), computed and published. */
+    /** Same pixel budget as the 590 home. A nonstandard radius forces the dynamic disk path at both sizes. */
     private fun home(store: DiPlayGlassStore, view: View, h: Int = 590) {
+        val dynamicRadius = 31
         store.ensure(1920, h, view); idle()
         for ((v, r) in listOf("control" to intArrayOf(768, 18, 384, 64), "control" to intArrayOf(1666, 18, 222, 64),
                 "tile" to intArrayOf(32, 104, 400, 223), "tileOn" to intArrayOf(32, 343, 400, 223),
                 "panel" to intArrayOf(456, 104, 1432, 462))) {
-            store.glass(v, r[0], r[1], r[2], r[3], 32, view)
+            store.glass(v, r[0], r[1], r[2], r[3], dynamicRadius, view)
         }
         idle()
         assertNotNull("positive premise: the material was published",
-            store.glass("panel", 456, 104, 1432, 462, 32, view))
+            store.glass("panel", 456, 104, 1432, 462, dynamicRadius, view))
     }
 
     @Test fun aStalledDiskKeepsABoundedQueueAndReleasedEpochsWriteNothing() {
@@ -88,6 +89,7 @@ class DiPlayGlassDiskWriteTest {
         val store = DiPlayGlassStore.shared(context)
         val view = View(context)
         home(store, view)                     // 590 published, writes stalled
+        assertTrue("resize must cancel real writes", store.pendingDiskBytes > 0)
         home(store, view, h = 720)            // the owner resizes: the 590 epoch is dropped
         resumeDisk()
         val names = entries().map { it.name }

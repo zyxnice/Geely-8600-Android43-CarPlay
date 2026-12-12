@@ -89,6 +89,44 @@ class DiPlayGlassStoreCacheTest {
             w, h, Bitmap.Config.ARGB_8888)
     }
 
+    @Test fun bothStandardWindowsLoadExactBitmapsWithoutDiskOrRendering() {
+        val store = DiPlayGlassStore.shared(context)
+        val view = View(context)
+        for ((height, pieces) in DiPlayGlassAssets.pieces.values.groupBy { it.height }) {
+            val env = DiPlayGlassStore.loadEnvironment(context, 1920, height).second
+            work.clear()
+            open(store, view, height)
+            val loaded = pieces.map { glass(store, view, it.x, it.y, it.w, it.h, it.variant) }
+            assertEquals(0, count("blur") + count("render"))
+            assertTrue("read the packaged bytes", count("asset") >= pieces.size)
+            assertTrue("no disk cache needed", entries().isEmpty())
+            pieces.zip(loaded).forEach { (p, actual) ->
+                val expected = DiPlayGlassKit.render(env, p.x.toFloat(), p.y.toFloat(), p.w, p.h, 32f, p.variant)
+                assertTrue(p.key, actual.sameAs(Bitmap.createBitmap(expected, p.w, p.h, Bitmap.Config.ARGB_8888)))
+            }
+        }
+    }
+
+    @Test fun nonstandardHomeButtonCannotHoldUpThePanelOrSurviveRelease() {
+        val store = DiPlayGlassStore.shared(context)
+        val view = View(context)
+        open(store, view)
+        val queued = ArrayList<Runnable>()
+        DiPlayGlassStore.executor = Executor { queued += it }
+        assertNull(store.glass("control", 1697, 18, 191, 64, 32, view))
+        assertNull(store.glass("panel", 456, 104, 1432, 462, 32, view))
+        idle()
+        assertEquals(2, queued.size)
+        queued.first().run()
+        idle()
+        assertNotNull(store.glass("panel", 456, 104, 1432, 462, 32, view))
+        store.release("home hidden")
+        queued.last().run()
+        idle()
+        assertEquals(0, count("blur") + count("render"))
+        assertTrue(entries().isEmpty())
+    }
+
     @Test fun aMissInAWarmEpochBuildsTheLevelsOnceAndMatchesTheKit() {
         val store = DiPlayGlassStore.shared(context)
         val view = View(context)
@@ -168,9 +206,11 @@ class DiPlayGlassStoreCacheTest {
         val store = DiPlayGlassStore.shared(context)
         val view = View(context)
         open(store, view)
-        disk.forEach { it.run() }; disk.clear()            // the first-use sweep
+        assertTrue("standard decode leaves disk untouched", disk.isEmpty())
         val tasksBefore = workerTasks
         assertNull(store.glass("panel", 456, 104, 300, 120, 32, view))
+        disk.single().run() // first dynamic lookup schedules the sweep, before publication
+        disk.clear()
         assertEquals("one worker task for the glass, no write on the worker", tasksBefore + 1, workerTasks)
         assertTrue("computed but not yet published: nothing queued, nothing on disk", disk.isEmpty() && entries().isEmpty())
         idle()
@@ -188,7 +228,7 @@ class DiPlayGlassStoreCacheTest {
         assertEquals(1, entries().size)
     }
 
-    @Test fun anotherSizeIsNotWarmAndBuildsItsOwnLevels() {
+    @Test fun anotherStandardSizeDefersItsOwnLevelsUntilADynamicMiss() {
         val store = DiPlayGlassStore.shared(context)
         val view = View(context)
         open(store, view)
@@ -196,8 +236,9 @@ class DiPlayGlassStoreCacheTest {
         store.release("trim 20")
         work.clear()
         open(store, view, 720)
-        assertTrue("720 has no cached glass: the environment task builds its levels", count("blur") > 0)
+        assertEquals("720 has precomputed assets even on an empty disk", 0, count("blur"))
         val g = glass(store, view, 456, 122, 300, 120)
+        assertTrue("nonstandard rect needs its own levels", count("blur") > 0)
         assertTrue(g.sameAs(kit(456, 122, 300, 120, envH = 720)))
     }
 

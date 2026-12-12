@@ -196,12 +196,16 @@ class LegacyProducerBudgetTest {
         val trace = on.single { it.name == "frame_trace" }
         assertEquals(File(external, "frame-trace"), trace.paths.single())
         assertEquals(64L * 1024 * 1024 + 9 * block, trace.bound(block))
-        assertEquals("fallback path counted by actual size only", 0L, on.single { it.name == "frame_trace_fallback" }.bound(block))
+        // Independent review P1-FALLBACK (see FrameTraceFallbackBudgetTest): the writer can pick this
+        // directory for any later decoder, so it carries the same full promise, not an actual-only charge.
+        assertEquals(64L * 1024 * 1024 + 9 * block, on.single { it.name == "frame_trace_fallback" }.bound(block))
+        assertEquals("a disabled writer promises nothing in either directory", 0L, off.single { it.name == "frame_trace_fallback" }.bound(block))
         assertTrue(on.none { it.name == "audio_captures_session" })
         File(files, LegacyProducers.AUDIO_CAPTURE_MARKER).writeText("")
         val audio = LegacyProducers.of(files, external, frameTraceEnabled = true)
-        assertTrue(audio.single { it.name == "audio_captures" }.note.startsWith("ENABLED_UNBOUNDED"))
-        assertEquals(3 * (16L * 1024 * 1024 + block), audio.single { it.name == "audio_captures_session" }.bound(block))
+        assertEquals("actual_plus_per_setup_store_reservation", audio.single { it.name == "audio_captures" }.note)
+        assertTrue(audio.none { it.name == "audio_captures_session" })
+        assertEquals(0L, audio.single { it.name == "audio_captures" }.bound(block))
     }
 
     /** Worst-case wifi-disconnects record (all strings at their limits) stays within the 4 KiB per-record bound. */

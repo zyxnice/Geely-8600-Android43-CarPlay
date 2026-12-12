@@ -241,7 +241,7 @@ class DiPlayStartupTest {
         assertEquals(true, field(activity, "pendingAutoConnect"))
         controller.pause()
         var stops = 0
-        val stopAction: (() -> Unit) -> Unit = { completion -> stops++; completion() }
+        val stopAction: ((Boolean) -> Unit) -> Unit = { completion -> stops++; completion(true) }
         CarPlayBackgroundSession::class.java.getDeclaredField("stopAction")
             .apply { isAccessible = true }.set(CarPlayBackgroundSession, stopAction)
         CarPlayBackgroundSession.active = true
@@ -271,7 +271,7 @@ class DiPlayStartupTest {
     @Test fun existingSessionCanBeReopenedWithoutWaitingOrRestartingIt() {
         // Model the process-local session marker, not a live USB/Bluetooth transport.
         var stops = 0
-        val stopAction: (() -> Unit) -> Unit = { completion -> stops++; completion() }
+        val stopAction: ((Boolean) -> Unit) -> Unit = { completion -> stops++; completion(true) }
         CarPlayBackgroundSession::class.java.getDeclaredField("stopAction")
             .apply { isAccessible = true }.set(CarPlayBackgroundSession, stopAction)
         CarPlayBackgroundSession.active = true
@@ -297,8 +297,8 @@ class DiPlayStartupTest {
     }
 
     @Test fun switchingPairedPhonesWaitsForTheCurrentSessionToClose() {
-        var completedStop: (() -> Unit)? = null
-        val stopAction: (() -> Unit) -> Unit = { completedStop = it }
+        var completedStop: ((Boolean) -> Unit)? = null
+        val stopAction: ((Boolean) -> Unit) -> Unit = { completedStop = it }
         CarPlayBackgroundSession::class.java.getDeclaredField("stopAction")
             .apply { isAccessible = true }.set(CarPlayBackgroundSession, stopAction)
         CarPlayBackgroundSession::class.java.getDeclaredField("target").apply { isAccessible = true }
@@ -329,9 +329,47 @@ class DiPlayStartupTest {
         assertNoNavigation(activity)
 
         CarPlayBackgroundSession.clear()
-        requireNotNull(completedStop).invoke()
+        requireNotNull(completedStop).invoke(true)
         assertProjection(activity, wireless = true)
         assertEquals(replacement.address, DiPlayPreferences.phoneAddress(activity))
+    }
+
+    @Test fun failedCurrentSessionCloseDoesNotLaunchTheReplacementPhone() {
+        var completedStop: ((Boolean) -> Unit)? = null
+        val stopAction: ((Boolean) -> Unit) -> Unit = { completedStop = it }
+        CarPlayBackgroundSession::class.java.getDeclaredField("stopAction")
+            .apply { isAccessible = true }.set(CarPlayBackgroundSession, stopAction)
+        CarPlayBackgroundSession::class.java.getDeclaredField("target").apply { isAccessible = true }
+            .set(CarPlayBackgroundSession, CarPlayBackgroundSession.Target(true, "02:00:00:00:00:01", "Test iPhone"))
+        CarPlayBackgroundSession.active = true
+        val controller = createActivity()
+        val activity = controller.get()
+        completeAuthenticationSuccessfully(controller)
+
+        val adapter = activity.getSystemService(BluetoothManager::class.java).adapter
+        adapter.enable()
+        val current = adapter.getRemoteDevice("02:00:00:00:00:01")
+        val replacement = adapter.getRemoteDevice("02:00:00:00:00:02")
+        shadowOf(current).setName("Test iPhone")
+        shadowOf(replacement).setName("Other iPhone")
+        shadowOf(adapter).setBondedDevices(setOf(current, replacement))
+
+        // B: the connected home changes phones from the .phone-row (更换) instead of a 换一台 iPhone action.
+        val phoneRow = views(activity.window.decorView).filterIsInstance<DiPlayPhoneRow>().single()
+        assertTrue(phoneRow.isShown)
+        assertTrue(phoneRow.performClick())
+        val dialog = ShadowAlertDialog.getLatestAlertDialog()
+        val buttons = views(dialog.window!!.decorView).filterIsInstance<Button>().toList()
+        assertTrue(buttons.any { it.text.contains(activity.getString(R.string.diplay_phone_current)) })
+        buttons.single { it.text == activity.getString(R.string.diplay_switch_to_phone, "Other iPhone") }.performClick()
+        assertTrue(CarPlayBackgroundSession.isStopping())
+        assertTrue(text(activity, R.string.diplay_disconnecting).isShown)
+        assertNoNavigation(activity)
+
+        requireNotNull(completedStop).invoke(false)
+        assertNoNavigation(activity)
+        assertFalse(CarPlayBackgroundSession.isStopping())
+        assertTrue(CarPlayBackgroundSession.hasSession())
     }
 
     @Test fun switchPhoneExtraOpensTheHomePhonePickerAndIsConsumedOnce() {

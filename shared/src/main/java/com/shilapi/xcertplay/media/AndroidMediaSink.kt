@@ -320,6 +320,18 @@ internal class AudioFocusCoordinator(
 }
 
 /**
+ * Observes the main screen stream by epoch: every setup and every end of a main stream is a new epoch of
+ * the sink, and a picture is reported for the epoch whose decoder rendered it, once, and only while that
+ * epoch is still the current one. For timing; implementations must not block.
+ */
+interface MainStreamObserver {
+    /** A main stream was set up as [epoch]. Called on the thread that set it up, before its pictures. */
+    fun onMainStreamBegin(epoch: Int)
+    /** The first picture of [epoch] was released to the surface. Called on a decoder thread. */
+    fun onMainFirstPicture(epoch: Int, submittedNs: Long)
+}
+
+/**
  * Android rendering backend for the CarPlay media engine. Video frames are
  * decoded with MediaCodec onto a Surface; audio streams are decoded to PCM and
  * played through AudioTrack. Each audio stream keeps its own track and usage so
@@ -357,8 +369,23 @@ class AndroidMediaSink(
     private val onMediaAudioChanged: (Boolean) -> Unit = {},
     /** Same immutable local options as the controller's AirPlayConfig. */
     private val performance: com.shilapi.xcertplay.compat.GeelyMediaOptions = com.shilapi.xcertplay.compat.GeelyMediaOptions(),
+    /**
+     * Wireless AAC feedback reports the audible position (playback head less the platform's output latency).
+     * False reports the raw head as before; it exists for an on-vehicle comparison of the two.
+     */
+    private val audibleAudioFeedback: Boolean = true,
+    /**
+     * The main screen also shows the decoded picture just before the newest one of a dequeue pass while
+     * the display queue is estimated empty (see [VideoOutputPacing]). False shows only the newest, as
+     * before; it exists for an on-vehicle comparison of the two.
+     */
+    private val pacedVideoOutput: Boolean = true,
 ) : MediaSink {
     private val appContext = context?.applicationContext
+    private val mainDisplayPeriodNs: Long = if (!pacedVideoOutput) 0L else VideoOutputPacing.periodNs(runCatching {
+        @Suppress("DEPRECATION")
+        (appContext?.getSystemService(Context.WINDOW_SERVICE) as? android.view.WindowManager)?.defaultDisplay?.refreshRate
+    }.getOrNull())
     private val audioManager = appContext?.systemService(AudioManager::class.java, "audio")
     private val geelyAudio = if (geelyAudioRouting) GeelyAudioCapabilities.detect() else null
     private val audioFocusCoordinator = AudioFocusCoordinator(
@@ -389,19 +416,30 @@ class AndroidMediaSink(
     /** Retarget the readiness listener (e.g. when a new Activity adopts a running session). */
     fun setMainVideoReadyListener(listener: (() -> Unit)?) { mainVideoReadyListener = listener }
 
-    private fun bumpMainStreamEpoch() {
-        synchronized(mainReadyLock) { mainStreamEpoch++ }
-    }
+    @Volatile private var mainStreamObserver: MainStreamObserver? = null
+
+    /** Timing only. Belongs to the connection, not to an Activity: an adopting Activity leaves it alone. */
+    fun setMainStreamObserver(observer: MainStreamObserver?) { mainStreamObserver = observer }
+
+    /** The current main stream's epoch once it has rendered a picture, else null. Same test as [mainVideoReady]. */
+    fun readyMainStreamEpoch(): Int? = synchronized(mainReadyLock) { mainStreamEpoch.takeIf { mainReadyEpoch == it } }
+
+    private fun bumpMainStreamEpoch(): Int = synchronized(mainReadyLock) { ++mainStreamEpoch }
 
     /** Called from a main decoder on each real picture render, carrying the epoch current when that
      * decoder was created. Every main stream setup/end bumps the sink epoch AND drops the old decoder
      * (see [onScreenStreamActive]); a render whose epoch no longer matches the sink epoch is from a
      * superseded decoder and is rejected, so only the current stream's own render marks it ready, once. */
     private fun notifyMainPictureRendered(epoch: Int) {
-        val fire = synchronized(mainReadyLock) {
-            if (epoch == mainStreamEpoch && mainReadyEpoch != epoch) { mainReadyEpoch = epoch; true } else false
+        val submittedNs = synchronized(mainReadyLock) {
+            if (epoch != mainStreamEpoch || mainReadyEpoch == epoch) return
+            // Capture before publishing readiness. A view callback may run before the observer below.
+            val now = System.nanoTime()
+            mainReadyEpoch = epoch
+            now
         }
-        if (fire) mainVideoReadyListener?.invoke()
+        mainStreamObserver?.onMainFirstPicture(epoch, submittedNs)
+        mainVideoReadyListener?.invoke()
     }
     private val surfaces = ConcurrentHashMap<Int, Surface>()
     private val videoDecoders = ConcurrentHashMap<Int, VideoDecoder>()
@@ -535,8 +573,12 @@ class AndroidMediaSink(
         // decoder so the replacement stream's fresh config rebuilds a decoder bound to the new epoch;
         // the old decoder's late output is then rejected by notifyMainPictureRendered.
         if (type == MAIN_SCREEN_STREAM_TYPE) {
-            bumpMainStreamEpoch()
-            if (active) videoDecoders.remove(type)?.close()
+            val epoch = bumpMainStreamEpoch()
+            if (active) {
+                videoDecoders.remove(type)?.close()
+                // On the caller's thread (the session that set the stream up), before any of its pictures.
+                mainStreamObserver?.onMainStreamBegin(epoch)
+            }
         }
         if (!active) {
             videoRecoveryHandlers.remove(type)
@@ -671,7 +713,7 @@ class AndroidMediaSink(
         videoHeight,
         preferSoftwareHevcDecoder,
         requestKeyFrame = { requestVideoRecovery(type) },
-        report = { videoDiagnosticHandlers[type]?.invoke(it) },
+        report = decoderDiagnostics(type, statsLabel),
         statsLabel = statsLabel,
         performance = performance,
         traceDirectory = if (performance.stage == "B" && type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null)
@@ -680,7 +722,19 @@ class AndroidMediaSink(
             type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null
         },
         onMainPictureRendered = mainRenderCallback(type, statsLabel),
+        // The main screen only: the HUD and mirror outputs keep showing the newest picture of a pass.
+        displayPeriodNs = if (type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null) mainDisplayPeriodNs else 0L,
     )
+
+    /** A late decoder must never tell its successor that a picture was rendered. Mirrors share the
+     * stream type but do not render on the primary surface. Keep ordinary diagnostics as before. */
+    private fun decoderDiagnostics(type: Int, statsLabel: String?): (String) -> Unit {
+        val owner = videoDiagnosticHandlers[type]
+        return { message ->
+            if (message != "first frame rendered") videoDiagnosticHandlers[type]?.invoke(message)
+            else if (statsLabel == null && videoDiagnosticHandlers[type] === owner) owner?.invoke(message)
+        }
+    }
 
     /** Readiness notify for the main screen stream only, bound to the sink epoch current at decoder
      * creation; a superseded decoder's late output is rejected by [notifyMainPictureRendered]. */
@@ -708,7 +762,10 @@ class AndroidMediaSink(
             geelyAudio,
             geelyNavigationAlert,
             h53WirelessAacEnabled,
-        ).also { audioRenderers[id] = it }
+        ).also {
+            it.audibleFeedback = audibleAudioFeedback // before start(): the renderer has no track yet
+            audioRenderers[id] = it
+        }
     }
 }
 
@@ -726,6 +783,7 @@ private class VideoDecoder(
     traceDirectory: File? = null,
     private val submittedFrameCounter: AtomicLong? = null,
     private val onMainPictureRendered: (() -> Unit)? = null,
+    displayPeriodNs: Long = 0L,
 ) : Closeable {
     // Diagnostic I/O and formatting stay off receive/decode/UI threads.
     private val traceLog = traceDirectory?.takeIf { RuntimeDiagnostics.enabled() }?.let { directory ->
@@ -761,6 +819,15 @@ private class VideoDecoder(
     private val pipeline = VideoPipelineStats(report = { report(it) })
     // Output selection remains scoped to the B hardware candidate.
     private val latestDecodedOutput = performance.stage == "B"
+    // Worker-owned. Off (period 0) leaves the pass showing only its newest picture.
+    private val pacing = VideoOutputPacing(if (latestDecodedOutput) displayPeriodNs else 0L)
+    // The predecessor the policy has just allowed. It is counted by what its release then does, because the
+    // render gate below (recovery boundary, surface, shutdown) can still refuse it.
+    private var allowedPredecessorPtsUs = NO_PREDECESSOR
+    private val keepPredecessor: ((Long) -> Boolean)? = if (!pacing.enabled) null else { presentationTimeUs ->
+        pacing.mayShowPredecessor(System.nanoTime(), presentationTimeUs).also { if (it) allowedPredecessorPtsUs = presentationTimeUs }
+    }
+    init { pipeline.pacePeriodMicros = pacing.periodMicros }
     // Only the carplay-video worker drains the codec; reuse its output metadata across polls.
     private val outputInfo = MediaCodec.BufferInfo()
     private val thread = Thread(::run, "carplay-video").apply { isDaemon = true; start() }
@@ -1095,7 +1162,7 @@ private class VideoDecoder(
 
     private fun drainOutput(codec: MediaCodec) {
         val info = outputInfo
-        val batch = if (latestDecodedOutput) VideoOutputBatch { index, pts, flags, bytes, render ->
+        val batch = if (latestDecodedOutput) VideoOutputBatch(keepPredecessor) { index, pts, flags, bytes, render ->
             releaseVideoOutput(codec, index, pts, flags, render, bytes)
         } else null
         var outputs = 0
@@ -1144,7 +1211,7 @@ private class VideoDecoder(
                 }
             }
         } finally {
-            batch?.finish(completed && running)
+            if (batch?.finish(completed && running) == true) pipeline.superseded()
         }
     }
 
@@ -1157,6 +1224,9 @@ private class VideoDecoder(
         bytes: Int,
     ) {
         val requestRender = requested && running && outputSurface != null && recoveryPolicy.canRender(presentationTimeUs)
+        // Cleared before the codec call: a release that throws is counted as nothing.
+        val allowedPredecessor = requested && presentationTimeUs == allowedPredecessorPtsUs
+        if (allowedPredecessor) allowedPredecessorPtsUs = NO_PREDECESSOR
         val started = System.nanoTime()
         val render = outputGate?.release(requestRender) { codec.releaseOutputBuffer(index, it) }
             ?: requestRender.also { codec.releaseOutputBuffer(index, it) }
@@ -1174,11 +1244,14 @@ private class VideoDecoder(
             traceIndex?.release(presentationTimeUs, render, submittedNs,
                 if (requested) "output_rejected" else "not_requested")
             pipeline.output(render)
+            // Shown ahead of the newest picture, or returned unrendered behind it after all.
+            if (allowedPredecessor) { if (render) pipeline.paced() else pipeline.superseded() }
             pipeline.released(presentationTimeUs, render, submittedNs)
         }
         if (render) {
             if (flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) recoveryPolicy.onRendered()
             stats.onRendered()
+            pacing.onRendered(submittedNs)
         }
         if (render && !renderedFrameLogged) {
             renderedFrameLogged = true
@@ -1233,6 +1306,7 @@ private class VideoDecoder(
         const val MAX_INPUT_SIZE = 8 * 1024 * 1024
         const val INPUT_TIMEOUT_US = 10_000L
         const val MAX_FRAME_AGE_NS = 250_000_000L
+        const val NO_PREDECESSOR = Long.MIN_VALUE
         val START_CODE = byteArrayOf(0x00, 0x00, 0x00, 0x01)
     }
 }
@@ -1275,7 +1349,13 @@ private class AudioRenderer(
     private var mappedChannel: AudioChannel? = null
     private val queue = LinkedBlockingQueue<AudioPacket>(MAX_QUEUED_PACKETS)
     private val h53WirelessAac = usesH53WirelessAac(h53WirelessAacEnabled, format)
-    private val playbackClock = if (h53WirelessAac) PlaybackHeadRtpClock() else null
+    private val playbackClock = if (h53WirelessAac) PlaybackHeadRtpClock(format.sampleRate) else null
+    /** The monotonic time the playback clock is told; replaceable so a test can hold it still. */
+    @Volatile internal var monotonicNanos: () -> Long = System::nanoTime
+    /** False reports the raw playback head to the phone (the earlier behaviour); set before [start]. */
+    @Volatile var audibleFeedback = true
+    // Written under the playback clock's lock (track creation, feedback reads); read by the PCM writer.
+    @Volatile private var outputLatency = OutputPathLatency.OFF
     // Only the audio worker uses this storage; writePcm completes before the next packet.
     private val aacDiagnostics = if (h53WirelessAac && RuntimeDiagnostics.enabled()) {
         AacDecodeDiagnostics(inspectSamples = false)
@@ -1335,13 +1415,46 @@ private class AudioRenderer(
         return {
             synchronized(clock) {
                 // Track release detaches under the same lock. Writes do not hold this lock.
-                track?.let { clock.advance(it.playbackHeadPosition) }
-                val sampledAtNs = System.nanoTime()
+                var sampledAtNs = 0L
+                track?.let {
+                    // Re-read with every feedback (about every two seconds): the output can be rerouted.
+                    outputLatency = outputPathLatency(it)
+                    val head = it.playbackHeadPosition
+                    sampledAtNs = monotonicNanos()
+                    clock.advance(head, outputLatency.frames, sampledAtNs)
+                } ?: run { sampledAtNs = monotonicNanos() }
+                val latency = outputLatency
                 clock.rtpSample()?.let {
-                    AudioPlaybackPosition(it, clock.playedFrames, sampledAtNs, aacDiagnostics?.streamId)
+                    AudioPlaybackPosition(it, clock.playedFrames, sampledAtNs, aacDiagnostics?.streamId,
+                        latency.frames, latency.note)
                 }
             }
         }
+    }
+
+    /** Once per new track, before any PCM is written to it: the platform's figure for the path below it. */
+    private fun measureOutputPath(built: AudioTrack) {
+        val clock = playbackClock ?: return
+        synchronized(clock) { outputLatency = outputPathLatency(built) }
+    }
+
+    /** The frame count of the native track behind [track] as it is now. */
+    private fun trackFrames(track: AudioTrack): Int =
+        PortableAudio.bufferSizeInFrames(track).takeIf { it > 0 } ?: PortableAudio.legacyBufferCapacityFrames(track)
+
+    /**
+     * The platform's total and the track's frame count have to describe the same native track. The platform
+     * can rebuild that track under the same AudioTrack object with a larger buffer and a correspondingly
+     * larger total, so the frame count is read again with every total, and on both sides of it.
+     */
+    private fun outputPathLatency(track: AudioTrack): OutputPathLatency {
+        if (!audibleFeedback) return OutputPathLatency.OFF
+        repeat(2) {
+            val frames = trackFrames(track)
+            val total = PortableAudio.reportedLatencyMillis(track)
+            if (trackFrames(track) == frames) return OutputPathLatency.of(total, frames, format.sampleRate)
+        }
+        return OutputPathLatency(0, "buffer_changing")
     }
 
     fun submit(rtp: ByteArray, sample: Int) {
@@ -1516,10 +1629,8 @@ private class AudioRenderer(
             )
         }
         track = built
-        val measuredFrames = if (h53WirelessAac) {
-            PortableAudio.bufferSizeInFrames(built).takeIf { it > 0 }
-                ?: PortableAudio.legacyBufferCapacityFrames(built)
-        } else -1
+        val measuredFrames = if (h53WirelessAac) trackFrames(built) else -1
+        measureOutputPath(built)
         val capacityBytes = (measuredFrames.takeIf { it > 0 && it <= Int.MAX_VALUE / frameBytes }?.times(frameBytes)
             ?: PortableAudio.bufferSizeInFrames(built).takeIf { it > 0 }?.times(frameBytes)
             ?: PortableAudio.bufferSizeBytes(built)).coerceAtLeast(minBuffer)
@@ -1529,7 +1640,8 @@ private class AudioRenderer(
             "startMs=${startThresholdBytes * 1000L / bytesPerSecond} " +
             "requestedCapacityMs=${plan.trackBufferBytes * 1000L / bytesPerSecond} " +
             "requestedTrackBytes=${plan.trackBufferBytes} measuredTrackFrames=$measuredFrames " +
-            "capacityKnown=${measuredFrames > 0} thresholdBytes=$startThresholdBytes rate=${format.sampleRate}" }
+            "capacityKnown=${measuredFrames > 0} thresholdBytes=$startThresholdBytes rate=${format.sampleRate} " +
+            "outputLatencyFrames=${outputLatency.frames} outputLatency=${outputLatency.note}" }
         if (h53WirelessAac) {
             report("Audio: wireless PCM buffer requestedTrackBytes=${plan.trackBufferBytes} " +
                 "measuredTrackFrames=$measuredFrames capacityKnown=${measuredFrames > 0} " +
@@ -1940,7 +2052,7 @@ private class AudioRenderer(
             if (clock != null && rtpSample != null && framesWritten > 0) {
                 synchronized(clock) {
                     if (clock.recordWrite(totalWrittenFrames, framesWritten, rtpSample + written / frameBytes)) {
-                        clock.advance(track.playbackHeadPosition)
+                        clock.advance(track.playbackHeadPosition, outputLatency.frames, monotonicNanos())
                     }
                 }
             }
@@ -1981,6 +2093,10 @@ private class AudioRenderer(
             // The hardware buffer has actually drained. Pause without flushing or discarding PCM,
             // then use the configured start threshold again when music resumes.
             track.pause()
+            // Tell the clock when the head stopped: what the mixer took before this still comes out.
+            playbackClock?.let { clock ->
+                synchronized(clock) { clock.advance(track.playbackHeadPosition, outputLatency.frames, monotonicNanos()) }
+            }
             playbackStarted = false
             prebufferBytes = 0
             rebufferCount++

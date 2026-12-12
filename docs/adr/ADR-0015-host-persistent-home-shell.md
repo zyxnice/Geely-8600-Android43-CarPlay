@@ -3,7 +3,7 @@
 - 状态：Accepted（43首页布局已验收；44启动自动连接需单独实车验证）
 - 日期：2026-11-29
 - 作者：Claude（zyx Mac）、Codex（Windows 独立复核）
-- 最后修改：2026-12-01
+- 最后修改：2026-12-09
 - 关联：取代/细化 ADR-0014 的揭示闸门在单 Activity 下的落地；[[ADR-0014-single-window-video-reveal-gate]]
 
 ## 上下文
@@ -47,3 +47,22 @@
 - 不改 native16 字节门/USB Host+SDP/NCM/charge-guard/音频23+11/no-duck/HUD；无新依赖。
 
 - 2026-12-01：用户反馈43开机只打开APP、要求自动连接上次的CarPlay。修复Host遗漏的既有auto_connect偏好读取；BootReceiver标记启动请求以支持已有Host，用户取消/明确连接后持久化消费状态，重复开机请求、普通resume与配置重建不再强制拉起。已选手机与连接方式仍由既有DiPlayPreferences/AirPlayPersistence持有，不另建目标来源。无有效无线选机记录时不自动选陌生手机。
+
+## 2026-12-09 补充：不完整清理的恢复出口
+
+作者：Codex（海外 Mac 指定工作树，SSH接续）；状态：Accepted（实现契约，实车待验收）。
+
+上下文：原有清理失败继续关门是正确行为，但只保留spinner和无效取消，进程级stop等待者没有结果。Activity重建也无法释放实际旧资源。
+
+决策：CarPlayBackgroundSession保留唯一owner与PendingClose，记录原controller/transport、正在清理或已暂停阶段，当前Host只观察/渲染它。stop完成携带Boolean；false必须结束等待且不得执行切换/新连接等成功续程。资源确认只认可Controller既有完整teardownSucceeded，不能用晚executor.isTerminated推翻旧失败。清理中四秒初始观察有界，失败后主操作检查、次操作退出；检查只读awaitClosed(0)，旧完整清理后来成功时回idle，不复活失败续程。退出终止DiPlay进程，需从桌面重开，不自动重启车机或宣称资源已释放。
+
+后果：正面是保留fail-closed同时提供可达出口，状态跨Host重建；代价是全局门需维持owner与当前观察者隔离。executor已被判超时的场景仍可能只能退出，因为晚资源归属未有新的充分关闭证明。
+
+替代方案：清理失败直接开门有双owner风险；反复读晚isTerminated缺资源关闭证据；改动USB资源发布/回收架构需要独立切片，不在本轮强推；承诺自动拉起缺可靠机制，均不采用。
+
+撤销条件：若独立回归发现未确认旧owner时可启动新连接，阻断分发并撤销相关候选，继续保守门；若实车退出/重开无效，保留证据另行评估资源所有权，不能弱化门。
+
+变更历史：2026-12-09新增本条。Gate1 v3设计独立通过，主机功能/UI与实车验收各自报告，不外推。
+
+
+2026-12-09质量复核补正：初始关闭超时的失败批次，先在原PendingClose内设BLOCKED，再false完成原stop等待者/直接completion，最后通知observer。否则资源在超时与UI派发之间完整成功时，observer同步recheck可能抢先发true并复活旧意图。三条真实Host入口及失败callback重入stop均有回归；晚成功只解除阻断回idle，不自动重连。此补正不改变Controller最终false/执行器超时门。

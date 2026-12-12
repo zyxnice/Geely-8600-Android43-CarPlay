@@ -1,0 +1,16 @@
+// Review fixes and A/V candidate 52 / 1.2.19-NATIVEFIX; the 51 artifact and its recipe stay as they are.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(52)
+                        out.versionName.set('1.2.19-NATIVEFIX')
+                    }
+                }
+            }
+        }
+    }
+}

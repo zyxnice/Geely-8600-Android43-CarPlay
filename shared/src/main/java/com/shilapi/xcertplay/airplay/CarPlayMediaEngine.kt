@@ -15,12 +15,18 @@ import java.util.concurrent.ConcurrentHashMap
 /** Identity of one CarPlay audio stream: the stream type plus its CarPlay audio type. */
 data class AudioStreamId(val type: Int, val audioType: String)
 
-/** RTP position at the playback head, sampled on the receiver's monotonic clock. */
+/**
+ * The RTP position that is audible at [sampledAtNs] on the receiver's monotonic clock: the playback head
+ * ([playedFrames], what the mixer has taken) less [outputLatencyFrames], the output path below the track as
+ * the platform reports it. [outputLatencyNote] says where that figure came from, or why it is zero.
+ */
 data class AudioPlaybackPosition(
     val rtpSample: Long,
     val playedFrames: Long,
     val sampledAtNs: Long,
     val diagnosticStreamId: String? = null,
+    val outputLatencyFrames: Int = 0,
+    val outputLatencyNote: String = "",
 )
 
 /** Rendering seam for the decrypted CarPlay media streams. */
@@ -57,6 +63,7 @@ class CarPlayMediaEngine(
     private val sink: MediaSink,
     private val microphoneEnabled: Boolean = false,
     private val audioCaptureDirectory: File? = null,
+    private val audioCaptureOutputProvider: AudioCaptureOutputProvider? = null,
 ) : AirPlayMediaHandler {
     internal data class StreamKey(
         val session: AirPlaySession,
@@ -72,6 +79,10 @@ class CarPlayMediaEngine(
         @Volatile var start: AudioStart? = null,
         @Volatile var nextFeedbackLogNs: Long = Long.MIN_VALUE,
         @Volatile var latestReceivedRtpSample: Long = -1L,
+        /** What the phone sent to this stream's control port; read for the diagnostic line only. */
+        @Volatile var controlPackets: (() -> AudioControlPackets.Snapshot)? = null,
+        /** The stream instance's key, the same one its raw control-packet lines carry. */
+        @Volatile var audioStream: Int = 0,
     )
 
     private data class AudioStart(
@@ -86,6 +97,10 @@ class CarPlayMediaEngine(
     )
 
     private val streams = ConcurrentHashMap<StreamKey, Closeable>()
+    // The sink shares a decoder per screen type and a renderer per (type, audioType), even when
+    // two control sockets overlap. Serialize ownership changes, independently for audio and video.
+    private val screenLock = Any()
+    private val audioLock = Any()
     private val audioMeta = ConcurrentHashMap<StreamKey, AudioMeta>()
     private val pendingMicrophone = ConcurrentHashMap<StreamKey, MicrophoneConfig>()
     private val audioCaptures = ConcurrentHashMap<StreamKey, AudioPacketCapture>()
@@ -101,16 +116,34 @@ class CarPlayMediaEngine(
     override fun onScreen(session: AirPlaySession, type: Int, stream: Map<String, Any?>): Int? {
         val key = outputKey(session, stream) ?: return null
         val streamKey = StreamKey(session, type)
-        // Retire the previous callback owner before installing handlers for this stream generation.
-        streams.remove(streamKey)?.let { previous ->
-            previous.close()
-            // Callback fencing alone cannot retire frames already queued in the old decoder.
-            sink.onScreenStreamActive(type, false)
+        var previous: Closeable? = null
+        try {
+            synchronized(screenLock) {
+                if (!session.acceptsStreams) return null
+                previous = streams.keys.firstOrNull { it.type == type }?.let {
+                    if (type == STREAM_TYPE_MAIN_SCREEN) it.session.replaceMainPicture(null)
+                    streams.remove(it)
+                }
+                // Retire the old decoder as well as its callbacks, including on a session switch.
+                if (previous != null) sink.onScreenStreamActive(type, false)
+                return startScreen(streamKey, key, stream)
+            }
+        } finally {
+            // ScreenStream.close fences an in-flight callback which may itself need screenLock.
+            previous?.close()
         }
+    }
+
+    private fun startScreen(streamKey: StreamKey, key: ByteArray, stream: Map<String, Any?>): Int {
+        val (session, type) = streamKey
         Log.i(TAG, "airplay screen key connectionID=${unsignedPlistDecimal(stream["streamConnectionID"])}")
         val screen = ScreenStream(key, session::logDebug, session.mediaPerformance)
+        val token = Any()
+        if (type == STREAM_TYPE_MAIN_SCREEN) session.replaceMainPicture(token)
         sink.setVideoDiagnosticHandler(type) {
-            if (it == "first frame rendered") session.videoFrameRendered()
+            if (it == "first frame rendered" && type == STREAM_TYPE_MAIN_SCREEN && streams[streamKey] === screen) {
+                session.videoFrameRendered(token)
+            }
             session.logDebug("Video: $it")
         }
         sink.setVideoRecoveryHandler(type) {
@@ -127,55 +160,52 @@ class CarPlayMediaEngine(
         }
         val port = screen.listen(
             object : ScreenStream.Listener {
-                override fun onCodec(codec: VideoCodec) {
-                    if (streams[streamKey] === screen) sink.onVideoCodec(type, codec)
+                private inline fun deliver(block: () -> Unit) {
+                    synchronized(screenLock) {
+                        if (streams[streamKey] === screen) block()
+                    }
                 }
-                override fun onConfig(codecData: ByteArray) {
-                    if (streams[streamKey] === screen) sink.onVideoConfig(type, codecData)
-                }
-                override fun onFrame(naluBytes: ByteArray) {
-                    if (streams[streamKey] === screen) sink.onVideoFrame(type, naluBytes)
-                }
-                override fun onFrame(naluBytes: ByteArray, receivedNs: Long) {
-                    if (streams[streamKey] === screen) sink.onVideoFrame(type, naluBytes, receivedNs)
-                }
-                override fun onFrame(naluBytes: ByteArray, trace: VideoFrameTrace) {
-                    if (streams[streamKey] === screen) sink.onVideoFrame(type, naluBytes, trace)
-                }
-                override fun onDiscontinuity(reason: String) {
-                    if (streams[streamKey] === screen) sink.onVideoDiscontinuity(type, reason)
-                }
+                override fun onCodec(codec: VideoCodec) = deliver { sink.onVideoCodec(type, codec) }
+                override fun onConfig(codecData: ByteArray) = deliver { sink.onVideoConfig(type, codecData) }
+                override fun onFrame(naluBytes: ByteArray) = deliver { sink.onVideoFrame(type, naluBytes) }
+                override fun onFrame(naluBytes: ByteArray, receivedNs: Long) =
+                    deliver { sink.onVideoFrame(type, naluBytes, receivedNs) }
+                override fun onFrame(naluBytes: ByteArray, trace: VideoFrameTrace) =
+                    deliver { sink.onVideoFrame(type, naluBytes, trace) }
+                override fun onDiscontinuity(reason: String) = deliver { sink.onVideoDiscontinuity(type, reason) }
                 override fun onClosed(cause: Throwable?) {
                     Log.w(
                         TAG,
                         "screen stream ended type=$type reason=${cause?.message ?: "peer EOF"}",
                     )
-                    if (streams.remove(streamKey, screen)) {
+                    synchronized(screenLock) {
+                        if (!streams.remove(streamKey, screen)) return
                         session.observeDisconnect(AirPlayDisconnectEvidence.from(AirPlayDisconnectEvidence.Source.VIDEO, cause))
                         sink.onScreenStreamActive(type, false)
-                        session.close()
                     }
+                    session.close()
                 }
             },
         )
-        streams.put(streamKey, screen)?.close()
+        streams[streamKey] = screen
         sink.onScreenStreamActive(type, true)
         return port
     }
 
-    override fun onAudio(session: AirPlaySession, type: Int, stream: Map<String, Any?>): Map<String, Any?>? {
+    override fun onAudio(session: AirPlaySession, type: Int, stream: Map<String, Any?>): Map<String, Any?>? =
+        synchronized(audioLock) {
+            if (!session.acceptsStreams) return null
+            startAudio(session, type, stream)
+        }
+
+    private fun startAudio(session: AirPlaySession, type: Int, stream: Map<String, Any?>): Map<String, Any?>? {
         val audioType = stream["audioType"]?.toString()?.lowercase() ?: "default"
         // Concurrent streams may share a type (e.g. music, guidance and Siri can all arrive as
         // type 100); only the same (type, audioType) pair replaces a previous stream.
         val streamKey = StreamKey(session, type, audioType)
         val streamId = AudioStreamId(type, audioType)
-        streams.remove(streamKey)?.close()
-        audioMeta.remove(streamKey)
-        audioCaptures.remove(streamKey)?.close()
-        if (pendingMicrophone.remove(streamKey) != null) sink.onMicrophoneStopped(streamId)
-        sink.onAudioStopped(streamId)
-
         val key = outputKey(session, stream) ?: return null
+        streams.keys.firstOrNull { it.type == type && it.audioType == audioType }?.let(::stopAudio)
         val format = AudioStreamCodec.fromFormatBits(
             (stream["audioFormat"] as? Number)?.toLong() ?: 0L,
             type,
@@ -194,14 +224,17 @@ class CarPlayMediaEngine(
         }
         val meta = AudioMeta(type, format, connectionId, latencyMs)
         val microphone = microphoneConfig(session, type, stream, format)
-        if (microphone != null) pendingMicrophone[streamKey] = microphone
 
-        val capture = audioCaptureDirectory?.let { AudioPacketCapture(it, type) }
-        if (capture != null) audioCaptures[streamKey] = capture
-        val audio = AudioStream(key, type, session::logDebug, session.mediaPerformance)
+        val capture = audioCaptureDirectory?.let { AudioPacketCapture(it, type, provider = audioCaptureOutputProvider, audioType = audioType) }
+        val audio = AudioStream(
+            key, type, session::logDebug, session.mediaPerformance,
+            diagnosticIdentity = "audioType=$audioType streamConnectionID=${unsignedPlistDecimal(connectionId ?: 0L)}",
+        )
+        meta.audioStream = audio.diagnosticSequence
         val (dataPort, controlPort) = audio.listen(
             object : AudioStream.Listener {
-                override fun onStarted(firstSample: Int) {
+                override fun onStarted(firstSample: Int) = synchronized<Unit>(meta) {
+                    if (audioMeta[streamKey] !== meta) return@synchronized
                     val originNs = System.nanoTime()
                     sink.onAudioStarted(streamId, format, firstSample)
                     meta.start = AudioStart(firstSample, originNs, sink.audioPlaybackPositionSource(streamId))
@@ -216,7 +249,9 @@ class CarPlayMediaEngine(
                             meta.latestReceivedRtpSample = sample.toLong() and 0xffff_ffffL
                         }
                     }
-                    sink.onAudioRtp(streamId, format, rtp, sample)
+                    synchronized(meta) {
+                        if (audioMeta[streamKey] === meta) sink.onAudioRtp(streamId, format, rtp, sample)
+                    }
                 }
 
                 override fun onPacket(
@@ -225,11 +260,16 @@ class CarPlayMediaEngine(
                     sample: Int?,
                     error: Throwable?,
                 ) {
-                    capture?.record(wire, rtp, sample, error)
+                    if (capture != null) synchronized(meta) {
+                        if (audioMeta[streamKey] === meta) capture.record(wire, rtp, sample, error)
+                    }
                 }
             },
         )
+        meta.controlPackets = audio::controlPackets
         streams[streamKey] = audio
+        if (microphone != null) pendingMicrophone[streamKey] = microphone
+        if (capture != null) audioCaptures[streamKey] = capture
         audioMeta[streamKey] = meta
         return linkedMapOf(
             "type" to type,
@@ -240,6 +280,7 @@ class CarPlayMediaEngine(
     }
 
     override fun onDataStream(session: AirPlaySession, stream: Map<String, Any?>): Map<String, Any?>? {
+        if (!session.acceptsStreams) return null
         val uuid = (stream["clientTypeUUID"] as? String)?.uppercase() ?: return null
         if (session.videoInCar) videoDataStream(session, uuid, stream)?.let { return it }
         if (uuid != IAP_DATASTREAM_UUID) return null
@@ -331,7 +372,7 @@ class CarPlayMediaEngine(
     override fun onSetupResponseSent(session: AirPlaySession) {
         val pending = pendingIapTunnels.remove(session) ?: return
         val attached = try {
-            pending.handler(pending.bridge)
+            session.acceptsStreams && pending.handler(pending.bridge)
         } catch (error: Throwable) {
             Log.w(TAG, "iAP tunnel relay attachment failed", error)
             false
@@ -399,7 +440,14 @@ class CarPlayMediaEngine(
                         "playbackHeadFrames=${position?.playedFrames ?: -1L} " +
                         "streamConnectionID=${unsignedPlistDecimal(meta.connectionId ?: 0L)} " +
                         "latestReceivedRtpSample=$latestReceived rxAheadOfFeedbackMs=$rxAheadMs " +
-                        "legacyAheadOfFeedbackMs=$legacyAheadMs"
+                        "legacyAheadOfFeedbackMs=$legacyAheadMs" +
+                        // The reported sample trails the head by this much; the note names the source.
+                        (position?.let { " outputLatencyFrames=${it.outputLatencyFrames} outputLatency=${it.outputLatencyNote}" } ?: "") +
+                        // What the phone announced for this stream and how far the report is from it.
+                        (meta.controlPackets?.let {
+                            " audioStream=${meta.audioStream}" +
+                                AudioControlPackets.describe(it(), sampleTime, meta.format.sampleRate, nowNs, session.phoneClock())
+                        } ?: "")
                     Log.i("DiPlay-AAC", line)
                     if (playbackPosition != null) sink.onAudioFeedbackDiagnostic(line)
                 }
@@ -410,32 +458,55 @@ class CarPlayMediaEngine(
     }
 
     override fun onTeardown(session: AirPlaySession, type: Int) {
-        if (type == STREAM_TYPE_DATA) clearPendingIapTunnel(session)
-        // TEARDOWN carries only the stream type; release every audioType variant of it.
-        val tornDown = streams.keys.filter { it.session === session && it.type == type }
-        tornDown.forEach { key ->
-            val streamId = AudioStreamId(key.type, key.audioType)
-            if (pendingMicrophone.remove(key) != null) sink.onMicrophoneStopped(streamId)
-            audioMeta.remove(key)
-            audioCaptures.remove(key)?.close()
-            sink.onAudioStopped(streamId)
-            streams.remove(key)?.close()
+        when {
+            type == STREAM_TYPE_DATA -> {
+                clearPendingIapTunnel(session)
+                streams.remove(StreamKey(session, type))?.close()
+            }
+            isScreenStreamType(type) -> stopScreen(session, type, explicitTeardown = true)
+            // TEARDOWN carries only the stream type; release every audioType variant of it.
+            else -> stopSessionAudio(session, type)
         }
-        if (isScreenStreamType(type)) sink.onScreenStreamActive(type, false)
     }
 
     override fun onSessionClosed(session: AirPlaySession) {
         clearPendingIapTunnel(session)
         videoSettingsChannels.remove(session)?.close()
-        val sessionStreams = streams.keys.filter { it.session === session }
-        sessionStreams
-            .filter { isScreenStreamType(it.type) }
-            .forEach { sink.onScreenStreamActive(it.type, false) }
-        sessionStreams.forEach { streams.remove(it)?.close() }
-        audioMeta.clear()
-        pendingMicrophone.clear()
-        audioCaptures.values.forEach(AudioPacketCapture::close)
-        audioCaptures.clear()
+        streams.remove(StreamKey(session, STREAM_TYPE_DATA))?.close()
+        stopScreen(session, STREAM_TYPE_MAIN_SCREEN)
+        stopScreen(session, STREAM_TYPE_ALT_SCREEN)
+        stopSessionAudio(session)
+    }
+
+    private fun stopScreen(session: AirPlaySession, type: Int, explicitTeardown: Boolean = false) {
+        val removed = synchronized(screenLock) {
+            val screen = streams.remove(StreamKey(session, type))
+            if (type == STREAM_TYPE_MAIN_SCREEN) session.replaceMainPicture(null)
+            // Preserve the explicit TEARDOWN notification only when no replacement owns this type.
+            if (screen != null || (explicitTeardown && streams.keys.none { it.type == type })) {
+                sink.onScreenStreamActive(type, false)
+            }
+            screen
+        }
+        removed?.close()
+    }
+
+    private fun stopSessionAudio(session: AirPlaySession, type: Int? = null) = synchronized(audioLock) {
+        streams.keys.filter {
+            it.session === session && !isScreenStreamType(it.type) && it.type != STREAM_TYPE_DATA &&
+                (type == null || type == it.type)
+        }.forEach(::stopAudio)
+    }
+
+    private fun stopAudio(key: StreamKey) {
+        streams.remove(key)?.close()
+        // Join only the old stream's in-flight sink call. Other audio types keep playing.
+        val meta = audioMeta[key] ?: return
+        synchronized(meta) { audioMeta.remove(key) }
+        val id = AudioStreamId(key.type, key.audioType)
+        if (pendingMicrophone.remove(key) != null) sink.onMicrophoneStopped(id)
+        audioCaptures.remove(key)?.close()
+        sink.onAudioStopped(id)
     }
 
     private fun replacePendingIapTunnel(session: AirPlaySession, next: PendingIapTunnel) {

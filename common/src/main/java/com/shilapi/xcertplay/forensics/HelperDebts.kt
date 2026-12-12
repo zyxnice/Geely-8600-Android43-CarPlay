@@ -88,7 +88,7 @@ class HelperDebts(
             val maxBytes = (claim?.maxBytes ?: HELPER_MAX_BYTES) + ((claim?.maxFiles ?: HELPER_MAX_FILES) + 2) * store.blockBytes
             val debt = store.adoptDebt(maxBytes, listOf(directory, claimFile), "helper:leftover")
             add(Entry(directory, claimFile, debt, "leftover", false, 0L, claim))
-            log += "HELPER_OUTPUT_LEFTOVER_ADOPTED_AS_DEBT $token bytes=$maxBytes overLimit=${store.overLimitBytes()}"
+            log += "HELPER_OUTPUT_LEFTOVER_ADOPTED_AS_DEBT $token bytes=$maxBytes overLimit=${store.describe(store::overLimitBytes)}"
         }
         return log
     }

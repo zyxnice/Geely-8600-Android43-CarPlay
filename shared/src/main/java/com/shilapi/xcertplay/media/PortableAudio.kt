@@ -46,10 +46,22 @@ object PortableAudio {
 
     /** API18 exposes a protected frame-count accessor, not a public byte-size getter. */
     fun legacyBufferCapacityFrames(track: AudioTrack): Int = runCatching {
-        val getter = AudioTrack::class.java.getDeclaredMethod("getNativeFrameCount")
-        getter.isAccessible = true
+        val getter = nativeFrameCountGetter ?: AudioTrack::class.java.getDeclaredMethod("getNativeFrameCount")
+            .also { it.isAccessible = true; nativeFrameCountGetter = it }
         (getter.invoke(track) as Int).takeIf { it > 0 } ?: -1
     }.getOrDefault(-1)
+
+    @Volatile private var nativeFrameCountGetter: java.lang.reflect.Method? = null
+
+    /**
+     * The platform's total latency estimate for this track in milliseconds (output path plus the track's own
+     * buffer), or null where the hidden accessor is missing or refuses. Present on API 18.
+     */
+    fun reportedLatencyMillis(track: AudioTrack): Int? = runCatching {
+        (latencyGetter ?: AudioTrack::class.java.getMethod("getLatency").also { latencyGetter = it }).invoke(track) as Int
+    }.getOrNull()?.takeIf { it >= 0 }
+
+    @Volatile private var latencyGetter: java.lang.reflect.Method? = null
 
     fun routedDeviceType(recorder: AudioRecord): Int? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return null

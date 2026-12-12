@@ -21,6 +21,11 @@ internal class WirelessConnectionProof<S : Any> {
         rendered = false
     }
 
+    /** A different or closed tunnel can no longer confirm a later frame. */
+    @Synchronized fun forgetAuthentication() {
+        authenticated = false
+    }
+
     @Synchronized fun authenticated(generation: Int) {
         if (this.generation != generation || session == null) return
         authenticated = true

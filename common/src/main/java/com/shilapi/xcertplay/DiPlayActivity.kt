@@ -434,7 +434,7 @@ class DiPlayActivity : ComponentActivity() {
     private fun disconnectFromHome() {
         pendingAutoConnect = false
         pendingConnection = null
-        CarPlayBackgroundSession.stop { runOnUiThread { refreshStatus() } }
+        CarPlayBackgroundSession.stop { _ -> runOnUiThread { refreshStatus() } }
         refreshStatus()
     }
 
@@ -1530,8 +1530,8 @@ class DiPlayActivity : ComponentActivity() {
             openProjection(wireless)
         }
         if (CarPlayBackgroundSession.hasSession()) {
-            CarPlayBackgroundSession.stop {
-                runOnUiThread { if (!isFinishing && !isDestroyed) open() }
+            CarPlayBackgroundSession.stop { clean ->
+                runOnUiThread { if (clean && !isFinishing && !isDestroyed) open() else refreshStatus() }
             }
             refreshStatus()
         } else open()
@@ -1938,7 +1938,7 @@ class DiPlayActivity : ComponentActivity() {
         AlertDialog.Builder(this).setTitle(getString(R.string.reset_carplay_wi_fi_2))
             .setMessage(getString(R.string.this_ends_the_existing_wi_fi_direct_connection_including_o))
             .setPositiveButton(getString(R.string.reset_and_connect)) { _, _ ->
-                CarPlayBackgroundSession.stop { runOnUiThread { resetWirelessGroup() } }
+                CarPlayBackgroundSession.stop { clean -> runOnUiThread { if (clean) resetWirelessGroup() else refreshStatus() } }
             }.setNegativeButton(getString(R.string.cancel), null).show()
     }
 
@@ -2237,6 +2237,8 @@ class DiPlayActivity : ComponentActivity() {
                     DiagnosticExportStore.saveLegacy(appContext, fileName, report)
                 } else error("A save location is required")
             }
+            // Logged on the worker, before the page-lifecycle check below can drop the result.
+            result.exceptionOrNull()?.let { DiagnosticExportStore.logFailure("DiPlay", "settings", it) }
             runOnUiThread {
                 exportInProgress = false
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -2256,8 +2258,11 @@ class DiPlayActivity : ComponentActivity() {
                             }.onFailure { toast(getString(R.string.report_saved_open_it_from_your_file_manager_to_share_it)) }
                         }.show()
                 } else {
+                    val error = result.exceptionOrNull()!!
+                    // API 18 saves through the diagnostic budget owner, which names the reason; the picker
+                    // and Downloads paths keep their existing advice.
                     AlertDialog.Builder(this).setTitle(getString(R.string.could_not_save_the_report))
-                        .setMessage(getString(if (Build.VERSION.SDK_INT < 19) R.string.legacy_report_failed else R.string.check_that_storage_is_available_or_choose_another_save_loc))
+                        .setMessage(getString(if (Build.VERSION.SDK_INT < 19) DiagnosticExportStore.failureMessage(error) else R.string.check_that_storage_is_available_or_choose_another_save_loc))
                         .setPositiveButton(getString(if (Build.VERSION.SDK_INT < 19) R.string.legacy_report_retry else R.string.choose_location)) { _, _ -> chooseReportDestination() }
                         .setNegativeButton(getString(R.string.close), null).show()
                 }

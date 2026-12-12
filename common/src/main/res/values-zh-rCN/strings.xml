@@ -585,7 +585,13 @@
     <string name="bt_stack_ecarx_not_ready">服务报告未开启或尚未就绪</string>
     <string name="bt_stack_open_settings_hint">打开 Android 蓝牙设置；适配器可用后再试。</string>
     <string name="legacy_report_destination">报告默认保存在用户存储根目录（/sdcard），保存后显示实际文件路径。</string>
-    <string name="legacy_report_failed">用户存储根目录不可用或不可写，请检查存储后重试。</string>
+    <string name="report_failure_storage_not_ready">存储尚未就绪。请等车机存储可用后重试。</string>
+    <string name="report_failure_low_space">可用存储空间不足。请清理车机存储后重试。</string>
+    <string name="report_failure_limit_reached">诊断数据已达到存储上限。请移走较早的 DiPlay 诊断报告后重试。</string>
+    <string name="report_failure_busy">诊断任务正忙，请稍后重试。</string>
+    <string name="report_failure_try_later">诊断功能正在启动或停止，请稍后重试。</string>
+    <string name="report_failure_not_running">诊断存储未运行。请打开 CarPlay 主界面或重启 DiPlay 后重试。</string>
+    <string name="report_failure_other">报告未能写入。请检查存储后重试。</string>
     <string name="legacy_report_retry">重试</string>
     <string name="geely_bt_connection_status_note">已选择 H52 原厂连接通路。请在主页选择已通过原厂界面配对的 iPhone，再尝试连接。这些状态不能证明无线 CarPlay 已连通。</string>
     <string name="geely_hud_trial_title">吉利 HUD 导航试验</string>

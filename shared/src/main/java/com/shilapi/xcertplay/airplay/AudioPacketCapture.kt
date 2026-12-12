@@ -1,11 +1,9 @@
 package com.shilapi.xcertplay.airplay
 
 import android.util.Log
-import java.io.BufferedOutputStream
 import java.io.Closeable
 import java.io.DataOutputStream
 import java.io.File
-import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -32,44 +30,53 @@ class AudioPacketCapture(
     private val streamType: Int,
     private val maxPackets: Int = 512,
     private val maxBytes: Long = 16L * 1024L * 1024L,
+    provider: AudioCaptureOutputProvider? = null,
+    audioType: String = "",
 ) : Closeable {
     private val closed = AtomicBoolean(false)
     private var packets = 0
     private var bytesWritten: Long = (MAGIC.size + HEADER_BYTES).toLong()
-    private val output: DataOutputStream?
+    private var output: DataOutputStream? = null
+    private var packetsBeforeAdmission = 0
 
-    val file: File
+    @Volatile var file: File = File(directory, "audio-capture-unavailable-type-$streamType.xcap")
+        private set
 
     init {
-        val captureDirectory = if (directory.isDirectory || directory.mkdirs()) {
-            directory
-        } else {
-            null
+        if (provider == null) Log.w(TAG, "audio capture refused type=$streamType reason=budget_provider_unavailable")
+        else try {
+            require(maxBytes >= MAGIC.size + HEADER_BYTES)
+            // SETUP/listen must continue while the incident disk worker is busy. No packet queue:
+            // only future packets after readiness are captured, with the omitted count reported.
+            provider.request(directory, streamType, audioType, maxBytes, ::acceptOutput)
+        } catch (error: Exception) {
+            Log.w(TAG, "audio capture request failed type=$streamType", error)
         }
-        file = if (captureDirectory == null) {
-            File(directory, "audio-capture-unavailable-type-$streamType.xcap")
-        } else {
-            File(
-                captureDirectory,
-                "audio-${System.currentTimeMillis()}-type-$streamType.xcap",
-            )
+    }
+
+    @Synchronized private fun acceptOutput(opened: AudioCaptureOutput?) {
+        if (opened == null) {
+            Log.w(TAG, "audio capture refused type=$streamType reason=budget_provider_refused")
+            return
         }
-        output = if (captureDirectory == null) {
-            null
-        } else {
-            try {
-                DataOutputStream(BufferedOutputStream(FileOutputStream(file, false))).also {
-                    it.write(MAGIC)
-                    it.writeInt(VERSION)
-                    it.writeInt(streamType)
-                    it.writeLong(System.currentTimeMillis())
-                    it.flush()
-                    Log.i(TAG, "audio capture started type=$streamType file=${file.absolutePath}")
-                }
-            } catch (error: Exception) {
-                Log.w(TAG, "audio capture could not open type=$streamType", error)
-                null
+        if (closed.get()) {
+            // Late ready after teardown stays on the provider's worker; never resurrect this stream.
+            runCatching { opened.stream.close() }.onFailure { Log.w(TAG, "late audio capture close failed type=$streamType", it) }
+            return
+        }
+        file = opened.file
+        try {
+            output = DataOutputStream(opened.stream).also {
+                it.write(MAGIC)
+                it.writeInt(VERSION)
+                it.writeInt(streamType)
+                it.writeLong(System.currentTimeMillis())
+                it.flush()
             }
+            Log.i(TAG, "audio capture started type=$streamType file=${file.absolutePath} skippedBeforeAdmission=$packetsBeforeAdmission")
+        } catch (error: Exception) {
+            runCatching { opened.stream.close() }
+            Log.w(TAG, "audio capture could not open type=$streamType", error)
         }
     }
 
@@ -79,9 +86,14 @@ class AudioPacketCapture(
         sample: Int?,
         error: Throwable?,
     ) {
-        if (output == null || closed.get()) return
+        if (closed.get()) return
         synchronized(this) {
             if (closed.get() || packets >= maxPackets) return
+            val output = output
+            if (output == null) {
+                if (packetsBeforeAdmission < Int.MAX_VALUE) packetsBeforeAdmission++
+                return
+            }
             val errorBytes = error?.message?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
             val recordBytes = 4L * 4 + 8 + wire.size + (rtp?.size ?: 0) + errorBytes.size
             if (bytesWritten + recordBytes > maxBytes) {
@@ -108,10 +120,17 @@ class AudioPacketCapture(
         }
     }
 
-    override fun close() {
+    @Synchronized override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        val output = output
         try {
-            output?.flush()
+            // A failed flush still closes: the provider's stream releases its file and keeps its own account
+            // of the unconfirmed bytes. Skipping close here left the descriptor open until the runtime stopped.
+            try {
+                output?.flush()
+            } catch (error: Exception) {
+                Log.w(TAG, "audio capture flush failed type=$streamType", error)
+            }
             output?.close()
         } catch (error: Exception) {
             Log.w(TAG, "audio capture close failed type=$streamType", error)
@@ -120,7 +139,7 @@ class AudioPacketCapture(
                 Log.i(
                     TAG,
                     "audio capture stopped type=$streamType packets=$packets " +
-                        "bytes=$bytesWritten file=${file.absolutePath}",
+                        "bytes=$bytesWritten file=${file.absolutePath} skippedBeforeAdmission=$packetsBeforeAdmission",
                 )
             }
         }

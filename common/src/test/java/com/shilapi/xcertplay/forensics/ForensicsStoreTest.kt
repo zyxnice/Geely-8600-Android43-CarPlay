@@ -290,6 +290,29 @@ class ForensicsStoreTest {
         assertFalse(store.isInside(File(escaping, "file")))
     }
 
+    // --- unknown producer scan ------------------------------------------------------------------------
+
+    @Test fun anUnknownProducerScanRefusesEveryAdmissionAndIsNamedInDiagnosticsWithoutThrowing() {
+        val known = java.util.concurrent.atomic.AtomicBoolean(false)
+        val producer = ExternalProducer("history", emptyList(), { 0L }, "controlled", {
+            if (known.get()) 4096L else throw java.io.IOException("SCAN_UNKNOWN:storage_state:unmounted")
+        })
+        val store = ForensicsStore(File(appFiles, "forensics"), ForensicsBudget.of(8 * mib), FreeSpace { available }, producers = listOf(producer))
+            .also { it.initialize() }
+        val refused = store.reserve(4096, emptyList(), "probe", evictable = false)
+        assertNull("unknown history is never charged as zero", refused.reservation)
+        assertEquals(RefusalReason.STORE_UNAVAILABLE, refused.refusal)
+        // Outside-budget program writes get a reason too, not an exception.
+        assertTrue(store.checkOutsideBudget(4096)!!.startsWith("SCAN_UNKNOWN:"))
+        // Diagnostic fields name the unknown; they neither throw nor invent a number.
+        assertEquals("SCAN_UNKNOWN:SCAN_UNKNOWN:storage_state:unmounted", store.describe(store::chargedBytes))
+        assertEquals("SCAN_UNKNOWN:SCAN_UNKNOWN:storage_state:unmounted", store.describe(store::overLimitBytes))
+        known.set(true)
+        assertNull(store.checkOutsideBudget(4096))
+        assertTrue(store.describe(store::chargedBytes) is Long)
+        assertNotNull(store.reserve(4096, emptyList(), "probe", evictable = false).reservation)
+    }
+
     // --- black box -----------------------------------------------------------------------------------
 
     @Test fun blackBoxCapsSegmentsAndPreservesTheLastBoot() {

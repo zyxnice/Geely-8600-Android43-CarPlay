@@ -113,11 +113,17 @@ internal class DiPlayHomePhonePicker(
         refresh()
     }
 
+    /**
+     * Closes the picker AND its sheet in the card in one step, so the owner's next re-evaluation (refresh after
+     * a cancel/selection) reads a consistent closed state; the MAIN-ready notification fires only once per
+     * epoch, so a sheet still marked open there would hold the ready projection until some later event.
+     */
     private fun dismiss() {
         generation++
         visible = false
         connectAfterSelection = false
         shownContent = null
+        card()?.closePhonePicker()
     }
 
     fun dispose() {

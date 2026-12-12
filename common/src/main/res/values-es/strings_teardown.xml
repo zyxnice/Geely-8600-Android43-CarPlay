@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="diplay_close_releasing">Desconectando</string>
+    <string name="diplay_close_releasing_title">Finalizando la conexión anterior</string>
+    <string name="diplay_close_releasing_body">No puedes cambiar el método de conexión ni el iPhone hasta confirmar la desconexión.</string>
+    <string name="diplay_close_blocked">Conexión en pausa</string>
+    <string name="diplay_close_blocked_title">La conexión anterior no ha finalizado</string>
+    <string name="diplay_close_blocked_body">DiPlay ha pausado la reconexión. Aún no puedes cambiar el método ni el iPhone. Comprueba de nuevo o sal y abre DiPlay desde el escritorio del coche.</string>
+    <string name="diplay_close_check">Comprobar de nuevo</string>
+    <string name="diplay_close_exit">Salir de DiPlay</string>
+    <string name="diplay_close_diag_releasing">La conexión anterior está finalizando. No puedes cambiar el método ni el iPhone. La entrada volverá al confirmar la desconexión; si no, aparecerá Conexión en pausa.</string>
+    <string name="diplay_close_diag_blocked">La conexión anterior no ha finalizado. DiPlay ha pausado la reconexión. Aún no puedes cambiar el método ni el iPhone.</string>
+    <string name="diplay_close_wait_title">Esperar desconexión</string>
+    <string name="diplay_close_wait_body">Vuelve a la página de conexión para ver el progreso.</string>
+    <string name="diplay_close_later_title">Si aparece Conexión en pausa</string>
+    <string name="diplay_close_later_body">Podrás comprobar de nuevo o salir y abrir DiPlay desde el escritorio del coche.</string>
+    <string name="diplay_close_check_body">Solo comprueba si la conexión anterior ha terminado. Si no, la reconexión sigue en pausa.</string>
+    <string name="diplay_close_exit_body">Después de salir, abre DiPlay desde el escritorio del coche. No se reiniciará el coche ni se abrirá DiPlay automáticamente.</string>
+    <string name="diplay_close_phone_title">Método e iPhone</string>
+    <string name="diplay_close_phone_body">No puedes cambiarlos hasta confirmar la desconexión. Se conservan los ajustes guardados.</string>
+    <string name="diplay_close_back_title">Volver a conexión</string>
+    <string name="diplay_close_back_body">Volver conserva el estado actual. Consultar esta ayuda no inicia una conexión.</string>
+</resources>

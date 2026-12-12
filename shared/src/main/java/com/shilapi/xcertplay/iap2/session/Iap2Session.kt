@@ -10,6 +10,7 @@ import com.shilapi.xcertplay.iap2.wire.Iap2Frame
 import com.shilapi.xcertplay.transport.BlockingDuplexByteStream
 import com.shilapi.xcertplay.transport.Iap2CsmChannel
 import com.shilapi.xcertplay.transport.Iap2ArtworkTransfer
+import com.shilapi.xcertplay.transport.Iap2FrameWrite
 import java.io.Closeable
 
 /**
@@ -32,9 +33,12 @@ class Iap2Session private constructor(
         return ready
     }
 
-    fun send(frame: Iap2Frame, timeoutMillis: Long = DEFAULT_SEND_TIMEOUT_MILLIS) {
+    fun send(frame: Iap2Frame, timeoutMillis: Long = DEFAULT_SEND_TIMEOUT_MILLIS) =
+        send(frame, timeoutMillis, null)
+
+    internal fun send(frame: Iap2Frame, timeoutMillis: Long, write: Iap2FrameWrite?) {
         try {
-            channel.send(frame, timeoutMillis)
+            channel.send(frame, timeoutMillis, write)
             emitFrameTrace(Iap2TraceDirection.TX, frame)
         } catch (failure: Throwable) {
             emitTrace(

@@ -250,6 +250,15 @@ public interface DNSStatefulObject {
         @Override
         public boolean revertState() {
             boolean result = true;
+            // DiPlay local change. The library reverts a state only when it has detected a conflict
+            // for the name the state belongs to, and the revert is what releases that name to a new
+            // probe task. The instance is marked contested here, before the release, so that whichever
+            // task takes the name next, on this thread or on one registering a service at the same
+            // moment, reads the mark and keeps the slower pace. See Prober.start.
+            final JmDNSImpl dns = this._dns;
+            if (dns != null) {
+                dns.markContested();
+            }
             if (!this.willCancel()) {
                 this.lock();
                 try {

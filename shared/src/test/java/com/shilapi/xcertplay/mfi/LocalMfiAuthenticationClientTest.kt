@@ -52,6 +52,37 @@ class LocalMfiAuthenticationClientTest {
         File(directory, "certificate.p7b").writeBytes(certificate)
     }
 
+    @Test fun firstControllerReusesOnlyTheIdentityVerifiedByThisStartup() {
+        val directory = identity()
+        val bootstrap = LocalMfiAuthenticationClient.prepareStartup(directory)
+        var count = 0
+        val first = requireNotNull(bootstrap.take(directory) { count++ })
+        assertEquals(64, first.signChallenge(ByteArray(32)).size)
+        assertEquals(1, count)
+        assertNull(bootstrap.take(directory) {})
+    }
+
+    @Test fun sameSizeChangesInvalidateTheHandoffAndBrokenIdentitiesFailClosed() {
+        for (name in listOf("identity.pk8", "certificate.p7b")) {
+            val directory = identity()
+            val initial = LocalMfiAuthenticationClient.prepareStartup(directory)
+            val file = File(directory, name)
+            val modified = file.lastModified()
+            file.writeBytes(ByteArray(file.length().toInt()))
+            file.setLastModified(modified)
+            assertNull(initial.take(directory) {})
+            assertThrows(Exception::class.java) { LocalMfiAuthenticationClient.load(directory) }
+        }
+    }
+
+    @Test fun missingFileConsumesTheStartupEvenWhenValidationFails() {
+        val directory = identity()
+        val startup = LocalMfiAuthenticationClient.prepareStartup(directory)
+        assertTrue(File(directory, "certificate.p7b").delete())
+        assertThrows(Exception::class.java) { startup.take(directory) {} }
+        assertNull(startup.take(directory) {})
+    }
+
     @Test fun freshDigestsVerifyWithoutDoubleHashingAndRejectReplay() {
         val directory = identity()
         var count = 0

@@ -2,6 +2,83 @@
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
+## 57 / 1.2.24-WAKE
+
+使用 [57 发布记录](RELEASE-57-20261212.md) 对应的源码和版本脚本。保留诊断，构建进程不设置 `DIPLAY_AUTH_ASSETS_DIR`。旧版本需切到相应源码后再构建，单换脚本只能改变版本标识。
+
+~~~powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-wake-57.init.gradle --console=plain
+~~~
+
+## 56 / 1.2.23-PARALLEL
+
+使用源码提交 `eec0c7c` 和 `scripts/geely-parallel-56.init.gradle`。这个提交包含 55 的计时功能及 56 的修订。测试包开启诊断，构建进程不设置 `DIPLAY_AUTH_ASSETS_DIR`。已发布 APK 的校验值和测试结果见[56 发布记录](RELEASE-56-20261212.md)。
+
+~~~powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-parallel-56.init.gradle --console=plain
+~~~
+
+## 55 / 1.2.22-CONNECTTIME（已构建，未装车）
+
+以下命令对应 [55 当时的构建快照](RELEASE-55-20261211.md)。55 没有单独的 Git 提交。在 56 的代码上切换版本脚本只会改变版本标识，无法还原 55 的行为。构建进程同样不设置 `DIPLAY_AUTH_ASSETS_DIR`。
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-connecttime-55.init.gradle --console=plain
+```
+
+同包 ANW 对照文件 `anw-connect-poll-1s.enabled` 放在应用内部 files 或外部 Android/data/com.shihab.diplay.repair1.geely8600/files，下一次连接时生效，仅影响启用的厂商后端。默认策略与对照的真实收益须读 `CONNECTION_TIMING` 实车记录。
+
+## 54 / 1.2.21-WIFISTART 测试包（12 月 11 日已装车，完整验收待测）
+
+54 的版本身份由 `scripts/geely-wifistart-54.init.gradle` 固定：versionCode 54，versionName `1.2.21-WIFISTART`。它在53之上加快未遇到冲突、未恢复的新mDNS实例探测，改动和边界见 `vendor/jmdns/README.md`。M5完成代码、测试和本地提交，Windows完成全量测试、Lint、实际APK验包、独立审查和OSS分发；完整身份见[54发布记录](RELEASE-54-20261210.md)。主机上的服务发现提速不等于车上整次连接的收益，不含音画同步修复。52、53的recipe和已发布包保留。复现命令：
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-wifistart-54.init.gradle --console=plain
+```
+
+54 没有新增开关。`shared` 的 mDNS 测试（`InterfaceMdns*`）会真的发出少量以测试名字注册的 mDNS 报文，运行约多 40 秒；在 Mac 上这些报文会到达构建机所在的局域网，Windows 构建机上是否外发没有核对过。
+
+## 53 / 1.2.20-WIFILINK-AVDIAG 测试包（已构建，未装车）
+
+53 的版本身份由 `scripts/geely-wifilink-avdiag-53.init.gradle` 固定：versionCode 53，versionName `1.2.20-WIFILINK-AVDIAG`。它在52之上减少无线拆除/重连中的多余线程等待，以及建链中的无用反向DNS查询（均在 `vendor/jmdns`，改动清单见该目录的README），并增加音频控制端口的读取和日志。不含音画同步修复；Wi-Fi 的改动只有主机测量，车上的连接时间没有测。内容和边界见[12 月 10 日变更记录](CHANGES-20261210.md)。52 的 recipe 和已发布的包不变。Windows已完成构建验包和OSS分发，身份与结果见[53发布记录](RELEASE-53-20261210.md)。复现命令与52相同，只换init脚本：
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-wifilink-avdiag-53.init.gradle --console=plain
+```
+
+52 的两个对照开关在 53 里照旧有效。53 没有新增开关。
+
+## 52 / 1.2.19-NATIVEFIX 测试包（已构建，12 月 10 日装车）
+
+52 的版本身份由 `scripts/geely-nativefix-52.init.gradle` 固定：versionCode 52，versionName `1.2.19-NATIVEFIX`。源码在分支 `codex/native-repair-av-perf-20261209`，起点是 51 的 `43819d1`。Mac 上只做了实现和主机测试，没有产出 APK；Windows 已完成最终构建、验包、推送和 OSS 分发，实际包身份见[52 发布记录](RELEASE-52-20261209.md)。复现构建命令：
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-nativefix-52.init.gradle --console=plain
+```
+
+构建前同样要让 `DIPLAY_AUTH_ASSETS_DIR` 保持未设置。验包沿用 51 的门禁：同包名、同 v1 签名、API18、单个 DEX035、三个 helper，以及 78 项受保护的 assets/native 不变。52 没有改本地库、JNI、5GHz 维护、USB 保护、HUD 和导航/媒体音量路由。用 51 的 recipe 或不带 recipe 构建出来的包不是 52，即使源码相同。
+
+52 带两个只用于车上对照的开关。它们是普通的空文件，放在应用内部的 `files` 目录或外部的 `Android/data/com.shihab.diplay.repair1.geely8600/files` 目录下，下一次连接时生效，不会被应用删除，删掉文件后恢复默认：
+
+- `audio-raw-head-feedback.enabled`：无线音乐的播放位置按 51 的方式回答（混音器取走的位置）。
+- `video-newest-output-only.enabled`：主屏按 51 的方式只显示每轮最新的一张已解码画面。
+
+装车后先读日志确认改动有没有起作用，再谈效果。音频看 `feedback_timing` 或 `track_plan` 行末尾的 `outputLatency=`：`platform:NNms` 表示采用了系统报告的 NN 毫秒，`none`、`unreported`、`implausible` 表示这台车上这项改动不起作用。视频看 `pipeline` 行末尾的 `pacePeriodUs=`（应接近 17,543）和 `paced=`（实际多交给显示的画面数，是否真的显示出来要拍屏确认），以及 `superseded=` 是否下降。这些都是软件计数，口型偏差和画面流畅度要用外部设备拍屏录音、在有和没有对照文件时各测几次。
+
+主机测试的结果和没有覆盖的项目见[工作记录](aegis/work/2026-12-08-app-performance/20-checkpoint.md)。
+
+## 51 / 1.2.18-PERF（2026-12-09 现场记录为车上版本）
+
+版本recipe：`scripts/geely-perf-51.init.gradle`（构建前以文件实际身份为准）。Windows最终构建及验包仍使用原门禁，不在Mac产出分发包：
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-perf-51.init.gradle --console=plain
+```
+
+构建前unset `DIPLAY_AUTH_ASSETS_DIR`，保留同包名/同签名/API18/单DEX035/三helper和既有native边界。除常规验包外核对六语言与fallback、Media3不可达入口裁剪、诊断预算异常路径、D1阻断/成功恢复。Mac主机测试不能替代H53音画、触控、USB长测或实际存储能力。最终APK大小、SHA和上传结果由Windows交付记录提供。
+
+预算配置仍是`files/forensics/config.properties`（default256MiB，hard3,000,000,000B，free floor>=512MiB）。API18报告/audio新增长使用同一Store且不驱逐旧证据；旧超限/未知扫描如实拒绝，关闭不确认保留旧代。API29 MediaStore/SAF不在本次硬保证内，详见[ADR-0016](adr/ADR-0016-unattended-forensics.md)。
+
 ## 当前测试版 49 / 1.2.16-STOCK5G（2026-12-08）
 
 49 的版本身份由 `scripts/geely-stock-hotspot-49.init.gradle` 固定。不带这个脚本的默认变体，或者用下文 43/45 的脚本，构建出来的都不是 49。在 Windows 仓库根目录执行：

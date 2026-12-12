@@ -83,8 +83,9 @@ class ExternalProducer(
     /** Normal upper bound for the given physical block size, in bytes. */
     val bound: (blockBytes: Long) -> Long,
     val note: String,
+    private val actualScan: ((Long) -> Long)? = null,
 ) {
-    fun actual(blockBytes: Long): Long = paths.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) }
+    fun actual(blockBytes: Long): Long = actualScan?.invoke(blockBytes) ?: paths.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) }
 }
 
 /**
@@ -192,10 +193,20 @@ class QuotaStream internal constructor(private val delegate: FileOutputStream, p
 /** Why a reservation was refused. */
 enum class RefusalReason { QUOTA, LOW_SPACE, INVALID_REQUEST, STORE_UNAVAILABLE }
 
-class ReservationResult private constructor(val reservation: Reservation?, val refusal: RefusalReason?, val detail: String) {
+class ReservationResult private constructor(
+    val reservation: Reservation?,
+    val refusal: RefusalReason?,
+    val detail: String,
+    /**
+     * With [RefusalReason.LOW_SPACE]: the free space could not be READ, so the floor cannot be proven. The
+     * refusal is the same; it is not a measured shortage and must not be reported to the user as one.
+     */
+    val freeSpaceUnknown: Boolean = false,
+) {
     companion object {
         fun granted(reservation: Reservation) = ReservationResult(reservation, null, "")
-        fun refused(reason: RefusalReason, detail: String) = ReservationResult(null, reason, detail)
+        fun refused(reason: RefusalReason, detail: String, freeSpaceUnknown: Boolean = false) =
+            ReservationResult(null, reason, detail, freeSpaceUnknown)
     }
 }
 
@@ -257,8 +268,21 @@ class ForensicsStore(
     /** Bytes currently charged: scan (minus open reservations' paths) + open reservations + external. */
     fun chargedBytes(): Long = synchronized(lock) { chargedLocked() }
 
+    /**
+     * How many full passes over the producer list (each one lists every producer directory, including the
+     * shared-storage root) and how many recursive scans of the forensics root this Store has done. Plain
+     * counters for measurement; nothing decides on them.
+     */
+    @Volatile
+    var producerScanPasses = 0L
+        private set
+
+    @Volatile
+    var rootScans = 0L
+        private set
+
     fun externalBytes(): Long = countedExternal.sumOf { FileSafety.sizeOf(it, blockBytes = blockBytes) } +
-        producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }
+        producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }.also { producerScanPasses++ }
 
     /**
      * Free-space promise of existing producers: their FULL charge max(actual, bound), not bound - actual.
@@ -266,12 +290,19 @@ class ForensicsStore(
      * include bytes the snapshot did not see (old available + new actual). Like open reservations, the whole
      * promise is deducted; the realized part is counted twice, bounded by the producers' bounds.
      */
-    fun producerPromiseBytes(): Long = producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }
+    fun producerPromiseBytes(): Long = producers.sumOf { maxOf(it.actual(blockBytes), it.bound(blockBytes)) }.also { producerScanPasses++ }
 
     /** Per-producer accounting for the capability report. */
     fun producerReport(): String = producers.joinToString(";") {
         "${it.name}:actual=${it.actual(blockBytes)},bound=${it.bound(blockBytes)},${it.note}"
-    }
+    }.also { producerScanPasses++ }
+
+    /**
+     * For diagnostic text only (capability report, incident metadata, log lines): the value, or the named
+     * unknown when a producer scan cannot be completed. Admission never reads this; [reserve] and
+     * [checkOutsideBudget] rescan and refuse on their own.
+     */
+    fun describe(read: () -> Any): Any = try { read() } catch (error: Exception) { "SCAN_UNKNOWN:${error.message}" }
 
     /**
      * Free-space check for writes that are deliberately OUTSIDE the diagnostic budget (program code such
@@ -281,7 +312,10 @@ class ForensicsStore(
     fun checkOutsideBudget(bytes: Long): String? = synchronized(lock) {
         val available = runCatching { freeSpace.availableBytes() }.getOrDefault(-1L)
         if (available < 0) return@synchronized "free_space_unknown"
-        val outstanding = open.values.sumOf { it.reservedBytes } + producerPromiseBytes()
+        // An unknown producer scan is a refusal with its reason, like in reserve; never an exception.
+        val outstanding = open.values.sumOf { it.reservedBytes } + try { producerPromiseBytes() } catch (error: Exception) {
+            return@synchronized "SCAN_UNKNOWN:${error.javaClass.simpleName}:${error.message}"
+        }
         if (available - outstanding - bytes < budget.freeReserveBytes)
             "LOW_SPACE:available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}" else null
     }
@@ -296,12 +330,18 @@ class ForensicsStore(
         ownedPaths.forEach { if (!isInside(it)) return refuse(RefusalReason.INVALID_REQUEST, "path_outside:${it.name}") }
         synchronized(lock) {
             if (!root.isDirectory) return refuse(RefusalReason.STORE_UNAVAILABLE, "root_missing")
-            var attempt = check(bytes)
-            if (attempt != null && evictable) {
-                evictLocked(bytes, ownedPaths)
-                attempt = check(bytes)
+            var attempt = try { check(bytes) } catch (error: Exception) {
+                return refuse(RefusalReason.STORE_UNAVAILABLE, "SCAN_UNKNOWN:${error.javaClass.simpleName}:${error.message}")
             }
-            if (attempt != null) return refuse(attempt.first, attempt.second)
+            if (attempt != null && evictable) {
+                try {
+                    evictLocked(bytes, ownedPaths)
+                    attempt = check(bytes)
+                } catch (error: Exception) {
+                    return refuse(RefusalReason.STORE_UNAVAILABLE, "SCAN_UNKNOWN:${error.javaClass.simpleName}:${error.message}")
+                }
+            }
+            if (attempt != null) return refuse(attempt.reason, attempt.detail, attempt.freeSpaceUnknown)
             val reservation = Reservation(
                 this, nextId++, bytes, ownedPaths.map { it.absoluteFile }, purpose, blockBytes, maxEntriesPerReservation,
             )
@@ -328,13 +368,16 @@ class ForensicsStore(
     /** Charged bytes above the limit right now (existing debts can exceed it; nothing new is granted then). */
     fun overLimitBytes(): Long = (chargedBytes() - budget.limitBytes).coerceAtLeast(0)
 
-    private fun check(bytes: Long): Pair<RefusalReason, String>? {
+    private class Refused(val reason: RefusalReason, val detail: String, val freeSpaceUnknown: Boolean = false)
+
+    private fun check(bytes: Long): Refused? {
         val charged = chargedLocked()
         if (charged + bytes > budget.limitBytes) {
-            return RefusalReason.QUOTA to "charged=$charged request=$bytes limit=${budget.limitBytes}"
+            return Refused(RefusalReason.QUOTA, "charged=$charged request=$bytes limit=${budget.limitBytes}")
         }
         val available = runCatching { freeSpace.availableBytes() }.getOrDefault(-1L)
-        if (available < 0) return RefusalReason.LOW_SPACE to "free_space_unknown"
+        // Not readable is refused like a shortage (the floor cannot be proven) but is marked as unknown.
+        if (available < 0) return Refused(RefusalReason.LOW_SPACE, "free_space_unknown", freeSpaceUnknown = true)
         // Conservative by design: subtract the FULL promise of every open reservation. Writers do not
         // hold this lock, so any "already realized" measurement can be paired with a stale snapshot
         // (and the black box truncates/rewrites, so realized size is not monotonic). Since no writer
@@ -344,15 +387,15 @@ class ForensicsStore(
         // Existing producers' full promise (see producerPromiseBytes) is kept off the floor as well.
         val outstanding = open.values.sumOf { it.reservedBytes } + producerPromiseBytes()
         if (available - outstanding - bytes < budget.freeReserveBytes) {
-            return RefusalReason.LOW_SPACE to
-                "available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}"
+            return Refused(RefusalReason.LOW_SPACE,
+                "available=$available outstanding=$outstanding request=$bytes floor=${budget.freeReserveBytes}")
         }
         return null
     }
 
-    private fun refuse(reason: RefusalReason, detail: String): ReservationResult {
+    private fun refuse(reason: RefusalReason, detail: String, freeSpaceUnknown: Boolean = false): ReservationResult {
         lastRefusal = "$reason:$detail"
-        return ReservationResult.refused(reason, detail)
+        return ReservationResult.refused(reason, detail, freeSpaceUnknown)
     }
 
     internal fun releaseReservation(reservation: Reservation) {
@@ -369,6 +412,7 @@ class ForensicsStore(
     private fun chargedLocked(): Long {
         val excluded = open.values.flatMap { it.ownedPaths }
         val scanned = FileSafety.sizeOf(root, excluded, blockBytes)
+        rootScans++
         return scanned + open.values.sumOf { it.reservedBytes } + externalBytes()
     }
 

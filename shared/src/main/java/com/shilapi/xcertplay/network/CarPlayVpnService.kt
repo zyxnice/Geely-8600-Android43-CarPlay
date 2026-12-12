@@ -259,7 +259,7 @@ class CarPlayVpnService : VpnService() {
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
                 socket.setSoLinger(true, 0)
-                val session = synchronized(this) {
+                val (session, listener) = synchronized(this) {
                     if (!active.get() || generation != attachGeneration) {
                         socket.close()
                         return
@@ -295,8 +295,10 @@ class CarPlayVpnService : VpnService() {
                             }
                         },
                         media = current.media,
-                    ).also(::addSession)
+                    ).also(::addSession) to current.listener
                 }
+                // Never call diagnostics while holding the service lock.
+                runCatching { listener.onControlSocketAccepted() }
                 session.start()
             }
         } catch (error: IOException) {

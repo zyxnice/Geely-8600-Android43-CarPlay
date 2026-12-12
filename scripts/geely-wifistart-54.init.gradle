@@ -1,0 +1,24 @@
+// Candidate 54 / 1.2.21-WIFISTART: 53 plus
+//   - a newly created interface mDNS responder probes at the protocol's pace (a random 0-250 ms,
+//     then 250 ms apart) instead of a second apart, so on a development host it can answer for the
+//     AirPlay service about 2.7 s after it is created instead of about 5.0 s.
+// The wait after the last probe, the announcements, the one-second pace of a host that is not
+// announced after a conflict or a recovery, and the goodbye are as in 53. Host measurement only: how
+// this wait overlaps Bluetooth and the phone joining the network in the vehicle has not been
+// measured, so no connection time is claimed for it.
+// No lip-sync fix is in it. The 52 and 53 artifacts and their recipes stay as they are.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(54)
+                        out.versionName.set('1.2.21-WIFISTART')
+                    }
+                }
+            }
+        }
+    }
+}

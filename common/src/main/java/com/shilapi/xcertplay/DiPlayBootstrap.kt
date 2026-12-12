@@ -12,6 +12,13 @@ import java.security.MessageDigest
 internal object DiPlayBootstrap {
     @Volatile private var ready = false
 
+    private var prepared: LocalMfiAuthenticationClient.Startup? = null
+
+    /** A single cold launch, never a reusable process-wide credential cache. */
+    @Synchronized fun takeStartup(): LocalMfiAuthenticationClient.Startup? =
+        prepared.also { prepared = null }
+
+
     @Synchronized fun ensure(context: Context) {
         if (ready) return
         val privateData = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -22,7 +29,7 @@ internal object DiPlayBootstrap {
             context.filesDir
         }
         val target = File(privateData, LocalMfiAuthenticationClient.DIRECTORY)
-        if (!target.exists()) {
+        val verified = if (!target.exists()) {
             val staging = File(privateData, "offline-mfi-staging")
             staging.deleteRecursively()
             check(staging.mkdirs()) { "Could not prepare local authentication" }
@@ -37,15 +44,19 @@ internal object DiPlayBootstrap {
                     file.setReadable(false, false); file.setReadable(true, true)
                     file.setWritable(false, false); file.setWritable(true, true)
                 }
-                LocalMfiAuthenticationClient.load(staging)
+                val staged = LocalMfiAuthenticationClient.prepareStartup(staging)
                 check(staging.renameTo(target)) { "Could not install local authentication" }
+                staged
             } finally {
                 staging.deleteRecursively()
             }
-        }
-        LocalMfiAuthenticationClient.load(target)
+        } else LocalMfiAuthenticationClient.prepareStartup(target)
         AirPlayPersistence.saveMfiTarget(context, MfiTarget.LOCAL)
         AirPlayPersistence.saveDebugLogsEnabled(context, false)
+        prepared = verified
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            synchronized(this) { prepared = null }
+        }, 15_000L)
         ready = true
     }
 

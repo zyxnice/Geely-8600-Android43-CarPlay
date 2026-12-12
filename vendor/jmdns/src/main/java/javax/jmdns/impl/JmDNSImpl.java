@@ -333,6 +333,13 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
      */
     private long _lastThrottleIncrement;
 
+    /**
+     * DiPlay local change: true until a conflict reverts the state of this instance's host or of one of
+     * its services, or the instance goes through recover(). It only ever changes from true to false.
+     * Prober reads it to tell the first probe by an instance nobody has contested from a re-probe.
+     */
+    private volatile boolean _neverContested = true;
+
     private final ExecutorService _executor = Executors.newSingleThreadExecutor(new NamedThreadFactory("JmDNS"));
 
     /**
@@ -530,17 +537,22 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
                 // monitor, checking on each notify (or timeout) that the
                 // listener thread has stopped.
                 //
-                while (_incomingListener != null && _incomingListener.isAlive()) {
-                    synchronized (this) {
-                        try {
-                            if (_incomingListener != null && _incomingListener.isAlive()) {
-                                // wait time is arbitrary, we're really expecting notification.
-                                logger.debug("closeMulticastSocket(): waiting for jmDNS monitor");
-                                this.wait(1000);
-                            }
-                        } catch (InterruptedException ignored) {
-                            // Ignored
-                        }
+                // DiPlay local change: upstream waited here on the JmDNS monitor, a second at a time,
+                // "expecting notification" - but nothing notifies that monitor when the listener ends,
+                // so a close that found the listener still alive here (every one measured) sat out
+                // the whole second while the listener ended within milliseconds.
+                // Thread.join() is woken by the thread's own termination, which is the condition this
+                // loop is about. The loop still ends only when the listener thread is dead, with the
+                // same one-second re-check. The comment above avoided join() because the joining
+                // thread held a lock the listener needed; neither caller of this method (close(),
+                // __recover()) holds the JmDNS monitor or the IO lock at this point.
+                final Thread listener = _incomingListener;
+                while (listener != null && listener.isAlive()) {
+                    try {
+                        logger.debug("closeMulticastSocket(): waiting for the listener thread to end");
+                        listener.join(1000);
+                    } catch (InterruptedException ignored) {
+                        // Ignored
                     }
                 }
                 _incomingListener = null;
@@ -1842,6 +1854,9 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
         synchronized (_recoverLock) {
             // Stop JmDNS
             // This protects against recursive calls
+            // DiPlay local change: probing after a recovery keeps upstream's slower pace. Marked before
+            // the state is cancelled, so no probe task started from here on can read it unmarked.
+            this.markContested();
             if (this.cancelState()) {
                 final String newThreadName = this.getName() + ".recover()";
                 logger.debug("{} thread {}", newThreadName, Thread.currentThread().getName());
@@ -2325,6 +2340,23 @@ public class JmDNSImpl extends JmDNS implements DNSStatefulObject, DNSTaskStarte
 
     public void setThrottle(int throttle) {
         this._throttle = throttle;
+    }
+
+    /**
+     * DiPlay local change, see {@link javax.jmdns.impl.tasks.state.Prober#start(java.util.Timer)}.
+     *
+     * @return true while no conflict has reverted a state of this instance and it has not been through recover()
+     */
+    public boolean isNeverContested() {
+        return _neverContested;
+    }
+
+    /**
+     * DiPlay local change. Called by {@link DNSStatefulObject.DefaultImplementation#revertState()} before
+     * it releases a name, and by {@link #recover()} before it cancels the state.
+     */
+    void markContested() {
+        _neverContested = false;
     }
 
     public int getThrottle() {

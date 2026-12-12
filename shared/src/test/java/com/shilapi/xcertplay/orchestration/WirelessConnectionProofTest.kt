@@ -4,6 +4,20 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class WirelessConnectionProofTest {
+    @Test fun closedTunnelCannotConfirmALaterPicture() {
+        var saves = 0
+        val proof = WirelessConnectionProof<Any>()
+        val session = Any()
+        proof.begin(1) { saves++ }
+        proof.activate(1, session)
+        proof.authenticated(1)
+        proof.forgetAuthentication()
+        proof.rendered(1, session)
+        assertEquals(0, saves)
+        proof.authenticated(1)
+        assertEquals(1, saves)
+    }
+
     @Test fun authenticationWithoutVideoDoesNotConfirm() {
         var saves = 0
         val proof = WirelessConnectionProof<Any>()

@@ -4,6 +4,9 @@
     <application android:name="android.app.Application"
         android:label="${geelyTestLabel}" tools:replace="android:name,android:label">
         <meta-data android:name="com.shilapi.xcertplay.GEELY_WIFI_TRIAL" android:value="${geelyWifiTrial}" />
+        <!-- H53/API18 never enters the Android-6+ standalone media player. Removing its manifest
+             root lets R8 discard Media3 without touching CarPlay's MediaCodec projection path. -->
+        <activity android:name="com.shilapi.xcertplay.CarPlayVideoActivity" tools:node="remove" />
         <!-- Parked, explicit diagnostic only. No boot or automatic speech binding. -->
         <receiver android:name="com.shilapi.xcertplay.GeelyPhoneNavigationProbeReceiver"
             android:exported="true" android:permission="android.permission.DUMP">

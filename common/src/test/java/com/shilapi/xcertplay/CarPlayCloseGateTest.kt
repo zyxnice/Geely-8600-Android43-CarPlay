@@ -24,7 +24,7 @@ import org.robolectric.annotation.LooperMode
 
 /** Drives the Activity shutdown path with a real controller and a failing closeable resource. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [29])
+@Config(sdk = [29], shadows = [LateMuxConnectionShadow::class, LateMuxRequestShadow::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class CarPlayCloseGateTest {
     private lateinit var activity: CarPlayHostActivity
@@ -46,6 +46,8 @@ class CarPlayCloseGateTest {
         controller?.awaitClosed(2000)
         teardown.shutdownNow()
         (field("airPlayCommandExecutor") as ExecutorService).shutdownNow()
+        CarPlayBackgroundSession::class.java.getDeclaredField("pendingClose").apply { isAccessible = true }
+            .set(CarPlayBackgroundSession, null)
         CarPlayBackgroundSession.clear()
     }
 
@@ -94,6 +96,99 @@ class CarPlayCloseGateTest {
         assertEquals(3, completed)
     }
 
+    /** The real executor can outlive the bounded teardown wait without any resource close failing. */
+    @Test fun lateExecutorTerminationCannotValidateAnEarlierResourceSnapshot() {
+        installController(failClose = false)
+        val current = controller!!
+        val executor = current.javaClass.getDeclaredField("executor").apply { isAccessible = true }
+            .get(current) as ExecutorService
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        executor.execute {
+            entered.countDown()
+            var done = false
+            while (!done) try {
+                release.await()
+                done = true
+            } catch (_: InterruptedException) { /* Reproduce a worker that finishes late. */ }
+        }
+        assertTrue(entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            current.close()
+            assertFalse(current.awaitClosed(4_000))
+        } finally {
+            release.countDown()
+        }
+        assertTrue(executor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS))
+        assertFalse("late termination cannot prove a late-published resource was cleaned", current.awaitClosed(0))
+    }
+
+    @Test fun executorTerminationNeverOverridesAResourceCloseFailure() {
+        installController(failClose = true)
+        val current = controller!!
+        current.close()
+        assertFalse(current.awaitClosed(4_000))
+        val executor = current.javaClass.getDeclaredField("executor").apply { isAccessible = true }
+            .get(current) as ExecutorService
+        assertTrue(executor.isTerminated)
+        assertFalse(current.awaitClosed(0))
+    }
+
+    /** Real USB session + USBMUX handshake delayed by the driver until the early cleanup snapshot is over. */
+    @Test fun lateMuxHandshakeAndPublicationNeverPassAnEarlierCleanResourceSnapshot() {
+        installController(failClose = false)
+        val current = controller!!
+        val executor = current.javaClass.getDeclaredField("executor").apply { isAccessible = true }
+            .get(current) as ExecutorService
+        LateMuxDriver.reset()
+        val pipe = lateMuxPipe()
+        val published = java.util.concurrent.CountDownLatch(1)
+        executor.execute {
+            try {
+                val mux = com.shilapi.xcertplay.transport.Iap2UsbMuxHost.open(pipe)
+                // Same open-then-publish boundary as runStack, without later pairing/MFi work.
+                current.javaClass.getDeclaredField("mux").apply { isAccessible = true }.set(current, mux)
+            } finally { published.countDown() }
+        }
+        assertTrue(LateMuxDriver.entered.await(2, java.util.concurrent.TimeUnit.SECONDS))
+        try {
+            current.close()
+            assertFalse(current.awaitClosed(4_000))
+            LateMuxDriver.release.countDown()
+            assertTrue(published.await(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(executor.awaitTermination(2, java.util.concurrent.TimeUnit.SECONDS))
+            assertNotNull(current.javaClass.getDeclaredField("mux").apply { isAccessible = true }.get(current))
+            assertFalse("a live, late-published USBMUX host must not authorize a new owner", current.awaitClosed(0))
+        } finally {
+            LateMuxDriver.release.countDown()
+            published.await(2, java.util.concurrent.TimeUnit.SECONDS)
+            (current.javaClass.getDeclaredField("mux").apply { isAccessible = true }.get(current)
+                as? com.shilapi.xcertplay.transport.Iap2UsbMuxHost)?.close()
+            pipe.close()
+        }
+    }
+
+    private fun lateMuxPipe(): com.shilapi.xcertplay.transport.Iap2UsbSession {
+        val connection = org.robolectric.util.ReflectionHelpers.callConstructor(android.hardware.usb.UsbDeviceConnection::class.java,
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(android.hardware.usb.UsbDevice::class.java, null))
+        fun endpoint(address: Int) = org.robolectric.util.ReflectionHelpers.callConstructor(android.hardware.usb.UsbEndpoint::class.java,
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, address),
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 2),
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 512),
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0))
+        val intf = org.robolectric.util.ReflectionHelpers.callConstructor(android.hardware.usb.UsbInterface::class.java,
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 1),
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 0),
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(String::class.java, "USBMUX"),
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 255),
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 254),
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(Int::class.javaPrimitiveType, 2))
+        return com.shilapi.xcertplay.transport.Iap2UsbSession::class.java.getDeclaredConstructor(
+            android.hardware.usb.UsbDeviceConnection::class.java, android.hardware.usb.UsbInterface::class.java,
+            android.hardware.usb.UsbEndpoint::class.java, android.hardware.usb.UsbEndpoint::class.java)
+            .apply { isAccessible = true }.newInstance(connection, intf, endpoint(4), endpoint(0x85))
+    }
+
     private fun installController(failClose: Boolean) {
         val provider = object : Iap2LocationProvider {
             override fun start() = false
@@ -126,4 +221,46 @@ class CarPlayCloseGateTest {
         .apply { isAccessible = true }.get(activity)
     private fun setField(name: String, value: Any) = activity.javaClass.getDeclaredField(name)
         .apply { isAccessible = true }.set(activity, value)
+}
+
+/** Driver boundary only. The USB session, handshake, reader and close protocol remain production code. */
+object LateMuxDriver {
+    var entered = java.util.concurrent.CountDownLatch(1)
+    var release = java.util.concurrent.CountDownLatch(1)
+    var first = true
+    var request: android.hardware.usb.UsbRequest? = null
+    var buffer: java.nio.ByteBuffer? = null
+    fun reset() { entered = java.util.concurrent.CountDownLatch(1); release = java.util.concurrent.CountDownLatch(1)
+        first = true; request = null; buffer = null }
+}
+
+@org.robolectric.annotation.Implements(android.hardware.usb.UsbDeviceConnection::class)
+class LateMuxConnectionShadow {
+    @org.robolectric.annotation.Implementation fun bulkTransfer(endpoint: android.hardware.usb.UsbEndpoint,
+        buffer: ByteArray, length: Int, timeoutMillis: Int) = length
+    @org.robolectric.annotation.Implementation fun requestWait(timeout: Long): android.hardware.usb.UsbRequest {
+        if (LateMuxDriver.first) {
+            LateMuxDriver.entered.countDown()
+            var ready = false
+            while (!ready) try { LateMuxDriver.release.await(); ready = true } catch (_: InterruptedException) { }
+            LateMuxDriver.first = false
+            LateMuxDriver.buffer!!.put(byteArrayOf(0,0,0,0, 0,0,0,20, 0,0,0,2, 0,0,0,0, 0,0,0,0))
+            return LateMuxDriver.request!!
+        }
+        Thread.sleep(timeout.coerceAtMost(10))
+        throw java.util.concurrent.TimeoutException()
+    }
+    @org.robolectric.annotation.Implementation fun close() = Unit
+}
+
+@org.robolectric.annotation.Implements(android.hardware.usb.UsbRequest::class)
+class LateMuxRequestShadow {
+    @org.robolectric.annotation.RealObject private lateinit var actual: android.hardware.usb.UsbRequest
+    @org.robolectric.annotation.Implementation fun initialize(connection: android.hardware.usb.UsbDeviceConnection,
+        endpoint: android.hardware.usb.UsbEndpoint) = true
+    @org.robolectric.annotation.Implementation fun queue(buffer: java.nio.ByteBuffer): Boolean {
+        LateMuxDriver.request = actual; LateMuxDriver.buffer = buffer; return true
+    }
+    @org.robolectric.annotation.Implementation fun cancel() = true
+    @org.robolectric.annotation.Implementation fun close() = Unit
 }

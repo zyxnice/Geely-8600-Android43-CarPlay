@@ -494,4 +494,12 @@
     <string name="diplay_appearance">Вигляд</string>
     <string name="diplay_simple_mode">Простий режим</string>
     <string name="diplay_simple_mode_description">Суцільні графітові поверхні без скляного матеріалу. Вимкніть, щоб повернути скло. Діє одразу, з’єднання зберігається.</string>
+    <string name="report_failure_storage_not_ready">Сховище ще не готове. Зачекайте, доки сховище головного пристрою стане доступним, і повторіть спробу.</string>
+    <string name="report_failure_low_space">Недостатньо вільного місця. Звільніть місце на головному пристрої та повторіть спробу.</string>
+    <string name="report_failure_limit_reached">Дані діагностики досягли ліміту сховища. Перенесіть старі звіти DiPlay з головного пристрою та повторіть спробу.</string>
+    <string name="report_failure_busy">Діагностика зараз зайнята. Повторіть спробу трохи пізніше.</string>
+    <string name="report_failure_try_later">Діагностика ще запускається або зупиняється. Повторіть спробу трохи пізніше.</string>
+    <string name="report_failure_not_running">Сховище діагностики не запущено. Відкрийте головний екран CarPlay або перезапустіть DiPlay і повторіть спробу.</string>
+    <string name="report_failure_other">Не вдалося записати звіт. Перевірте сховище та повторіть спробу.</string>
+    <string name="legacy_report_retry">Повторити</string>
 </resources>

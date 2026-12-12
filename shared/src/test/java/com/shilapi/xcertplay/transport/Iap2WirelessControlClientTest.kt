@@ -126,4 +126,26 @@ class Iap2WirelessControlClientTest {
 
     private fun ByteArray.hex(): String =
         joinToString(separator = "") { "%02x".format(it.toInt() and 0xff) }
+
+    @Test fun successfulSendsAreObservedIndependentlyOfTheHighestControlStage() {
+        val wifi = Iap2WirelessControlStage.WIFI_CONFIG_SENT
+        val post = Iap2WirelessControlStage.POST_TRANSPORT_WIFI_CONFIG_SENT
+        val start = Iap2WirelessControlStage.CARPLAY_START_SENT
+        for (order in listOf(listOf(start, wifi, wifi), listOf(post, start), listOf(wifi, start, post))) {
+            val observed = mutableListOf<Iap2WirelessControlStage>()
+            var stage = Iap2WirelessControlStage.SUBSCRIBED
+            for (sent in order) {
+                stage = Iap2WirelessControlClient.sendAndReport(stage, sent, { observed.add(it) }) {}
+            }
+            assertEquals(order, observed)
+            assertEquals(order.maxBy { it.ordinal }, stage)
+            val failure = runCatching {
+                Iap2WirelessControlClient.sendAndReport(stage, wifi, { observed.add(it) }) {
+                    throw java.io.IOException("write failed")
+                }
+            }
+            assertTrue(failure.exceptionOrNull() is java.io.IOException)
+            assertEquals(order, observed)
+        }
+    }
 }

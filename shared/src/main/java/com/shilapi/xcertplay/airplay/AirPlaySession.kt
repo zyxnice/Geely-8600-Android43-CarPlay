@@ -29,10 +29,13 @@ data class AirPlayDeviceInfo(
 
 /** Session lifecycle and command callbacks for the driver/UI layer. */
 interface AirPlaySessionListener {
+    fun onControlSocketAccepted() {}
     fun onSessionActive(session: AirPlaySession) {}
     fun onSessionEnded(session: AirPlaySession) {}
     fun onDisconnectObserved(session: AirPlaySession?, evidence: AirPlayDisconnectEvidence) {}
     fun onVideoFrameRendered(session: AirPlaySession) {}
+    /** The first request parsed on this control connection, before it is handled. Once per session. */
+    fun onFirstControlRequest(session: AirPlaySession) {}
     fun onTransportError(message: String) {}
     fun onDeviceInfo(session: AirPlaySession, info: AirPlayDeviceInfo) {}
     fun onHostUiRequested(session: AirPlaySession) {}
@@ -85,6 +88,18 @@ class AirPlaySession(
     private var clusterStreamSetups = 0
 
     private val closed = AtomicBoolean(false)
+    internal val isClosed: Boolean get() = closed.get()
+    // A replaced control socket may still be open long enough to send SETUP or another RECORD.
+    @Volatile private var superseded = false
+    internal val acceptsStreams: Boolean get() = !superseded && !isClosed
+    internal fun retireStreams() { superseded = true }
+
+    // A decoder may submit MAIN before RECORD. A new SETUP invalidates the old decoder's token.
+    private val rendered = Any()
+    private val mainPicture = java.util.concurrent.atomic.AtomicReference<Any?>()
+    internal val hasMainPicture: Boolean get() = mainPicture.get() === rendered
+    internal fun replaceMainPicture(token: Any?) { mainPicture.set(token) }
+
     private val notified = AtomicBoolean(false)
     private var eventServer: ServerSocket? = null
     private var eventSocket: Socket? = null
@@ -101,6 +116,8 @@ class AirPlaySession(
     private val eventThreads = CopyOnWriteArrayList<Thread>()
     /** Forensic stage probe for this control connection; null when the forensics runtime is not installed. */
     @Volatile private var forensicProbe: ControlSessionProbe? = null
+    // Read and written on the control thread only.
+    private var firstControlRequestReported = false
 
     val host: String = socket.inetAddress?.hostAddress ?: ""
     val localAddress: InetAddress? = socket.localAddress
@@ -114,10 +131,13 @@ class AirPlaySession(
 
     fun syncedNtp(): BigInteger = ntp.syncedNtp()
 
+    /** Whether the timing port has matched the phone's clock yet, and the mapping it uses. */
+    internal fun phoneClock(): com.shilapi.xcertplay.forensics.PhoneClockSnapshot = ntp.forensicSnapshot()
+
     internal fun logDebug(message: String) = debugLog(message)
 
-    internal fun videoFrameRendered() {
-        if (!closed.get()) listener.onVideoFrameRendered(this)
+    internal fun videoFrameRendered(token: Any) {
+        if (acceptsStreams && mainPicture.compareAndSet(token, rendered)) listener.onVideoFrameRendered(this)
     }
 
     internal fun logTrace(message: String) = trace(message)
@@ -170,7 +190,7 @@ class AirPlaySession(
 
     fun sendCommand(command: Map<String, Any?>): Boolean {
         val waitingAt = System.nanoTime()
-        val diagnostic: String?
+        val diagnostic: EventSendStats.Window?
         val sent = synchronized(eventWriteLock) {
             eventSendStats.record(EventSendStats.Stage.LOCK_WAIT, System.nanoTime() - waitingAt)
             val result = sendCommandLocked(command)
@@ -178,7 +198,7 @@ class AirPlaySession(
             result
         }
         // Keep optional diagnostic I/O out of the event encryption/socket lock.
-        diagnostic?.let { Log.i(TAG, it) }
+        diagnostic?.let { Log.i(TAG, it.format()) }
         return sent
     }
 
@@ -411,6 +431,11 @@ class AirPlaySession(
                 accumulated = parsed.rest
                 probe?.parsed(parsed.messages.size, accumulated.size, if (activeCipher != null) encBuf.size else 0)
                 for (request in parsed.messages) {
+                    if (!firstControlRequestReported) {
+                        firstControlRequestReported = true
+                        // Timing only; a failing observer must not disturb the control loop.
+                        runCatching { listener.onFirstControlRequest(this) }
+                    }
                     val cseq = request.headers["cseq"] ?: "-"
                     val path = request.path.lowercase()
                     val showInDebugOverlay =

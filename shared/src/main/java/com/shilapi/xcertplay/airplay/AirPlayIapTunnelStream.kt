@@ -1,6 +1,6 @@
 package com.shilapi.xcertplay.airplay
 
-import com.shilapi.xcertplay.transport.BlockingDuplexByteStream
+import com.shilapi.xcertplay.transport.WakeableDuplexByteStream
 import java.io.IOException
 import java.util.ArrayDeque
 import kotlin.math.min
@@ -12,15 +12,16 @@ import kotlin.math.min
  * event channel using the `iAPSendMessage` command.
  */
 internal class AirPlayIapTunnelStream(
-    private val session: AirPlaySession,
+    internal val session: AirPlaySession,
     private val tunnel: IapTunnel,
     private val sendCommand: (ByteArray, Long) -> Boolean = { data, timeoutMillis ->
         session.sendIapMessage(data, timeoutMillis)
     },
-) : BlockingDuplexByteStream {
+) : WakeableDuplexByteStream {
     private val lock = Object()
     private val pending = ArrayDeque<ByteArray>()
     private var pendingBytes = 0
+    private var wakePending = false
     private var closed = false
     private var terminalFailure: Throwable? = null
     private var closeLocation: String? = null
@@ -70,6 +71,11 @@ internal class AirPlayIapTunnelStream(
         }
     }
 
+    override fun wakeReceiver() = synchronized(lock) {
+        wakePending = true
+        lock.notifyAll()
+    }
+
     override fun recv(maxBytes: Int, timeoutMillis: Long): ByteArray? {
         require(maxBytes > 0) { "maxBytes must be positive" }
         require(timeoutMillis >= 0) { "timeoutMillis must not be negative" }
@@ -80,6 +86,10 @@ internal class AirPlayIapTunnelStream(
                 takePendingLocked(maxBytes)?.let { return it }
                 throwTerminalFailureLocked()
                 if (closed) return EMPTY
+                if (wakePending) {
+                    wakePending = false
+                    return null
+                }
                 val remainingNanos = deadlineNanos - System.nanoTime()
                 if (remainingNanos <= 0) return null
                 try {

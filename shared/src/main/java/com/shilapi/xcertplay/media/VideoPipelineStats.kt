@@ -18,6 +18,9 @@ internal class VideoPipelineStats(
     private var decoded = 0L
     private var rendered = 0L
     private var superseded = 0L
+    private var paced = 0L
+    /** The display period the pacing policy works with, 0 while it is off. Set once by the owner. */
+    var pacePeriodMicros = 0L
     // Bounded metadata only; codec may omit outputs. Never retain access-unit payloads here.
     private val receivedByPts = LinkedHashMap<Long, Long>()
     private var lastSubmitNs: Long? = null
@@ -68,6 +71,12 @@ internal class VideoPipelineStats(
         superseded++
     }
 
+    /** A picture actually submitted for display ahead of the newest one of its pass, instead of being superseded. */
+    fun paced() {
+        if (!RuntimeDiagnostics.enabled()) return
+        paced++
+    }
+
     fun flush(ended: Boolean = false) {
         if (!RuntimeDiagnostics.enabled()) return
         val now = nanoTime()
@@ -82,13 +91,14 @@ internal class VideoPipelineStats(
             "${stage.name}Us=${average / 1000}/${maxima[index] / 1000}"
         }
         runCatching { report("pipeline avg/max $fields decoded=$decoded rendered=$rendered " +
-            "superseded=$superseded ended=$ended") }
+            "superseded=$superseded ended=$ended paced=$paced pacePeriodUs=$pacePeriodMicros") }
         counts.fill(0)
         totals.fill(0)
         maxima.fill(0)
         decoded = 0
         rendered = 0
         superseded = 0
+        paced = 0
         started = now
     }
 }

@@ -482,4 +482,12 @@
     <string name="diplay_appearance">Apariencia</string>
     <string name="diplay_simple_mode">Modo sencillo</string>
     <string name="diplay_simple_mode_description">Superficies grafito sólidas sin el material de vidrio. Desactívalo para ver el vidrio. Se aplica al instante y mantiene la conexión.</string>
+    <string name="report_failure_storage_not_ready">El almacenamiento aún no está listo. Espera a que el almacenamiento de la unidad principal esté disponible y vuelve a intentarlo.</string>
+    <string name="report_failure_low_space">No hay suficiente espacio libre. Libera espacio en la unidad principal y vuelve a intentarlo.</string>
+    <string name="report_failure_limit_reached">Los datos de diagnóstico han alcanzado su límite de almacenamiento. Mueve los informes antiguos de DiPlay fuera de la unidad principal y vuelve a intentarlo.</string>
+    <string name="report_failure_busy">El diagnóstico está ocupado en este momento. Vuelve a intentarlo en unos instantes.</string>
+    <string name="report_failure_try_later">El diagnóstico aún se está iniciando o deteniendo. Vuelve a intentarlo en unos instantes.</string>
+    <string name="report_failure_not_running">El almacenamiento de diagnóstico no está en funcionamiento. Abre la pantalla principal de CarPlay o reinicia DiPlay y vuelve a intentarlo.</string>
+    <string name="report_failure_other">No se pudo escribir el informe. Comprueba el almacenamiento y vuelve a intentarlo.</string>
+    <string name="legacy_report_retry">Reintentar</string>
 </resources>

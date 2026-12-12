@@ -17,6 +17,110 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [29], manifest = Config.NONE)
 class CarPlayAudioStreamIsolationTest {
+    @Test fun onlyCurrentMainScreenCanProveThePictureWasRendered() {
+        val rendered = mutableListOf<AirPlaySession>()
+        val listener = object : AirPlaySessionListener {
+            override fun onVideoFrameRendered(session: AirPlaySession) { rendered += session }
+        }
+        val old = session(listener)
+        val next = session(listener)
+        val diagnostics = mutableMapOf<Int, (String) -> Unit>()
+        val engine = CarPlayMediaEngine(object : MediaSink {
+            override fun setVideoDiagnosticHandler(type: Int, handler: (String) -> Unit) { diagnostics[type] = handler }
+        })
+        try {
+            assertNotNull(engine.onScreen(old, 110, setup("media")))
+            val stale = diagnostics.getValue(110)
+            assertNotNull(engine.onScreen(next, 110, setup("media")))
+            assertNotNull(engine.onScreen(next, 111, setup("media")))
+            stale("first frame rendered")
+            diagnostics.getValue(111)("first frame rendered")
+            assertTrue(rendered.isEmpty())
+            diagnostics.getValue(110)("first frame rendered")
+            assertEquals(listOf(next), rendered)
+        } finally {
+            engine.onSessionClosed(old)
+            engine.onSessionClosed(next)
+            old.close()
+            next.close()
+        }
+    }
+
+    @Test fun closedSessionCannotClaimAStreamDuringSetup() {
+        val old = session()
+        val engine = CarPlayMediaEngine(object : MediaSink {})
+        old.close()
+        try {
+            assertNull(engine.onAudio(old, 102, setup("media")))
+            assertNull(engine.onScreen(old, 110, setup("media")))
+            assertTrue(streams(engine).isEmpty())
+        } finally {
+            engine.onSessionClosed(old)
+        }
+    }
+
+    @Test fun lateCloseKeepsNewSessionsAudioFeedbackAndScreen() {
+        val old = session()
+        val next = session()
+        val stopped = mutableListOf<AudioStreamId>()
+        val screens = mutableListOf<Pair<Int, Boolean>>()
+        val engine = CarPlayMediaEngine(object : MediaSink {
+            override fun onAudioStopped(id: AudioStreamId) { stopped.add(id) }
+            override fun onScreenStreamActive(type: Int, active: Boolean) { screens.add(type to active) }
+        })
+        try {
+            for (owner in listOf(old, next)) {
+                assertNotNull(engine.onScreen(owner, 110, setup("media")))
+                assertNotNull(engine.onAudio(owner, 102, setup("media")))
+            }
+            assertNotNull(engine.onFeedback(next))
+            stopped.clear()
+            screens.clear()
+            engine.onSessionClosed(old)
+            engine.onTeardown(old, 110)
+            assertNotNull("closing old erased the replacement's audio feedback", engine.onFeedback(next))
+            assertNull(engine.onFeedback(old))
+            assertTrue(stopped.toString(), stopped.isEmpty())
+            assertTrue(screens.toString(), screens.isEmpty())
+            engine.onSessionClosed(next)
+            assertEquals(listOf(110 to false), screens)
+            assertEquals(listOf(AudioStreamId(102, "media")), stopped)
+        } finally {
+            engine.onSessionClosed(old)
+            engine.onSessionClosed(next)
+            old.close()
+            next.close()
+        }
+    }
+
+    @Test fun oldTeardownCannotStopANewOwnersStreams() {
+        val old = session()
+        val next = session()
+        val stopped = mutableListOf<AudioStreamId>()
+        val screens = mutableListOf<Pair<Int, Boolean>>()
+        val engine = CarPlayMediaEngine(object : MediaSink {
+            override fun onAudioStopped(id: AudioStreamId) { stopped.add(id) }
+            override fun onScreenStreamActive(type: Int, active: Boolean) { screens.add(type to active) }
+        })
+        try {
+            for (owner in listOf(old, next)) {
+                assertNotNull(engine.onScreen(owner, 110, setup("media")))
+                assertNotNull(engine.onAudio(owner, 102, setup("media")))
+            }
+            stopped.clear()
+            screens.clear()
+            engine.onTeardown(old, 102)
+            engine.onTeardown(old, 110)
+            assertTrue(stopped.toString(), stopped.isEmpty())
+            assertTrue(screens.toString(), screens.isEmpty())
+        } finally {
+            engine.onSessionClosed(old)
+            engine.onSessionClosed(next)
+            old.close()
+            next.close()
+        }
+    }
+
     @Test fun guidanceSetupAndMediaReplacementKeepTheOtherAudioStreamAlive() {
         val session = session()
         val engine = CarPlayMediaEngine(object : MediaSink {})
@@ -96,6 +200,14 @@ class CarPlayAudioStreamIsolationTest {
             val paused = feedbackEntry()
             assertEquals(5120L, paused["sampleTime"])
             assertEquals(firstRead + 1_000_000_000L, paused["timestampRawNs"])
+            // The sink reports the audible position and how far it trails the head; the phone gets the
+            // former, the diagnostic line records both and the origin of the figure.
+            position = AudioPlaybackPosition(9216L, 9920L, firstRead + 2_000_000_000L, "music-test", 4800, "platform:100ms")
+            assertEquals(9216L, feedbackEntry()["sampleTime"])
+            assertTrue(feedbackDiagnostics.last(), feedbackDiagnostics.last().contains("feedbackRtpSample=9216 ") &&
+                feedbackDiagnostics.last().contains("playbackHeadFrames=9920 ") &&
+                Regex(" outputLatencyFrames=4800 outputLatency=platform:100ms audioStream=\\d+ controlPackets=0 timeAnnouncements=0$")
+                    .containsMatchIn(feedbackDiagnostics.last()))
         } finally {
             engine.onSessionClosed(session)
             session.close()
@@ -113,7 +225,7 @@ class CarPlayAudioStreamIsolationTest {
         CarPlayMediaEngine::class.java.getDeclaredField("streams").apply { isAccessible = true }
             .get(engine) as MutableMap<CarPlayMediaEngine.StreamKey, Closeable>
 
-    private fun session(): AirPlaySession {
+    private fun session(listener: AirPlaySessionListener = object : AirPlaySessionListener {}): AirPlaySession {
         val session = AirPlaySession(
             socket = Socket(),
             config = AirPlayConfig(
@@ -121,7 +233,7 @@ class CarPlayAudioStreamIsolationTest {
                 sourceVersion = "1.0", main = AirPlayDisplayConfig(widthPixels = 800, heightPixels = 480),
             ),
             identity = AirPlayIdentity.generate(), pairings = PairingStore(), mfi = null,
-            listener = object : AirPlaySessionListener {}, media = object : AirPlayMediaHandler {},
+            listener = listener, media = object : AirPlayMediaHandler {},
         )
         val secret = ByteArray(32).also(SecureRandom()::nextBytes)
         session.pairVerify.javaClass.getDeclaredField("sharedSecret").apply { isAccessible = true }

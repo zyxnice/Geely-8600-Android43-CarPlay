@@ -11,6 +11,8 @@ class CarPlayBonjourTest {
     @Test fun discoveryDiagnosticsKeepOutcomeWithoutPhoneIdentifiers() {
         val endpoint = CarPlayBonjourEndpoint("Private phone", "192.168.43.25", 7000, "AA:BB:CC:DD:EE:FF")
         assertEquals("control resolved family=IPv4 port=7000", CarPlayBonjourEvent.Resolved(endpoint).diagnosticSummary())
+        assertEquals("control dispatch attempt=1 updated=true queuedMs=4 remaining=2",
+            CarPlayBonjourEvent.ProbeDispatch(1, true, 4, 2).diagnosticSummary())
         assertEquals("control probe attempts=2 status=200 error=none",
             CarPlayBonjourEvent.Probed(endpoint, 2, "HTTP/1.1 200 Private phone", null).diagnosticSummary())
         val failed = CarPlayBonjourEvent.Probed(endpoint, 3, null, java.io.IOException("Private phone 192.168.43.25"))

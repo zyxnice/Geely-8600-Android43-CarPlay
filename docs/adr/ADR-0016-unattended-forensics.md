@@ -3,7 +3,7 @@
 - 状态：Proposed（S1–S8 宿主实现与测试完成，待父会话最终独立审查；实机能力、性能、真实业务验收未执行）
 - 日期：2026-12-04
 - 作者：Claude（zyx Mac，实现）
-- 最后修改：2026-12-04（S8）
+- 最后修改：2026-12-09（App 性能 S9：外部输出契约）
 - 关联：`docs/aegis/work/2026-12-04-unattended-forensics/20-checkpoint.md`；ADR-0001/0013（固定 helper 与租约模式）
 
 ## 上下文
@@ -25,8 +25,7 @@
 3. **统一配额存储**：本模块所有文件位于 `files/forensics/` 下，写入前预留（物理块与目录项计费）；预留 + 实测 + 既有诊断
    生产者 ≤ 配置上限（默认 256 MiB，钳制在 3,000,000,000 字节以内），且分区可用 − 全部开放承诺 − 生产者未兑现余量 ≥ 512 MiB。
    既有生产者按 `max(实际, 正常上界)` 计（`LegacyProducers`，上界依据各自源码）：会话日志 8 份（写前阈值 512 KiB + 单条 ≤2101 B）、
-   wifi-disconnects（AtomicFile 新旧并存）、B 阶段 frame-trace（64 MiB 目录上限）、marker 启用的 audio-captures（生产者无跨会话上限，
-   如实报告 ENABLED_UNBOUNDED）。故障包先写 `.tmp`，manifest 最后写并 fsync，再原子 rename；启动恢复只重命名。
+   wifi-disconnects（AtomicFile 新旧并存）、B 阶段 frame-trace（64 MiB 目录上限）。API18 已知报告和 audio-captures 历史动态只读计费，新增写者逐次使用同一 Store 预留，详见下方 S9 契约。故障包先写 `.tmp`，manifest 最后写并 fsync，再原子 rename；启动恢复只重命名。
    清理只针对本模块命名规则内的非符号链接条目。helper 程序文件（dex、VM 缓存、租约）界定为代码，不计入诊断上限，但打开前做
    分区下限检查。
 4. **固定 uid0 helper**沿用既有 OEM 桥模式（固定入口、deadline、nonce、boot_id、路径校验、无任意命令），以独立资产
@@ -84,3 +83,23 @@
 - 2026-12-05：按 S7 早审与 S8 启动竞态整改更新决策 5、7（仅目标/auxdata/不可变段/启动退出确认/独立 capture 库；内存先行发布）。候选身份 45/1.2.13-FORENSICS 见 docs/FORENSICS-45-20261205.md。
 - 2026-12-05：按父会话对 902ae8f 的最终复审更新决策 5、7（有界钉住与预留、债务先于分配、无锁事实前端、排队代次即时前端、内核统计状态）。
 - 2026-12-05：抓包 run 启动前持久化 claim，重启按 max(实际, claim) 恢复债务（缺失按协议上限）；新增 API18 DEX 引用检查脚本。
+
+## 2026-12-09：外部报告与音频输出契约（S9）
+
+状态：Proposed（实现与主机回归，等待本轮独立差异审查、Windows最终包和实车验收）。作者：Codex。日期/最后修改：2026-12-09。
+
+上下文：原API18报告在共享根直接写入、同名截断；音频每setup有16MiB上限，但多个audioType、重建和跨session可累计。旧三流占位不能证明累计有界。
+
+决策：ForensicsRuntime保留唯一Store；common内部ExternalDiagnosticOutputs用reserve(bytes, emptyList(), purpose, evictable=false)准入，外部路径不加入删除白名单。shared只声明AudioCaptureOutputProvider和java.io输出，不反向依赖common/Context，不回退直接FileOutputStream。Host创建MediaEngine时绑定当前runtime代次的provider；缺失、quiet、未就绪、停止、拒绝均只停止诊断采集，不影响音频。音频使用异步request/onReady，原磁盘worker的32容量队列拒绝溢出，SETUP/listen不等待；ready前包跳过并汇总计数，不缓冲且不承诺首包完整。手动报告只在后台线程有界等待2秒。
+
+报告按完整UTF-8编码计数，音频每setup预留完整16MiB（含24字节header），按目标/Store较大块取整并另收文件/缺失目录余量。每次准入在runtime现有磁盘worker扫描；包回调只写已授予输出，不扫描/借新代额度。API18共享根DiPlay-诊断报告-*及私有/外部audio历史每次动态计费，包含partial和活跃文件；完整活跃承诺额外保留，允许保守双计。旧超限数据保留，新增长拒绝；扫描/块大小/空间未知、只读、卸载、链接路径拒绝。目标分区另扣完整外部承诺与生产者promise，不用/data富余替代外部空间。
+
+所有写/flush/close/revoke通过同一writer monitor；最终buffer由common拥有；沿原音频flush/close语义，不新增物理fd.sync。stop先关闭准入，worker收尾关闭writer；关闭/flush不确认时保留全额债务和旧generation，后继磁盘owner不启动。阻塞关闭不在UI/OWNER_LOCK内。报告或音频失败后新建partial保留、持续只读计费；唯一createNewFile重试保护原名，不truncate/delete已有文件。
+
+后果：正面是两个旁路统一归属、跨session受相同预算控制、旧证据保留；负面是保守双计可能提前拒绝，报告2秒worker等待可能失败、音频异步准入可能遗漏ready前诊断包，关闭失败可能持续阻断取证直到进程结束。API29 MediaStore/任意SAF沿用现行为，明确不在本次API18已知路径保证内。文件系统按长度/块/目录模型计费，非实测st_blocks；不保证其他App/系统写盘，也不声称java.io检查能抵抗外进程恶意替换父目录的竞态。
+
+替代方案：独立目录cap/第二Store不能给统一并发保证；把整个audio目录作ownedPaths会隐藏旧actual且扩大删除权限；只保留三流占位遗漏audioType和setup重建；先释放再flush或超时交接会产生无主晚写，均不采用。迁移旧数据/删历史违反本次保留约束，不采用。
+
+撤销条件：若独立审查发现旁路、未确认关闭交接、历史漏计或预算算术问题，阻断分发并先保持fail-closed；不通过恢复无界输出规避问题。实际路径在H53不可写/链接被拒绝时仅关闭该诊断入口，保留音频并记录具体原因，另行基于现场证据评估。
+
+变更历史：2026-12-09新增S9共享小契约及历史/空间/代次门，更新决策3的旧音频例外。主机结果见唯一任务90-evidence，实车指标不外推。

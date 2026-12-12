@@ -28,6 +28,8 @@ class RuntimeDebtOrderTest {
     @Before fun setUp() {
         app = RuntimeEnvironment.getApplication()
         ShadowStatFs.registerStats(app.filesDir, 4_000_000, 2_000_000, 2_000_000)
+        // The runtime starts its disk side only on a mounted shared volume (Robolectric defaults to "removed").
+        org.robolectric.shadows.ShadowEnvironment.setExternalStorageState(android.os.Environment.MEDIA_MOUNTED)
         File(app.filesDir, "logs").mkdirs()
     }
 

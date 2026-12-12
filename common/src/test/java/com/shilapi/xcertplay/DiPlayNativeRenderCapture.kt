@@ -147,6 +147,180 @@ class DiPlayNativeRenderCapture {
     @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
     @Test fun homeConnected720() = homeShot("home-connected-720", "connected", height = 720)
 
+    // ---- Gate-1 PROTOTYPE (docs/aegis/work/2026-12-08-app-performance): the home after an old connection
+    // could not be released. Display data only: no Host state feeds these yet, and the two button labels are
+    // proposed copy written onto the existing buttons, not string resources.
+
+    private fun teardownPrototype(state: String, wireless: Boolean): Pair<DiPlayHomeModel, Map<Int, String>> {
+        // No phone row: 更换 would start a connection, which is exactly what is paused here.
+        val phone: DiPlayHomeModel.Phone? = null
+        return if (state == "releasing") DiPlayHomeModel(DiPlayHomeState.CONNECTING, wireless,
+            "正在断开", "正在断开上一次连接", "断开完成前，暂时不能切换连接方式或更换手机。", phone, emptyList(), transportEnabled = false) to emptyMap()
+        else DiPlayHomeModel(DiPlayHomeState.FAILED, wireless, "连接已暂停", "上一次连接还没有完全断开",
+            "DiPlay 已暂停重新连接。断开完成前，暂时不能切换连接方式或更换手机。可再检查一次；或退出后，从车机桌面重新打开 DiPlay。",
+            phone, listOf(action(R.string.diplay_retry_connection, DiPlayButtonStyle.PRIMARY),
+                action(R.string.diplay_cancel_wait)), transportEnabled = false) to
+            mapOf(R.string.diplay_retry_connection to "再检查一次", R.string.diplay_cancel_wait to "退出 DiPlay")
+    }
+
+    private fun teardownShot(name: String, state: String, wireless: Boolean, height: Int = 590,
+        largeFont: Boolean = false, diagnostics: Boolean = false) {
+        val ctx = if (largeFont) context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+            fontScale = 1.3f
+        }) else context
+        val h = home(ctx)
+        val (model, labels) = teardownPrototype(state, wireless)
+        h.view.show(model)
+        val buttons = views(h.view).filterIsInstance<android.widget.Button>().toList()
+        for ((id, text) in labels) buttons.single { it.isShown && it.text.toString() == s(id) }.text = text
+        if (diagnostics) {
+            // Display-only pane: S8 will pass this context from the real teardown model, even if the
+            // main description fits. Do not change the production pane until Gate1 approves it.
+            h.view.restoreDiagnostics(if (state == "releasing")
+                "上一次连接正在结束。断开完成前，暂时不能切换连接方式或更换手机。确认断开后才恢复连接入口；若仍未完成，会显示“连接已暂停”。"
+            else "上一次连接还没有完全断开，DiPlay 已暂停重新连接。断开完成前，暂时不能切换连接方式或更换手机。")
+            val copy = mapOf(
+                R.string.diplay_b_diag_usb_title to if (state == "releasing") "等待断开完成" else "再检查一次",
+                R.string.diplay_b_diag_usb_body to if (state == "releasing")
+                    "当前正在结束上一次连接，请返回连接页查看进度。" else
+                    "只确认上一次连接是否已结束；仍未结束就保持暂停，不会开始新连接。",
+                R.string.diplay_b_diag_wifi_title to if (state == "releasing") "连接已暂停时" else "退出 DiPlay",
+                R.string.diplay_b_diag_wifi_body to if (state == "releasing")
+                    "若稍后显示“连接已暂停”，可再检查一次；或退出后从车机桌面重新打开 DiPlay。" else
+                    "退出后，请从车机桌面重新打开 DiPlay。不会重启车机，也不会自动重新打开。",
+                R.string.diplay_b_diag_phone_title to "连接方式与手机",
+                R.string.diplay_b_diag_phone_body to "断开完成前暂不能切换或更换；已保存的设置会保留。",
+                R.string.diplay_b_diag_retry_title to "返回连接页",
+                R.string.diplay_b_diag_retry_body to "返回后保留当前状态，不会因为查看说明而开始连接。")
+            for (text in views(h.view).filterIsInstance<android.widget.TextView>()) {
+                copy.entries.firstOrNull { text.text.toString() == ctx.getString(it.key) }?.let { text.text = it.value }
+            }
+        }
+        capture(name, h.shell, height, reference = "none")
+    }
+
+    private fun teardownMatrix(height: Int) {
+        for (wireless in listOf(false, true)) for (state in listOf("blocked", "releasing")) {
+            val name = "proto-$state-${if (wireless) "wifi" else "usb"}-$height"
+            teardownShot(name, state, wireless, height)
+            teardownShot("$name-largefont", state, wireless, height, largeFont = true)
+            teardownShot("$name-diagnostics", state, wireless, height, diagnostics = true)
+            teardownShot("$name-diagnostics-largefont", state, wireless, height, largeFont = true, diagnostics = true)
+        }
+    }
+
+    /** Gate2: obtain the model from the real Host cleanup path; no copied model or rewritten labels. */
+    private fun businessTeardownShot(name: String, blocked: Boolean, wireless: Boolean, height: Int,
+        largeFont: Boolean, diagnostics: Boolean) {
+        val host = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
+        shadowOf(host.application).setComponentNameAndServiceForBindService(
+            android.content.ComponentName(host, "TestHudService"), android.os.Binder())
+        fun put(name: String, value: Any?) = host.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(host, value)
+        val oldExecutor = host.javaClass.getDeclaredField("teardownExecutor").apply { isAccessible = true }
+            .get(host) as ExecutorService
+        oldExecutor.shutdownNow()
+        val teardown = PausedExecutorService()
+        put("teardownExecutor", teardown)
+        put("wirelessEnabled", wireless)
+        val config = com.shilapi.xcertplay.orchestration.CarPlayRuntimeConfig(
+            mfiTarget = com.shilapi.xcertplay.orchestration.MfiTarget.LOCAL,
+            transport = if (wireless) com.shilapi.xcertplay.orchestration.CarPlayTransport.WIRELESS
+                else com.shilapi.xcertplay.orchestration.CarPlayTransport.WIRED,
+            identification = com.shilapi.xcertplay.transport.Iap2IdentificationConfig(
+                name = "render", modelIdentifier = "render", manufacturer = "render", serialNumber = "render",
+                firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3))
+        val controller = com.shilapi.xcertplay.orchestration.CarPlayController(host, config,
+            com.shilapi.xcertplay.airplay.AirPlayConfig(deviceName = "render", deviceId = "02:00:00:00:00:02",
+                btMac = "02:00:00:00:00:01", sourceVersion = "1",
+                main = com.shilapi.xcertplay.airplay.AirPlayDisplayConfig(widthPixels = 1920, heightPixels = height)),
+            com.shilapi.xcertplay.airplay.AirPlayIdentity.generate(), com.shilapi.xcertplay.airplay.PairingStore(),
+            object : com.shilapi.xcertplay.airplay.AirPlaySessionListener {},
+            object : com.shilapi.xcertplay.airplay.AirPlayMediaHandler {}, {},
+            locationProvider = object : com.shilapi.xcertplay.transport.Iap2LocationProvider {
+                override fun start() = false
+                override fun stop() { throw java.io.IOException("render fixture: resource close failed") }
+                override fun latestNmea(): String? = null
+            })
+        val sink = com.shilapi.xcertplay.media.AndroidMediaSink()
+        put("controller", controller); put("sink", sink)
+        val stop = host.javaClass.getDeclaredMethod("stopSessionInPlace", kotlin.jvm.functions.Function1::class.java)
+            .apply { isAccessible = true }
+        CarPlayBackgroundSession.store(controller, sink, 1920, height, host,
+            CarPlaySessionDisplay(1920, height, android.view.Surface.ROTATION_0, true, true, 1920, height),
+            CarPlayBackgroundSession.Target(wireless, null, null)) { done -> host.runOnUiThread { stop.invoke(host, done) } }
+        try {
+            CarPlayBackgroundSession.stop()
+            idle()
+            if (blocked) { teardown.runAll(); idle() }
+            val live = host.javaClass.getDeclaredMethod("homeModel").apply { isAccessible = true }.invoke(host) as DiPlayHomeModel
+            check(live.teardownBlocked == blocked) { "expected=$blocked state=${live.state} phase=${CarPlayBackgroundSession.pendingClose()?.phase}" }
+            val ctx = if (largeFont) context.createConfigurationContext(Configuration(context.resources.configuration).apply {
+                fontScale = 1.3f
+            }) else context
+            val h = home(ctx)
+            h.view.show(live)
+            if (diagnostics) {
+                h.view.openDiagnostics()
+                check(h.view.diagnosticsFullText == live.diagnosticsBody)
+            }
+            capture(name, h.shell, height, reference = "none")
+            if (diagnostics) { h.view.closeDiagnostics(); check(h.view.model === live) }
+            if (blocked) {
+                repeat(2) { live.actions.first().click() }
+                check(CarPlayBackgroundSession.isStopping())
+                check(CarPlayBackgroundSession.isOwner(host))
+            }
+        } finally {
+            teardown.runAll()
+            idle()
+            controller.close(); controller.awaitClosed(2_000); sink.close()
+            teardown.shutdownNow()
+            (host.javaClass.getDeclaredField("airPlayCommandExecutor").apply { isAccessible = true }
+                .get(host) as ExecutorService).shutdownNow()
+            CarPlayBackgroundSession::class.java.getDeclaredField("pendingClose").apply { isAccessible = true }
+                .set(CarPlayBackgroundSession, null)
+            CarPlayBackgroundSession.clear()
+        }
+    }
+
+    private fun businessTeardownMatrix(height: Int) {
+        for (wireless in listOf(false, true)) for (blocked in listOf(false, true))
+            for (large in listOf(false, true)) for (diagnostics in listOf(false, true)) {
+                val name = "business-${if (blocked) "blocked" else "releasing"}-${if (wireless) "wifi" else "usb"}-$height" +
+                    (if (large) "-largefont" else "") + (if (diagnostics) "-diagnostics" else "")
+                businessTeardownShot(name, blocked, wireless, height, large, diagnostics)
+            }
+    }
+
+    private fun businessLocale(name: String) {
+        businessTeardownShot("business-$name-blocked-590-largefont", true, true, 590, true, false)
+        businessTeardownShot("business-$name-blocked-590-diagnostics-largefont", true, true, 590, true, true)
+    }
+
+    @Config(qualifiers = "en-rUS-w1920dp-h590dp-mdpi")
+    @Test fun businessEnglish() = businessLocale("en")
+    @Config(qualifiers = "es-w1920dp-h590dp-mdpi")
+    @Test fun businessSpanish() = businessLocale("es")
+    @Config(qualifiers = "ru-w1920dp-h590dp-mdpi")
+    @Test fun businessRussian() = businessLocale("ru")
+    @Config(qualifiers = "uk-w1920dp-h590dp-mdpi")
+    @Test fun businessUkrainian() = businessLocale("uk")
+    @Config(qualifiers = "ar-w1920dp-h590dp-mdpi")
+    @Test fun businessArabic() = businessLocale("ar")
+
+    @Test fun businessMatrix590() = businessTeardownMatrix(590)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun businessMatrix720() = businessTeardownMatrix(720)
+
+    @Test fun prototypeMatrix590() = teardownMatrix(590)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun prototypeMatrix720() = teardownMatrix(720)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun homeFailedUsb720() = homeShot("home-failed-720", "failed", wireless = false, height = 720)
+
     @Test fun homeFailedLargeFont590() {
         val app = RuntimeEnvironment.getApplication()
         val large = app.createConfigurationContext(Configuration(app.resources.configuration).apply { fontScale = 1.3f })

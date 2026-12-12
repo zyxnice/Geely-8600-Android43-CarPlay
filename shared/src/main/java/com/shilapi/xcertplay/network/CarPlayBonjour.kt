@@ -21,6 +21,8 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import com.shilapi.xcertplay.compat.CharsetsCompat
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.DelayQueue
+import java.util.concurrent.Delayed
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -43,6 +45,20 @@ sealed interface CarPlayBonjourEvent {
     }
     data class Resolved(val endpoint: CarPlayBonjourEndpoint) : CarPlayBonjourEvent
 
+    /**
+     * Worker dispatch, before opening the HTTP socket. No phone identifiers.
+     * [attempt] starts at one for each endpoint. [updated] stays true across retries
+     * if this endpoint replaced another resolution of the same live service.
+     * [queuedMs] measures this attempt's monotonic queue time including any retry delay.
+     * [remaining] counts other queued attempts, including deferred ones.
+     */
+    data class ProbeDispatch(
+        val attempt: Int,
+        val updated: Boolean,
+        val queuedMs: Long,
+        val remaining: Int,
+    ) : CarPlayBonjourEvent
+
     data class Probed(
         val endpoint: CarPlayBonjourEndpoint,
         val attempts: Int,
@@ -56,6 +72,8 @@ fun CarPlayBonjourEvent.diagnosticSummary(): String = when (this) {
     is CarPlayBonjourEvent.Discovery -> "control discovery stage=$stage ipv4=$ipv4Count ipv6=$ipv6Count"
     is CarPlayBonjourEvent.Resolved ->
         "control resolved family=${if (':' in endpoint.host) "IPv6" else "IPv4"} port=${endpoint.port}"
+    is CarPlayBonjourEvent.ProbeDispatch ->
+        "control dispatch attempt=$attempt updated=$updated queuedMs=$queuedMs remaining=$remaining"
     is CarPlayBonjourEvent.Probed -> {
         val status = statusLine?.let { Regex("^HTTP/\\d(?:\\.\\d)? (\\d{3})(?: |$)").find(it)?.groupValues?.get(1) }
         "control probe attempts=$attempts status=${status ?: "none"} error=${error?.javaClass?.simpleName ?: "none"}"
@@ -116,8 +134,9 @@ object CarPlayBonjourProtocol {
 /**
  * Publishes the accessory AirPlay service and discovers the iPhone's CarPlay control service.
  *
- * The NSD callbacks only enqueue work. Resolution, probing, and [onEvent] all run on the worker
- * started by [start], so a blocking consumer callback never runs on the caller or main thread.
+ * System NSD callbacks enqueue work. Interface mDNS callbacks can also withdraw probes
+ * and close a superseded socket. HTTP requests and [onEvent] run on the worker started
+ * by [start], outside the lifecycle and probe locks.
  */
 class CarPlayBonjour(
     context: Context,
@@ -133,12 +152,12 @@ class CarPlayBonjour(
     private val nsdManager = (context.applicationContext ?: context)
         .getSystemService(Context.NSD_SERVICE) as NsdManager
     private val services = LinkedBlockingQueue<NsdServiceInfo>()
-    private val interfaceServices = LinkedBlockingQueue<Pair<CarPlayBonjourEndpoint, InetAddress>>()
+    // Do not take lifecycleLock from a JmDNS callback. start() holds it across registration.
+    private val probeLock = Any()
+    private val interfaceServices = DelayQueue<InterfaceProbe>()
+    private val latest = HashMap<String, InterfaceProbe>()
     private val discoveryEvents = LinkedBlockingQueue<CarPlayBonjourEvent.Discovery>(32)
     private val seenServices = java.util.Collections.synchronizedSet(HashSet<String>())
-    private val seenInterfaceEndpoints = java.util.Collections.synchronizedSet(
-        HashSet<CarPlayBonjourEndpoint>(),
-    )
     private val lifecycleLock = Any()
     private val localAdvertisedAddress = advertisedHostAddress()
     private val wifiManager = (context.applicationContext ?: context)
@@ -153,7 +172,8 @@ class CarPlayBonjour(
     private var discoveryRequested = false
     @Volatile
     private var worker: Thread? = null
-    @Volatile
+    // Guarded by probeLock. System NSD probes have no interface owner.
+    private var activeProbe: InterfaceProbe? = null
     private var activeSocket: Socket? = null
     private var interfaceMdns: JmDNS? = null
 
@@ -166,11 +186,8 @@ class CarPlayBonjour(
         }
 
         override fun serviceRemoved(event: ServiceEvent) {
-            synchronized(seenInterfaceEndpoints) {
-                val iterator = seenInterfaceEndpoints.iterator()
-                while (iterator.hasNext()) {
-                    if (iterator.next().serviceName == event.name) iterator.remove()
-                }
+            synchronized(probeLock) {
+                latest.remove(event.name)?.let(::cancelProbe)
             }
         }
 
@@ -193,10 +210,17 @@ class CarPlayBonjour(
                 event.name, address.hostAddress ?: return, info.port,
                 info.getPropertyString("id"),
             )
-            // TXT/address/SRV can be refined after the first resolution. Compare all endpoint
-            // fields so a later Bluetooth ID or dynamic port is delivered to the controller.
-            if (!seenInterfaceEndpoints.add(endpoint)) return
-            interfaceServices.offer(endpoint to address)
+            // Compare against the current TXT/address/SRV only. A -> B -> A is a new
+            // resolution, even if the socket for the first A has not unwound yet.
+            synchronized(probeLock) {
+                if (closed) return
+                val previous = latest[endpoint.serviceName]
+                if (previous?.endpoint == endpoint) return
+                if (previous != null) cancelProbe(previous)
+                val probe = InterfaceProbe(endpoint, address, previous != null)
+                latest[endpoint.serviceName] = probe
+                interfaceServices.offer(probe)
+            }
         }
     }
 
@@ -281,6 +305,7 @@ class CarPlayBonjour(
                 }
             } catch (error: Exception) {
                 closed = true
+                clearProbes()
                 if (registrationRequested) {
                     registrationRequested = false
                     runCatching { nsdManager.unregisterService(registrationListener) }
@@ -313,12 +338,9 @@ class CarPlayBonjour(
                 discoveryRequested = false
                 runCatching { nsdManager.stopServiceDiscovery(discoveryListener) }
             }
-            activeSocket?.let { socket -> runCatching { socket.close() } }
-            activeSocket = null
+            clearProbes()
             services.clear()
-            interfaceServices.clear()
             seenServices.clear()
-            seenInterfaceEndpoints.clear()
             discoveryEvents.clear()
             dnsToClose = interfaceMdns
             interfaceMdns = null
@@ -371,11 +393,10 @@ class CarPlayBonjour(
             if (useInterfaceMdns) {
                 try {
                     while (true) emit(discoveryEvents.poll() ?: break)
-                    val (endpoint, address) = interfaceServices.poll(
+                    val probe = interfaceServices.poll(
                         WORKER_POLL_MILLIS, TimeUnit.MILLISECONDS,
                     ) ?: continue
-                    emit(CarPlayBonjourEvent.Resolved(endpoint))
-                    probe(endpoint, address)?.let(::emit)
+                    handleInterfaceProbe(probe)
                 } catch (_: InterruptedException) {
                     return
                 } catch (error: Exception) {
@@ -399,6 +420,49 @@ class CarPlayBonjour(
         }
     }
 
+    /** Called under probeLock. An update must also wake a blocked connect/read. */
+    private fun cancelProbe(probe: InterfaceProbe) {
+        interfaceServices.remove(probe)
+        if (activeProbe === probe) runCatching { activeSocket?.close() }
+    }
+
+    private fun clearProbes() {
+        synchronized(probeLock) {
+            interfaceServices.clear()
+            latest.clear()
+            runCatching { activeSocket?.close() }
+            activeSocket = null
+            activeProbe = null
+        }
+    }
+
+    private fun isCurrent(probe: InterfaceProbe) = synchronized(probeLock) {
+        !closed && latest[probe.endpoint.serviceName] === probe
+    }
+
+    private fun handleInterfaceProbe(probe: InterfaceProbe) {
+        if (!isCurrent(probe)) return
+        val dispatch = CarPlayBonjourEvent.ProbeDispatch(
+            probe.attempt, probe.updated,
+            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - probe.queuedAt), interfaceServices.size,
+        )
+        if (probe.attempt == 1) emit(CarPlayBonjourEvent.Resolved(probe.endpoint))
+        if (!isCurrent(probe)) return
+        emit(dispatch)
+        val result = probeAttempt(probe.endpoint, probe.address, probe.attempt, probe)
+        synchronized(probeLock) {
+            if (!isCurrent(probe)) return
+            if (result.error != null && probe.attempt < MAX_PROBE_ATTEMPTS) {
+                // Only the worker reschedules, never while the item is still in the heap.
+                probe.attempt++
+                probe.queuedAt = System.nanoTime()
+                interfaceServices.offer(probe)
+                return
+            }
+        }
+        emit(result)
+    }
+
     @RequiresApi(Build.VERSION_CODES.LOLLIPOP)
     private fun handleService(service: NsdServiceInfo) {
         val resolved = resolveWithRetry(service) ?: return
@@ -418,7 +482,17 @@ class CarPlayBonjour(
             bluetoothId = bluetoothId,
         )
         emit(CarPlayBonjourEvent.Resolved(endpoint))
-        probe(endpoint, address)?.let(::emit)
+        // System NSD is the API 21+ fallback. Only interface mDNS publishes live refinements.
+        for (attempt in 1..MAX_PROBE_ATTEMPTS) {
+            if (closed) return
+            val result = probeAttempt(endpoint, address, attempt)
+            if (closed) return
+            if (result.error == null || attempt == MAX_PROBE_ATTEMPTS) {
+                emit(result)
+                return
+            }
+            Thread.sleep(PROBE_RETRY_DELAY_MILLIS)
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -498,46 +572,30 @@ class CarPlayBonjour(
         }
     }
 
-    private fun probe(
+    private fun probeAttempt(
         endpoint: CarPlayBonjourEndpoint,
         address: InetAddress,
-    ): CarPlayBonjourEvent.Probed? {
-        var lastError: IOException? = null
-        repeat(MAX_PROBE_ATTEMPTS) { attempt ->
-            if (closed) return null
-            try {
-                val statusLine = probeOnce(address, endpoint.port)
-                return CarPlayBonjourEvent.Probed(
-                    endpoint = endpoint,
-                    attempts = attempt + 1,
-                    statusLine = statusLine,
-                    error = null,
-                )
-            } catch (error: IOException) {
-                lastError = error
-            } catch (error: RuntimeException) {
-                lastError = IOException("AirPlay control probe failed", error)
-            }
-            if (closed) return null
-            if (attempt + 1 < MAX_PROBE_ATTEMPTS) {
-                Thread.sleep(PROBE_RETRY_DELAY_MILLIS)
-            }
-        }
-        return CarPlayBonjourEvent.Probed(
-            endpoint = endpoint,
-            attempts = MAX_PROBE_ATTEMPTS,
-            statusLine = null,
-            error = lastError,
+        attempt: Int,
+        probe: InterfaceProbe? = null,
+    ): CarPlayBonjourEvent.Probed = try {
+        val statusLine = probeOnce(address, endpoint.port, probe)
+        CarPlayBonjourEvent.Probed(endpoint, attempt, statusLine, null)
+    } catch (error: IOException) {
+        CarPlayBonjourEvent.Probed(endpoint, attempt, null, error)
+    } catch (error: RuntimeException) {
+        CarPlayBonjourEvent.Probed(
+            endpoint, attempt, null, IOException("AirPlay control probe failed", error),
         )
     }
 
-    private fun probeOnce(address: InetAddress, port: Int): String {
+    private fun probeOnce(address: InetAddress, port: Int, probe: InterfaceProbe?): String {
         val socket = Socket()
-        synchronized(lifecycleLock) {
-            check(!closed) { "CarPlayBonjour is closed" }
-            activeSocket = socket
-        }
         try {
+            synchronized(probeLock) {
+                check(!closed && (probe == null || isCurrent(probe))) { "CarPlay probe cancelled" }
+                activeSocket = socket
+                activeProbe = probe
+            }
             localAdvertisedAddress?.let { socket.bind(InetSocketAddress(it, 0)) }
             socket.connect(InetSocketAddress(address, port), CONNECT_TIMEOUT_MILLIS)
             socket.soTimeout = READ_TIMEOUT_MILLIS
@@ -558,8 +616,11 @@ class CarPlayBonjour(
             return reader.readLine()
                 ?: throw IOException("AirPlay control probe returned no status line")
         } finally {
-            synchronized(lifecycleLock) {
-                if (activeSocket === socket) activeSocket = null
+            synchronized(probeLock) {
+                if (activeSocket === socket) {
+                    activeSocket = null
+                    activeProbe = null
+                }
             }
             runCatching { socket.close() }
         }
@@ -584,6 +645,23 @@ class CarPlayBonjour(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         }
+    }
+
+    /** One reference per service generation. A replacement invalidates all work on the old one. */
+    private class InterfaceProbe(
+        val endpoint: CarPlayBonjourEndpoint,
+        val address: InetAddress,
+        val updated: Boolean,
+    ) : Delayed {
+        var attempt = 1
+        var queuedAt = System.nanoTime()
+        private val due: Long
+            get() = queuedAt + if (attempt == 1) 0L else TimeUnit.MILLISECONDS.toNanos(PROBE_RETRY_DELAY_MILLIS)
+
+        override fun getDelay(unit: TimeUnit): Long =
+            unit.convert(due - System.nanoTime(), TimeUnit.NANOSECONDS)
+
+        override fun compareTo(other: Delayed): Int = (due - (other as InterfaceProbe).due).compareTo(0L)
     }
 
     private companion object {

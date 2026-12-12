@@ -89,6 +89,7 @@ class ManualHotspotManager(
         validateApConfiguration(apConfiguration)
 
         var lastReason = "local hotspot interface was not found"
+        var earlyChecks = if (geelyFactoryAp) 4 else 0
         while (true) {
             check(!closed) { "ManualHotspotManager is closed" }
             val localInterface = findLocalHotspotInterface()
@@ -159,7 +160,11 @@ class ManualHotspotManager(
                         lastReason,
                 )
             }
-            sleep(minOf(remainingNanos, INTERFACE_POLL_NANOS))
+            val interval = if (earlyChecks > 0) {
+                earlyChecks--
+                TimeUnit.MILLISECONDS.toNanos(100)
+            } else INTERFACE_POLL_NANOS
+            sleep(minOf(remainingNanos, interval))
         }
     }
 

@@ -57,6 +57,7 @@ object CarHotspotTools {
             start(
                 androidAccess(context, useSavedGeelyAp = true, cancelled = cancelled),
                 DEFAULT_START_TIMEOUT_MILLIS, DEFAULT_POLL_INTERVAL_MILLIS, Thread::sleep, cancelled,
+                earlyFactoryChecks = true,
             )
         } catch (error: Exception) {
             CarHotspotStartResult.Failure(error.toHotspotFailure())
@@ -131,6 +132,7 @@ object CarHotspotTools {
         pause: (Long) -> Unit,
         cancelled: () -> Boolean = { false },
         nowMillis: () -> Long = SystemClock::elapsedRealtime,
+        earlyFactoryChecks: Boolean = false,
     ): CarHotspotStartResult {
         require(timeoutMillis >= 0L)
         require(pollIntervalMillis > 0L)
@@ -151,7 +153,7 @@ object CarHotspotTools {
         when (initialState) {
             CarHotspotState.ENABLED -> return CarHotspotStartResult.AlreadyEnabled(configuration)
             CarHotspotState.ENABLING -> return awaitEnabled(
-                access, configuration, timeoutMillis, pollIntervalMillis, pause, cancelled, nowMillis,
+                access, configuration, timeoutMillis, pollIntervalMillis, pause, cancelled, nowMillis, earlyFactoryChecks,
             )
             CarHotspotState.DISABLING ->
                 return CarHotspotStartResult.Failure(CarHotspotFailure.STATE_TRANSITION_IN_PROGRESS)
@@ -175,7 +177,7 @@ object CarHotspotTools {
 
         // setWifiApEnabled(true) only accepts an asynchronous request. It is not proof that the AP
         // came up; wait for the service state and never send a second request on timeout.
-        return awaitEnabled(access, configuration, timeoutMillis, pollIntervalMillis, pause, cancelled, nowMillis)
+        return awaitEnabled(access, configuration, timeoutMillis, pollIntervalMillis, pause, cancelled, nowMillis, earlyFactoryChecks)
     }
 
     internal fun stateFromRaw(rawState: Int): CarHotspotState = when (rawState) {
@@ -195,6 +197,7 @@ object CarHotspotTools {
         pause: (Long) -> Unit,
         cancelled: () -> Boolean,
         nowMillis: () -> Long,
+        earlyFactoryChecks: Boolean,
     ): CarHotspotStartResult {
         val startedAt = nowMillis()
         val deadline = if (Long.MAX_VALUE - startedAt < timeoutMillis) Long.MAX_VALUE else startedAt + timeoutMillis
@@ -202,7 +205,11 @@ object CarHotspotTools {
             if (cancelled()) return CarHotspotStartResult.Failure(CarHotspotFailure.OPERATION_CANCELLED)
             val remaining = (deadline - nowMillis()).coerceAtLeast(1L)
             try {
-                pause(minOf(pollIntervalMillis, remaining))
+                // Only during an H53 factory start. Already-enabled hotspots never enter this loop.
+                val interval = if (earlyFactoryChecks && nowMillis() - startedAt < 1_000L) {
+                    minOf(125L, pollIntervalMillis)
+                } else pollIntervalMillis
+                pause(minOf(interval, remaining))
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 return CarHotspotStartResult.Failure(CarHotspotFailure.OPERATION_INTERRUPTED)

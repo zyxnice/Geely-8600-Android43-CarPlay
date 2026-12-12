@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.orchestration.CarPlayStatus
+import com.shilapi.xcertplay.orchestration.ConnectionTimeline
 import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import org.junit.After
 import org.junit.Assume.assumeTrue
@@ -131,6 +132,42 @@ class DiPlayNativeRenderCapture {
         h.view.show(model(state, wireless))
         capture(name, h.shell, height)
     }
+
+    /** Draw the production home model and controls, with no phone or network dependency. */
+    private fun wirelessProgress(height: Int) {
+        val host = Robolectric.buildActivity(CarPlayHostActivity::class.java).get()
+        fun put(name: String, value: Any?) = host.javaClass.getDeclaredField(name)
+            .apply { isAccessible = true }.set(host, value)
+        DiPlayPreferences.savePhone(host, "02:00:00:00:00:02", "iPhone",
+            AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(host))
+        put("homeIdle", false)
+        put("wirelessEnabled", true)
+        val progress = host.javaClass.getDeclaredField("homeAttempt").apply { isAccessible = true }
+            .get(host) as DiPlayHomeAttempt
+        val timeline = ConnectionTimeline(sink = {})
+        val view = home()
+        fun show(name: String, status: CarPlayStatus?) {
+            put("currentConnectionStatus", status)
+            progress.advance(status, true)
+            val live = host.javaClass.getDeclaredMethod("homeModel").apply { isAccessible = true }
+                .invoke(host) as DiPlayHomeModel
+            view.view.show(live)
+            capture("progress-$name-$height", view.shell, height)
+            check(!view.view.statusPane.ledeTruncated)
+        }
+        progress.begin(timeline.begin(ConnectionTimeline.Trigger.AUTO_START, "wifi", 0))
+        show("discovery", CarPlayStatus.ConnectingBluetooth)
+        show("link", CarPlayStatus.WirelessAuthenticated)
+        progress.mainStreamStarted()
+        show("picture", null)
+        progress.begin(timeline.begin(ConnectionTimeline.Trigger.USER_RETRY, "wifi", 1))
+        show("retry", CarPlayStatus.StartingHotspot)
+    }
+
+    @Test fun wirelessProgress590() = wirelessProgress(590)
+
+    @Config(qualifiers = "zh-rCN-w1920dp-h720dp-mdpi")
+    @Test fun wirelessProgress720() = wirelessProgress(720)
 
     @Test fun homeIdle590() = homeShot("home-idle-590", "idle")
     @Test fun homeIdleUsb590() = homeShot("home-idle-usb-590", "idle", wireless = false)

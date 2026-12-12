@@ -246,8 +246,11 @@ class HostInternalRetryTimingTest {
     @Test fun newRecordDuringBackoffCancelsOldRetry() = withSessions { events, next ->
         events.onSessionActive(session)
         events.onSessionEnded(session)
+        assertEquals("等待重试", progressModel().status)
         events.onSessionActive(next)
         assertRecovered(next)
+        assertEquals("正在连接 iPhone", progressModel().title)
+        assertFalse(progressModel().status.contains("尝试"))
     }
 
     @Test fun delayedUiCallbacksCannotOverwriteNewerRecord() = withSessions { events, next ->
@@ -415,6 +418,76 @@ class HostInternalRetryTimingTest {
         return next
     }
 
+    private fun progressModel() = activity.javaClass.getDeclaredMethod("homeModel")
+        .apply { isAccessible = true }.invoke(activity) as DiPlayHomeModel
+
+    @Test fun wirelessSetupDoesNotGoBackToFindingThePhoneOrAnnounceARetry() {
+        val report = statusReporter()
+        val states = listOf(CarPlayStatus.StartingHotspot, CarPlayStatus.AttachingNetwork,
+            CarPlayStatus.ConnectingBluetooth, CarPlayStatus.BluetoothReady, CarPlayStatus.RunningWireless,
+            CarPlayStatus.WirelessIdentified, CarPlayStatus.WirelessAuthenticated, CarPlayStatus.WaitingForWifiJoin)
+        val models = states.map {
+            report(it)
+            progressModel()
+        }
+        assertEquals(listOf(0, 0, 0, 1, 1, 1, 1, 1), models.map { it.steps!!.indexOf(DiPlayStep.ACTIVE) })
+        assertEquals(1, models.map { it.title }.distinct().size)
+        assertEquals(2, models.map { it.status }.distinct().size)
+        assertEquals(2, models.map { it.body }.distinct().size)
+        set(activity, "currentConnectionStatus", null) // RECORD clears the raw status
+        assertEquals(models.last().steps, progressModel().steps)
+        mainStreamSetUp(currentRun())
+        report(CarPlayStatus.WaitingForWifiJoin)
+        assertEquals(2, progressModel().steps!!.indexOf(DiPlayStep.ACTIVE))
+        report(CarPlayStatus.Failed("connection lost"))
+        assertEquals(2, progressModel().steps!!.indexOf(DiPlayStep.FAIL))
+    }
+
+    @Test fun wiredPromptsRemainActionableAndKeepProtocolDetailsInDiagnostics() {
+        set(activity, "wirelessEnabled", false)
+        val report = statusReporter()
+        report(CarPlayStatus.WaitingForReenumeration)
+        assertTrue(progressModel().body.orEmpty().contains("USB 数据线"))
+        assertTrue(progressModel().diagnosticsBody.orEmpty().contains("枚举"))
+        report(CarPlayStatus.RequestingIphonePermission)
+        assertTrue(progressModel().body.orEmpty().contains("允许"))
+        report(CarPlayStatus.Pairing)
+        assertEquals(DiPlayHomeState.UNLOCK, progressModel().state)
+        report(CarPlayStatus.AttachingNetwork)
+        assertEquals(1, progressModel().steps!!.indexOf(DiPlayStep.ACTIVE))
+    }
+
+    @Test fun heldHomeKeepsItsActionsAndUsesTheSameProgress() = withSessions { _, _ ->
+        set(activity, "userHoldingHome", true)
+        val report = statusReporter()
+        report(CarPlayStatus.BluetoothReady)
+        assertEquals("建立无线连接", progressModel().status)
+        assertFalse(progressModel().body.orEmpty().contains("iAP2"))
+        assertEquals(2, progressModel().actions.size)
+        internalRetry()
+        report(CarPlayStatus.StartingHotspot)
+        assertEquals("第 2 次尝试", progressModel().status)
+        assertEquals(2, progressModel().actions.size)
+    }
+
+    @Test fun onlyANewAttemptResetsTheProgressAndShowsItsNumber() {
+        val report = statusReporter()
+        report(CarPlayStatus.BluetoothReady)
+        set(activity, "retryingConnection", true)
+        assertEquals("正在连接 iPhone", progressModel().title)
+        internalRetry()
+        report(CarPlayStatus.StartingHotspot)
+        repeat(2) {
+            val model = progressModel()
+            assertEquals("正在重新连接", model.title)
+            assertEquals("第 2 次尝试", model.status)
+            assertEquals(0, model.steps!!.indexOf(DiPlayStep.ACTIVE))
+        }
+        mainStreamSetUp(currentRun())
+        assertEquals("第 2 次尝试", progressModel().status)
+        assertEquals(2, progressModel().steps!!.indexOf(DiPlayStep.ACTIVE))
+    }
+
     @Test fun afterAnInternalRetryThePreviousStreamsPictureDoesNotEndTheNewRecordAndTheNextStreamFillsIt() {
         val firstRun = currentRun()
         assertSame(first, firstRun.attempt)
@@ -486,6 +559,8 @@ class HostInternalRetryTimingTest {
 
         // A session of the superseded run, not yet closed, still sets up a main stream and renders into it.
         val staleRender = mainStreamSetUp(firstRun)
+        assertEquals(0, progressModel().steps!!.indexOf(DiPlayStep.ACTIVE))
+        assertEquals("第 2 次尝试", progressModel().status)
         staleRender()
         idle()
         refresh()

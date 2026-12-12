@@ -5,6 +5,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.shilapi.xcertplay.airplay.AirPlaySessionListener
 import com.shilapi.xcertplay.orchestration.CarPlayController
+import com.shilapi.xcertplay.orchestration.CarPlayStatus
 import com.shilapi.xcertplay.compat.GeelyMediaOptions
 import com.shilapi.xcertplay.host.R
 import com.shilapi.xcertplay.media.AndroidMediaSink
@@ -73,6 +74,21 @@ class CarPlayConnectionDiagnosticLogTest {
         assertEquals(activity.getString(R.string.diplay_opening_carplay), title.text)
         assertTrue(retry.performClick())
         assertEquals(activity.getString(R.string.diplay_reopening_carplay), title.text)
+    }
+
+    @Test fun manualRetriesBeforeControllerCreationUseTheNextNumber() {
+        activity.javaClass.getDeclaredField("homeIdle").apply { isAccessible = true }.setBoolean(activity, false)
+        val home = activity.javaClass.getDeclaredMethod("homeModel").apply { isAccessible = true }
+        val failed = activity.javaClass.getDeclaredMethod("renderConnectionStatus",
+            CarPlayStatus::class.java, String::class.java).apply { isAccessible = true }
+        for (number in 2..3) {
+            failed.invoke(activity, CarPlayStatus.Failed("Invalid saved connection settings"), "Invalid settings")
+            val model = home.invoke(activity) as DiPlayHomeModel
+            model.actions.single { it.title == R.string.diplay_retry_connection }.click()
+            val retry = home.invoke(activity) as DiPlayHomeModel
+            assertEquals(activity.getString(R.string.diplay_reopening_carplay), retry.title)
+            assertEquals(activity.getString(R.string.diplay_b_attempt, number), retry.status)
+        }
     }
 
     @Test(timeout = 10_000) fun aacCallbackReturnsWhileSessionFileIsBlocked() {

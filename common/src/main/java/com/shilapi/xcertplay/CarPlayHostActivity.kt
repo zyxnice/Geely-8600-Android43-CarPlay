@@ -1378,14 +1378,7 @@ class CarPlayHostActivity : ComponentActivity() {
 
         val actions = diPlayRow()
         val retry = diPlayButton(getString(R.string.diplay_retry_connection)) {
-            retryingConnection = true
-            updateConnectionTitle()
-            if (controller == null) {
-                beginConnectionTiming(ConnectionTimeline.Trigger.USER_RETRY)
-                maybeStartCarPlay()
-            } else {
-                restartCarPlay("User requested connection retry", ConnectionTimeline.Trigger.USER_RETRY)
-            }
+            retryFromHome()
         }
         connectionRetryButton = retry
         val stop = diPlayButton(getString(R.string.diplay_cancel_wait)) {
@@ -1463,11 +1456,12 @@ class CarPlayHostActivity : ComponentActivity() {
         val label = connectionTitleView ?: return
         val recovery = hotspotRecovery()
         val failed = currentConnectionStatus is CarPlayStatus.Failed && !reconnectScheduled
-        val retrying = retryingConnection || reconnectScheduled
+        val retrying = homeAttempt.number > 1
         val title = getString(when {
             recovery == HotspotRecovery.OPEN_SETTINGS -> R.string.diplay_car_hotspot_off
             recovery == HotspotRecovery.CONFIGURE -> R.string.diplay_configure_hotspot_title
             failed -> R.string.diplay_connection_failed
+            reconnectScheduled -> R.string.diplay_b_retry_pending
             retrying -> R.string.diplay_reopening_carplay
             else -> R.string.diplay_opening_carplay
         })
@@ -1476,7 +1470,8 @@ class CarPlayHostActivity : ComponentActivity() {
         val waiting = !failed && recovery == null
         connectionRetryButton?.visibility = if (waiting) View.GONE else View.VISIBLE
         connectionStopButton?.let {
-            val text = getString(if (retrying) R.string.diplay_stop_reconnecting else R.string.diplay_cancel_wait)
+            val text = getString(if (retryingConnection || retrying) R.string.diplay_stop_reconnecting
+                else R.string.diplay_cancel_wait)
             if (it.text != text) it.text = text
             it.visibility = if (waiting) View.VISIBLE else View.GONE
         }
@@ -3910,6 +3905,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         displayDiagnosticAttempt = DisplayDiagnosticSnapshot.currentAttempt(this)
         controller = snapshot.controller
+        snapshot.controller.connectionAttempt?.let(homeAttempt::begin)
         sink = snapshot.sink
         // Adopt the running session's sink-owned readiness: retarget the listener to THIS Activity
         // (not the destroyed previous host) and read sink.mainVideoReady() for the reveal. No seeding
@@ -3967,6 +3963,7 @@ class CarPlayHostActivity : ComponentActivity() {
         val timing = pendingTiming?.takeIf { it.isOpen }
             ?: newConnectionTiming(ConnectionTimeline.Trigger.UNSPECIFIED)
         pendingTiming = null
+        homeAttempt.begin(timing)
         val projectionSize = projectionStartupSize(size)
         val prepared = try {
             createRuntimeConfig() to createAirPlayConfig(projectionSize).copy(
@@ -4344,6 +4341,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     updateDebugOverlays()
                 }
                 updateConnectionTitle()
+                refreshConnectingView()
                 return
             }
             restartCarPlay("Reconnecting after $reason")
@@ -4393,9 +4391,22 @@ class CarPlayHostActivity : ComponentActivity() {
         reconnectAttempts += 1
         appendLog("$reason; retrying in ${delayMillis}ms")
         mainHandler.postDelayed(request, delayMillis)
+        refreshConnectingView()
     }
 
     /** Full-stack fallback when an AirPlay-only reconnect is unavailable. */
+    private fun retryFromHome() {
+        if (controller != null) {
+            restartCarPlay("User requested connection retry", ConnectionTimeline.Trigger.USER_RETRY)
+            return
+        }
+        beginConnectionTiming(ConnectionTimeline.Trigger.USER_RETRY)
+        retryingConnection = true
+        // Both panels must see the new attempt before rendering the retry title.
+        setConnectionStage(getString(R.string.getting_carplay_ready))
+        maybeStartCarPlay()
+    }
+
     private fun restartCarPlay(reason: String) = restartCarPlay(reason, ConnectionTimeline.Trigger.RETRY_AFTER_LOSS)
 
     private fun restartCarPlay(reason: String, trigger: ConnectionTimeline.Trigger) {
@@ -4521,6 +4532,7 @@ class CarPlayHostActivity : ComponentActivity() {
         cancelReconnect()
         pendingTiming?.end(ConnectionTimeline.Outcome.CANCELLED)
         pendingTiming = null
+        homeAttempt.reset()
         homeIdle = true
         userHoldingHome = false
         retryingConnection = false
@@ -4583,6 +4595,7 @@ class CarPlayHostActivity : ComponentActivity() {
         if (trigger != ConnectionTimeline.Trigger.RETRY_AFTER_LOSS) cancelReconnect()
         pendingTiming?.end(ConnectionTimeline.Outcome.SUPERSEDED)
         pendingTiming = newConnectionTiming(trigger).also { attempt ->
+            homeAttempt.begin(attempt)
             firstLossNs?.let(attempt::recordLossStart)
             if (trigger == ConnectionTimeline.Trigger.AUTO_START || trigger == ConnectionTimeline.Trigger.LAUNCH_INTENT) {
                 val boot = intent?.getLongExtra(EXTRA_BOOT_RECEIVED_NS, 0L)?.takeIf { it > 0L }
@@ -4963,7 +4976,17 @@ class CarPlayHostActivity : ComponentActivity() {
             if (shuttingDown.get() || generation != restartGeneration) return@runOnUiThread
             if (active) {
                 activeScreenStreamTypes.add(type)
-                if (type == SCREEN_TYPE_MAIN) retryingConnection = false
+                if (type == SCREEN_TYPE_MAIN) {
+                    // A late MAIN callback from a previous wireless run shares this sink.
+                    // Only its owning attempt has a recorded stream start.
+                    (pendingTiming ?: controller?.connectionAttempt)?.let { attempt ->
+                        homeAttempt.begin(attempt)
+                        if (attempt.at(ConnectionTimeline.Event.MAIN_STREAM_BEGIN) != null) {
+                            homeAttempt.mainStreamStarted()
+                        }
+                    }
+                    retryingConnection = false
+                }
             } else {
                 activeScreenStreamTypes.remove(type)
             }
@@ -5014,6 +5037,9 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         val changed = currentConnectionStatus != status
         currentConnectionStatus = status
+        // An internal wireless retry can replace the attempt without replacing the controller.
+        (pendingTiming ?: controller?.connectionAttempt)?.let(homeAttempt::begin)
+        homeAttempt.advance(status, wirelessEnabled)
         if (status !is CarPlayStatus.Failed) lastProgressStatus = status
         connectionStageView?.text = title
         connectionGuidanceView?.text = guidanceFor(status)
@@ -5272,8 +5298,9 @@ class CarPlayHostActivity : ComponentActivity() {
 
     private var homeShell: DiPlayScreenShell? = null
 
-    /** Status that last advanced the connection (drives which step a later failure marks). */
+    /** Restore the raw diagnostic status when a scheduled retry is cancelled. */
     private var lastProgressStatus: CarPlayStatus? = null
+    private val homeAttempt = DiPlayHomeAttempt()
 
     private fun homeToast(message: Int, vararg args: Any) {
         homeShell?.toast(getString(message, *args))
@@ -5358,6 +5385,43 @@ class CarPlayHostActivity : ComponentActivity() {
             )
         }
         val stopping = CarPlayBackgroundSession.isStopping()
+        fun connecting(actions: List<DiPlayConnectionView.Action>): DiPlayHomeModel {
+            val retrying = homeAttempt.number > 1
+            val stage = homeAttempt.step
+            val guidance = status?.let { guidanceFor(it) } ?: defaultConnectionGuidance()
+            val actionable = status == CarPlayStatus.WaitingForMfi || status == CarPlayStatus.RequestingMfiPermission ||
+                status == CarPlayStatus.WaitingForPairedIphone || status == CarPlayStatus.RequestingIphonePermission ||
+                status == CarPlayStatus.WaitingForIphone
+            return DiPlayHomeModel(
+                state = DiPlayHomeState.CONNECTING, wireless = wireless,
+                status = when {
+                    reconnectScheduled -> getString(R.string.diplay_b_retry_pending)
+                    retrying -> getString(R.string.diplay_b_attempt, homeAttempt.number)
+                    stage == DiPlayHomeProgress.CARPLAY -> getString(R.string.diplay_b_step_carplay)
+                    stage == DiPlayHomeProgress.LINK -> getString(
+                        if (wireless) R.string.diplay_b_step_wireless else R.string.diplay_b_step_usb)
+                    else -> getString(R.string.diplay_b_step_discover)
+                },
+                title = getString(when {
+                    reconnectScheduled -> R.string.diplay_b_interrupted
+                    retrying -> R.string.diplay_reopening_carplay
+                    else -> R.string.diplay_b_title_connecting
+                }),
+                body = when {
+                    reconnectScheduled -> getString(R.string.diplay_b_retry_help)
+                    actionable -> guidance
+                    stage == DiPlayHomeProgress.CARPLAY -> getString(R.string.diplay_b_wait_picture)
+                    !wireless -> getString(R.string.diplay_b_wait_usb)
+                    stage == DiPlayHomeProgress.LINK -> getString(R.string.diplay_b_wait_link)
+                    else -> getString(R.string.diplay_b_wait_phone)
+                },
+                phone = phone(true), actions = actions,
+                steps = homeAttempt.steps(if (reconnectScheduled) DiPlayStep.FAIL else DiPlayStep.ACTIVE),
+                transportEnabled = false, diagnosticsExtra = diagnostics,
+                diagnosticsBody = guidance.takeIf { status != null && !actionable },
+            )
+        }
+
         // Held connected home (ADR-0015 R2): the user manually returned home while a live session continues.
         // Offer to continue (reveal) or disconnect; a real MAIN frame alone does NOT auto-reveal here.
         val sessionActive = CarPlayBackgroundSession.hasSession() && !stopping
@@ -5379,15 +5443,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 body = getString(if (wireless) R.string.diplay_via_wifi else R.string.diplay_via_usb),
                 phone = phone(true), actions = actions, transportEnabled = false,
                 diagnosticsExtra = diagnostics, showDiagnostics = false,
-            ) else DiPlayHomeModel(
-                state = DiPlayHomeState.CONNECTING, wireless = wireless,
-                status = getString(R.string.connecting_to_your_iphone),
-                title = getString(R.string.diplay_b_title_connecting),
-                body = status?.let { guidanceFor(it) } ?: defaultConnectionGuidance(),
-                phone = phone(true), actions = actions,
-                steps = DiPlayHomeProgress.connecting(status ?: lastProgressStatus),
-                transportEnabled = false, diagnosticsExtra = diagnostics,
-            )
+            ) else connecting(actions)
         }
         val cancel = DiPlayConnectionView.Action(R.string.diplay_cancel_wait, DiPlayButtonStyle.DISCONNECT) {
             cancelFromHome(R.string.diplay_b_toast_cancelled)
@@ -5406,13 +5462,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 }
                 add(DiPlayConnectionView.Action(R.string.diplay_retry_connection,
                     if (recovery == null) DiPlayButtonStyle.PRIMARY else DiPlayButtonStyle.NORMAL, DiPlayGlyph.RETRY) {
-                    retryingConnection = true
-                    if (controller == null) {
-                        beginConnectionTiming(ConnectionTimeline.Trigger.USER_RETRY)
-                        maybeStartCarPlay()
-                    } else {
-                        restartCarPlay("User requested connection retry", ConnectionTimeline.Trigger.USER_RETRY)
-                    }
+                    retryFromHome()
                 })
                 add(cancel)
                 // Open the real home phone picker (works even when transport is unchanged).
@@ -5422,7 +5472,9 @@ class CarPlayHostActivity : ComponentActivity() {
             val advice = guidanceFor(status)
             return DiPlayHomeModel(
                 state = DiPlayHomeState.FAILED, wireless = wireless,
-                status = getString(R.string.diplay_b_status_failed),
+                status = getString(
+                    if (reconnectScheduled) R.string.diplay_b_retry_pending else R.string.diplay_b_status_failed
+                ),
                 title = getString(when (recovery) {
                     HotspotRecovery.OPEN_SETTINGS -> R.string.diplay_car_hotspot_off
                     HotspotRecovery.CONFIGURE -> R.string.diplay_configure_hotspot_title
@@ -5430,7 +5482,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 }),
                 body = connectionUiText("$reason。$advice", "$reason. $advice"),
                 phone = phone(true), actions = actions,
-                steps = DiPlayHomeProgress.failed(lastProgressStatus),
+                steps = homeAttempt.steps(DiPlayStep.FAIL),
                 transportEnabled = !stopping, diagnosticsExtra = diagnostics,
             )
         }
@@ -5445,17 +5497,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 transportEnabled = false, diagnosticsExtra = diagnostics,
             )
         }
-        val retrying = retryingConnection || reconnectScheduled
-        return DiPlayHomeModel(
-            state = DiPlayHomeState.CONNECTING, wireless = wireless,
-            status = status?.let { statusTitle(it) }
-                ?: getString(if (retrying) R.string.diplay_reopening_carplay else R.string.diplay_opening_carplay),
-            title = getString(if (retrying) R.string.diplay_reopening_carplay else R.string.diplay_b_title_connecting),
-            body = status?.let { guidanceFor(it) } ?: defaultConnectionGuidance(),
-            phone = phone(true), actions = listOf(cancel),
-            steps = DiPlayHomeProgress.connecting(status),
-            transportEnabled = false, diagnosticsExtra = diagnostics,
-        )
+        return connecting(listOf(cancel))
     }
 
     private fun updateDebugOverlays() {

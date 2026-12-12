@@ -4,6 +4,14 @@
     <string name="diplay_b_body_idle_wifi">在 iPhone 上打开 Wi-Fi 和蓝牙，带上车后点“开始连接”。</string>
     <string name="diplay_b_body_idle_usb">用数据线把 iPhone 接到车上的 USB 接口，再点“开始连接”。</string>
     <string name="diplay_b_title_connecting">正在连接 iPhone</string>
+    <string name="diplay_b_attempt">第 %1$d 次尝试</string>
+    <string name="diplay_b_retry_pending">等待重试</string>
+    <string name="diplay_b_interrupted">连接已中断</string>
+    <string name="diplay_b_retry_help">稍后会自动重试，也可以取消连接。</string>
+    <string name="diplay_b_wait_usb">请用 USB 数据线连接 iPhone，并保持手机解锁。</string>
+    <string name="diplay_b_wait_phone">请保持 iPhone 的蓝牙和 Wi-Fi 开启。</string>
+    <string name="diplay_b_wait_link">如果 iPhone 提示使用 CarPlay，请点“允许”。</string>
+    <string name="diplay_b_wait_picture">正在等待 CarPlay 画面。</string>
     <string name="diplay_b_title_unlock">请在 iPhone 上解锁并允许 CarPlay</string>
     <string name="diplay_b_body_unlock">iPhone 上出现提示时点“允许”。没有看到提示，请先解锁 iPhone。</string>
     <string name="diplay_b_status_unlock">等待 iPhone 确认</string>

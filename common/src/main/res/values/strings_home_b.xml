@@ -5,6 +5,14 @@
     <string name="diplay_b_body_idle_wifi">Turn on Wi-Fi and Bluetooth on your iPhone, bring it into the car, then tap “Start connecting”.</string>
     <string name="diplay_b_body_idle_usb">Connect your iPhone to the car’s USB port with a data cable, then tap “Start connecting”.</string>
     <string name="diplay_b_title_connecting">Connecting to iPhone</string>
+    <string name="diplay_b_attempt">Attempt %1$d</string>
+    <string name="diplay_b_retry_pending">Waiting to retry</string>
+    <string name="diplay_b_interrupted">Connection interrupted</string>
+    <string name="diplay_b_retry_help">DiPlay will try again shortly. You can cancel at any time.</string>
+    <string name="diplay_b_wait_usb">Keep your iPhone unlocked and connected by USB.</string>
+    <string name="diplay_b_wait_phone">Keep Bluetooth and Wi-Fi on your iPhone turned on.</string>
+    <string name="diplay_b_wait_link">If your iPhone asks to use CarPlay, tap “Allow”.</string>
+    <string name="diplay_b_wait_picture">Waiting for the CarPlay screen.</string>
     <string name="diplay_b_title_unlock">Unlock your iPhone and allow CarPlay</string>
     <string name="diplay_b_body_unlock">Tap “Allow” when your iPhone asks. If you don’t see a prompt, unlock your iPhone first.</string>
     <string name="diplay_b_status_unlock">Waiting for iPhone</string>

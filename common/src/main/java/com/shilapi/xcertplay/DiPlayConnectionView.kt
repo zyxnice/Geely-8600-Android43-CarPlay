@@ -1387,6 +1387,7 @@ internal class DiPlayStatusPill(context: Context) : DiPlayTextView(context) {
     }
 
     fun bind(state: DiPlayHomeState, status: String) {
+        if (this.state == state && text.toString() == status) return
         this.state = state
         setTextColor(when (state) {
             DiPlayHomeState.CONNECTING -> DiPlayB.BlueText
@@ -1431,11 +1432,9 @@ internal class DiPlayStatusPill(context: Context) : DiPlayTextView(context) {
 
 /**
  * `.diagram` (viewBox 200×184): one iPhone whose screen carries the state; corner badge for the outcome;
- * two expanding rings while connecting (2.4 s, second offset 1.2 s), one static ring under reduced motion.
- * The rings animate only while connecting and shown.
+ * a fixed halo while connecting. Only the current step animates, even across status callbacks.
  */
 internal class DiPlayDiagramView(context: Context) : View(context) {
-    private val reduced = DiPlayB.reducedMotion(context)
     private var state = DiPlayHomeState.IDLE
     private var wireless: Boolean? = true
     private val body = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -1445,7 +1444,6 @@ internal class DiPlayDiagramView(context: Context) : View(context) {
     private val badge = Paint(Paint.ANTI_ALIAS_FLAG)
     private val badgeEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(0x1d, 0x1e, 0x22) }
     private val rect = RectF()
-    private val start = SystemClock.uptimeMillis()
 
     init { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES }
 
@@ -1471,19 +1469,7 @@ internal class DiPlayDiagramView(context: Context) : View(context) {
         canvas.scale(u, u)
         val unitStroke = 1f
         if (state == DiPlayHomeState.CONNECTING) {
-            ring.strokeWidth = 2f
-            if (reduced) {
-                drawRing(canvas, .9f, .4f)
-            } else {
-                val now = SystemClock.uptimeMillis() - start
-                for (offset in longArrayOf(0L, 1200L)) {
-                    val elapsed = now - offset
-                    if (elapsed < 0) continue
-                    val p = DiPlayB.EaseOut.getInterpolation((elapsed % 2400L) / 2400f)
-                    drawRing(canvas, .72f + .40f * p, .55f * (1f - p))
-                }
-                postInvalidateOnAnimation()
-            }
+            drawRing(canvas, .9f, .4f)
         }
         val empty = state == DiPlayHomeState.EMPTY
         rect.set(62f, 14f, 138f, 162f)
@@ -1581,7 +1567,8 @@ internal class DiPlayStepsView(context: Context) : LinearLayout(context) {
             val s = steps[i]
             val numbered = home == DiPlayHomeState.EMPTY
             row.mark.bind(s, if (numbered) i + 1 else 0)
-            row.label.text = labels.getOrElse(i) { "" }
+            val label = labels.getOrElse(i) { "" }
+            if (row.label.text.toString() != label) row.label.text = label
             row.label.setTextColor(if (s == DiPlayStep.TODO && !numbered) DiPlayB.Label2 else DiPlayB.Label)
             val stateText = if (home == DiPlayHomeState.EMPTY || home == DiPlayHomeState.IDLE) "" else context.getString(when (s) {
                 DiPlayStep.DONE -> R.string.diplay_b_step_done
@@ -1590,7 +1577,7 @@ internal class DiPlayStepsView(context: Context) : LinearLayout(context) {
                 DiPlayStep.WAIT -> R.string.diplay_b_step_wait
                 DiPlayStep.FAIL -> R.string.diplay_b_step_fail
             })
-            row.state.text = stateText
+            if (row.state.text.toString() != stateText) row.state.text = stateText
             row.state.visibility = if (stateText.isEmpty()) View.GONE else View.VISIBLE
             row.state.setTextColor(when (s) {
                 DiPlayStep.ACTIVE -> DiPlayB.BlueText

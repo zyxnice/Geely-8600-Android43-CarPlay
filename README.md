@@ -4,13 +4,13 @@ DiPlay 让星越 2019 款原厂 8600 车机（Android 4.3 / API18）使用 USB �
 
 只适用于这一种车机：GEELY NL5QJ，BOARD `C3ALFUS`，固件 `06.03.08600.H53.00060`。其他固件没有做过兼容验收；博瑞 H52、BYD 和通用 Android 设备不在支持范围内。应用包名为 `com.shihab.diplay.repair1.geely8600`。
 
-## 无线连接测试版 56 · 2026-12-12
+## 无线连接测试版 57 · 2026-12-12
 
-[下载 56 / `1.2.23-PARALLEL`](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-56-PARALLEL-20261212-d9c1fd006b5b.apk) · [发布记录](docs/RELEASE-56-20261212.md) · [车测清单](docs/TESTING.md)
+[下载 57 / `1.2.24-WAKE`](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-57-WAKE-20261212-b558a6b28307.apk) · [发布记录](docs/RELEASE-57-20261212.md) · [车测清单](docs/TESTING.md)
 
-**车上最近安装的是 54，56 还没装车。** 54 的日志里能看到无线会话持续运行，但缺少从发起连接到画面出现的完整记录。56 会把这段时间记下来，方便区分等热点、等手机和等首帧各花了多久。
+**车上最近安装的是 54，57 尚未装车。** 57 保留了 56 的并行准备。手机等答复时，App 可以直接唤醒蓝牙或 Wi-Fi 隧道的收发线程。新会话接管后，迟到的旧请求不会再抢走画面和声音。
 
-56 在原厂热点准备期间就绑定 AirPlay 服务，并预读已选的蓝牙设备。热点就绪后才开始监听和连接手机。已知的全宽窗口首次启动时可以跳过 500 毫秒的尺寸等待。几项准备工作可能重叠，实际能快多少要在车上测。
+日志把配置入队、本地写完、画面出现分开记录，断开后还会统计包含重试等待的恢复时间。实际能快多少，要在车上按同一口径测。
 
 这次没有调整音频缓冲。用 iPhone 看抖音、通过车内喇叭播放时，声音滞后的问题仍待解决。历次装车结果见[车机状态](docs/GEELY-8600-STATUS.md)。
 
@@ -39,10 +39,10 @@ DiPlay 让星越 2019 款原厂 8600 车机（Android 4.3 / API18）使用 USB �
 
 ## 下载与安装
 
-[下载 56 测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-56-PARALLEL-20261212-d9c1fd006b5b.apk)，4,197,851 字节。APK 的 SHA-256 为
+[下载 57 测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-57-WAKE-20261212-b558a6b28307.apk)，4,207,745 字节。APK 的 SHA-256 为
 
 ```text
-d9c1fd006b5be71cf039ad58d74fc0f0acd6cacd7120564ee4982673c2c22fa7
+b558a6b28307ad59fec8d0cbf4175dc837ad0a5f5895f9433ef0bbaf683675e5
 ```
 
 只能覆盖安装到包名和签名都相同的已有 DiPlay 上，这样认证身份和设置会保留下来。不要为了绕过签名冲突或降级限制先卸载应用。公开的测试包不含独立认证资产、原厂固件或签名私钥。安装前的检查、回退方法和 HUD 设置见[安装说明](docs/INSTALL.md)。
@@ -73,17 +73,17 @@ Wi-Fi 的 5GHz 和 4G SIM 上网是两条链路，维护功能不改 SIM 的 4G 
 
 ## 构建
 
-56 的源码提交为 `eec0c7c`。在未设置 `DIPLAY_AUTH_ASSETS_DIR` 的 PowerShell 会话中运行以下命令，生成不含认证材料的测试包。
+57 的源码提交为 `a0e6ea1`。在未设置 `DIPLAY_AUTH_ASSETS_DIR` 的 PowerShell 会话中运行以下命令，生成不含认证材料的测试包。
 
 ```powershell
-.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-parallel-56.init.gradle --console=plain
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-wake-57.init.gradle --console=plain
 ```
 
 Windows 测试 1,645 项通过、47 项跳过、0 项失败。M5 上的 89 项定向测试全部通过。环境和验包步骤见[构建说明](docs/BUILD.md)，历次发布见[文档导航](docs/README.md)。
 
 ## 实机截图
 
-56 尚未装车。待实车测试时补充连接首页、设置、热点状态和 CarPlay 画面，并标注拍摄日期和版本。
+57 尚未装车。待实车测试时补充连接首页、设置、热点状态和 CarPlay 画面，并标注拍摄日期和版本。
 
 ## 历史版本与来源
 
@@ -91,6 +91,7 @@ Windows 测试 1,645 项通过、47 项跳过、0 项失败。M5 上的 89 项�
 
 版本记录
 
+- [57（12-12）](docs/RELEASE-57-20261212.md) 缩短本地握手等待，修复会话替换时的误重连，记录写入和恢复耗时。
 - [56（12-12）](docs/RELEASE-56-20261212.md) 并行准备无线连接，修正握手、画面计时、日志轮转和蓝牙轮询。
 - [55（12-11）](docs/RELEASE-55-20261211.md) 增加分段计时和厂商蓝牙轮询对照，未装车。
 - [54（12-10）](docs/RELEASE-54-20261210.md) 缩短新 mDNS 响应器的首次探测等待，12 月 11 日装车。

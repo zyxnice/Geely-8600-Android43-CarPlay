@@ -1,8 +1,19 @@
 # 吉利 8600 维护仓库
 
-- 2026-12-12 最近实装 54，55、56 未装车。下一次测试 57 / 1.2.24-WAKE（源码 a0e6ea1，APK b558a6b28307），已上传 OSS。见 docs/RELEASE-57-20261212.md、docs/TESTING.md 和 scripts/geely-wake-57.init.gradle。沿用 56 的并行准备，57 唤醒等待接收的 iAP2 线程，主屏、隧道和重试按会话归属。按进程、attempt 和 gen 读取 displayed 的 totalMs，恢复看 lossToDisplayMs。queueToWriteUs 只到末片本地写完，不代表手机已收到。实车收益未知，抖音音画延迟未修复。以下为历史记录。
+## 安装与维护入口
 
-- 2026-12-12：最近实装 54（12 月 11 日），55 未装车，下一次测试 56 / 1.2.23-PARALLEL（源码 eec0c7c，APK d9c1fd006b5b）。包已上传 OSS，见 docs/RELEASE-56-20261212.md 和 docs/TESTING.md。构建使用 scripts/geely-parallel-56.init.gradle。原厂热点准备、服务绑定和设备预读可并行，实际监听和蓝牙连接仍等热点就绪。按同一进程、attempt 和 gen 读取 displayed 的 totalMs，不能与 54 会话激活的 controllerAgeMs 直接比较。未装车前不推断实际提速或音画改善。以下为历史记录。
+- 2026-12-12 正式版 [v1.2.0](docs/RELEASE-59-20261212.md) 对应原包 59 / `1.2.26-AUDIO`，源码 `a0827f6`，版本脚本 `scripts/geely-audio-59.init.gradle`。已有相同哈希的 59 不重装。最近装车为 54，55 至 59 未装车。模拟器数据不能替代实车音画和稳定性验收。
+- 车主安装读 [AI-INSTALL](docs/AI-INSTALL.md)，更新读 [AI-UPDATE](docs/AI-UPDATE.md)，诊断读 [AI-TROUBLESHOOTING](docs/AI-TROUBLESHOOTING.md)。先核对停车、授权、设备和认证。已有 54 可在同签前提下保留数据直升 59。禁止因安装而清数据、删原车应用或自动改热点。
+- 安装包入口统一维护在 [下载与校验](docs/DOWNLOADS.md)。发布前读[发布流程](docs/RELEASING.md)。正式版、预发布和最近实装单独记录，禁止依据 GitHub Latest 将车上高版本降级。临时 OSS 链接只在下载页维护。
+- 换包时保持首页两行提示词地址不变。核对实际下载、包名、版本、哈希、签名和源码，再同步首页、CHANGELOG、AI 指南、安装、构建、测试及文档索引。实车记录按实测更新。
+
+## 历史记录
+
+以下版本与任务说明只对应各自日期。旧的“下一次测试”不作为新会话的操作指令。
+
+- 2026-12-12 最近实装 54，55、56 未装车。当时计划测试 57 / 1.2.24-WAKE（源码 a0e6ea1，APK b558a6b28307），已上传 OSS。见 docs/RELEASE-57-20261212.md、docs/TESTING.md 和 scripts/geely-wake-57.init.gradle。沿用 56 的并行准备，57 唤醒等待接收的 iAP2 线程，主屏、隧道和重试按会话归属。按进程、attempt 和 gen 读取 displayed 的 totalMs，恢复看 lossToDisplayMs。queueToWriteUs 只到末片本地写完，不代表手机已收到。实车收益未知，抖音音画延迟未修复。以下为历史记录。
+
+- 2026-12-12：最近实装 54（12 月 11 日），55 未装车，当时计划测试 56 / 1.2.23-PARALLEL（源码 eec0c7c，APK d9c1fd006b5b）。包已上传 OSS，见 docs/RELEASE-56-20261212.md 和 docs/TESTING.md。构建使用 scripts/geely-parallel-56.init.gradle。原厂热点准备、服务绑定和设备预读可并行，实际监听和蓝牙连接仍等热点就绪。按同一进程、attempt 和 gen 读取 displayed 的 totalMs，不能与 54 会话激活的 controllerAgeMs 直接比较。未装车前不推断实际提速或音画改善。以下为历史记录。
 
 - 2026-12-10：54/1.2.21-WIFISTART测试包已由M5原生Fable实现，Windows构建验包、推送开发分支并上传OSS，尚未装车，车上仍52。APK0368f045616d，构建源67926c0、产品行为7303ddb、测试73c8649，M5最终文档820cc4f；见docs/RELEASE-54-20261210.md。只改vendor/jmdns三个文件：没遇到过冲突、没经过recover的新响应器按协议节奏探测（随机0–250毫秒、间隔250毫秒），主机上第二次宣告由创建后约5.0秒提前到约2.7秒。失去资格的标记必须在DNSStatefulObject的revertState里、放掉owner之前写，recover在cancelState之前写；第一版写在冲突处理末尾，被独立审查证明并发注册服务可绕过，禁止改回。最后一次探测到首次宣告的1秒、两次宣告间的1秒、主机未宣告时冲突/恢复后的1秒节奏、第10个探测任务起的1秒节奏、goodbye三轮1秒均不得压缩（主机已宣告时仍走上游快分支，未改）；回归InterfaceMdnsStartupTest（13项，含最后一次探测后观察窗内冲突；冲突和查询送入监听线程调用的入口，不经套接字接收）、InterfaceMdnsShutdownTest。M5主机shared1050/common594零失败、40跳过；Windows同1644项零失败、47跳过，startup13项0跳过，两端Lint0错误6警告。只有主机测量：响应器在蓝牙前创建，这段等待在车上是否与蓝牙/iAP2/手机入网重叠未知，禁止写成车上或冷启动快了X秒；不含音画修复。Windows单机真实组播对照首次应答约5.2秒→约2.8秒，同样不是车上数据。产品/测试/配方及实际APK独审已完成，无未关闭P1/P2；API18实际引用静态检查不代表Dalvik实车运行。InterfaceMdns*测试会真的发出mDNS报文，在Mac上会到达开发机局域网，只能用测试名字和_diplay-test类型，不得注册_airplay/_carplay类型。上游已有局限和改动清单见vendor/jmdns/README.md，证据见docs/aegis/work/2026-12-08-app-performance/90-evidence.md文末54一节，变更见docs/CHANGES-20261210.md。
 - 2026-12-10：53/1.2.20-WIFILINK-AVDIAG已由M5原生Fable实现、Windows构建验包、推送开发分支并上传OSS；构建源51cdea5、产品e93d72c、APK e1b45720199d。Wi-Fi仅删除无用PTR和关闭线程尾等待，协议goodbye仍1秒；主机回归1631项零失败、Windows47跳过，Lint0错误6警告，实际APK/API18引用/资产签名独审通过。53未装车，本车仍52；52基础功能与60秒动态地图用户确认，iPhone抖音画面配车内声音仍晚，53仅增加音频时间线诊断、未修复音画。实际建链省秒数/冷启动收益未测。见docs/RELEASE-53-20261210.md。

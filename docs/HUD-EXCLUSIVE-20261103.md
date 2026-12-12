@@ -6,7 +6,7 @@
 
 ## 下载与身份
 
-[下载 HUD 独占测试包（项目 OSS）](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-HUD-exclusive-20261103-44e915ea0b0c.apk)
+该候选已撤回。原下载地址于 2026-12-12 复核时返回 404。
 
 - 文件：`DiPlay-8600-HUD-exclusive-20261103.apk`，11,874,025 字节。
 - SHA-256：`44e915ea0b0c020a3acfd7d2b36ec2c9d7098b2fb0a9b7651f0a314d16061646`。

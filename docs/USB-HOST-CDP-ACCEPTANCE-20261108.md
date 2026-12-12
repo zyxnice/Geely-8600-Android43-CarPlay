@@ -9,7 +9,7 @@
 | 版本称呼 | **A 版本：用户态 NCM＋Host/CDP 自动准备** |
 | 基线分支 | [milestone/usb-smooth-userspace-ncm-20261108](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/tree/milestone/usb-smooth-userspace-ncm-20261108) |
 | A 版本源码 | [3c6cc29](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/commit/3c6cc2930c686e820bf56de86fd9a1556862f7d6)，已收录于 main |
-| A 版本安装包 | [c0628c96dede](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-smooth-host-cdp-3c6cc29-20261108-c0628c96dede.apk)；完整身份见[版本记录](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/blob/main/docs/USB-HOST-CDP-ACCEPTANCE-20261108.md) |
+| A 版本安装包 | [c0628c96dede](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v2026.11.12-usb-stable-a/DiPlay-8600-smooth-host-cdp-3c6cc29-20261108-c0628c96dede.apk)；完整身份见[版本记录](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/blob/main/docs/USB-HOST-CDP-ACCEPTANCE-20261108.md) |
 | 已知待优化 | CarPlay 通道打开、建立连接等待过长；不能表述为已解决或首次连接必成功 |
 | 其他功能 | 用户确认正常 |
 
@@ -36,7 +36,7 @@
 - 源码：`3c6cc2930c686e820bf56de86fd9a1556862f7d6`；来自 `milestone/usb-smooth-userspace-ncm-20261108`。
 - APK：`DiPlay-8600-smooth-host-cdp-3c6cc29-20261108-c0628c96dede.apk`，5,601,931字节。
 - SHA-256：`c0628c96dedeb56d1cb5c80f702cfc797527fabc44a1b72134a298f0e3638859`。
-- [下载已实装核验的测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-smooth-host-cdp-3c6cc29-20261108-c0628c96dede.apk)。
+- [下载已实装核验的测试包](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v2026.11.12-usb-stable-a/DiPlay-8600-smooth-host-cdp-3c6cc29-20261108-c0628c96dede.apk)。
 - 包名 `com.shihab.diplay.repair1.geely8600`；versionCode29；`0.2.10-H53-USB3-B`。
 - 签名证书SHA-256：`f2ea4c3ab5186fc4aa783c8f09c5a52a32f9fda8c4537283ca8d495e3f6c6d79`。
 - 目标：星越2019款8600，C3ALFUS/API18，固件 `06.03.08600.H53.00060`。

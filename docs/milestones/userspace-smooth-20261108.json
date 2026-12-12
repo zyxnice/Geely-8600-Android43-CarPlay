@@ -7,6 +7,8 @@
   "sha256": "4c21a50c057a1603723dc98f1689f8782820b5fe8375a86368a37798bf51326e",
   "bytes": 5338322,
   "url": "https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-userspace-ncm-20261108-4c21a50c057a.apk",
+  "url_http_status": 404,
+  "url_checked_on": "2026-12-12",
   "package": "com.shihab.diplay.repair1.geely8600",
   "version_code": 29,
   "version_name": "0.2.10-H53-USB3-B",

@@ -2,11 +2,15 @@
 
 在目标车机上停车后按[安装说明](INSTALL.md)准备。各版本已完成的项目见[当前状态](GEELY-8600-STATUS.md)。
 
-## 59 无线音乐、音画与连接
+## 1.2 正式版（59）的无线音乐、音画与连接
+
+车主同意测试后，先记录原版基线，再按[保留数据更新](AI-UPDATE.md)核对包名、签名、文件哈希和已有认证。54 可直升 59。下方 57、58 各节用于核对 59 继承的连接和界面行为，无需另装旧版。
+
+如同时要验证删包后资源占用，按[排障指南](AI-TROUBLESHOOTING.md)获取前后同负载各至少 60 秒的新日志。分别记录调用方和服务绑定、重试与崩溃次数、多轮 CPU 和 PSS。避免将安装、重启、兼容服务三项改动混在一次对照中。
 
 1. 停车后用同一 iPhone、同一音量和默认 300 ms 设置。先记录原版，再测 59。用带声相机同时录下手机画面和喇叭提示音。以同一段带同步标记的本地视频比较手机外放、无线 CarPlay，条件允许再测 USB。取声波起点减标记出现时刻，减掉本机外放对照值。每种至少三次独立起播，分开报告首拍、后续中位数和波动。抖音另取同一片段对照。
 2. 覆盖切歌、连续切视频、暂停恢复、短提示、通话和导航插播。至少连续听歌 10 分钟，同时拖动地图，检查漏首音、重音、停顿及断音。记录中途停顿发生时是否有切流、主动暂停或来电。不要把正常曲终和网络耗尽混为一类。
-3. 按进程、stream 和 audioStream 关联 track_plan、track_play、startup_head、window、feedback_timing 及 control_packet。查看实际 startupPrefixFrames、首次播放头推进、越过输出修正量、maxRxGapMs、inputUnavailable、dropped、writeErrors 和 rebuffers。缺少系统欠载计数的 API 18 仍需听测。宣告格式或手机时钟未确认时，不用宣告差值计算物理延迟。
+3. 按进程、stream 和 audioStream 关联 track_plan、track_play、startup_head、window、feedback_timing 及 control_packet。track_plan 的 gapPrime 仅代表符合规格，track_play 的 startupPrefixFrames 大于零才能证明实际预填。未观测的 startup_head 时间保留 -1。查看首次播放头推进、越过输出修正量、maxRxGapMs、inputUnavailable、dropped、writeErrors 和 rebuffers。缺少系统欠载计数的 API 18 仍需听测。宣告格式或手机时钟未确认时，不用宣告差值计算物理延迟。
 4. 冷启动、热点已开和断开重连各测多轮，按进程、attempt 和 gen 对照 CONNECTION_TIMING 的 displayed totalMs、lossToDisplayMs、queueToWriteUs 和失败次数。54 的会话激活与 59 的出画口径不同，跨版需要统一外部录像计时。验证下方 58 的玻璃界面、触控和 USB 回归。
 
 ## 58 玻璃材质和连接回归
@@ -18,7 +22,7 @@
 
 ## 57 无线连接测试
 
-1. 从 54 覆盖安装 57，检查已选手机和设置是否保留。连上后播放音乐并拖动地图，确认画面、声音和触控。
+1. 若专门测试历史版 57，核验同签后从 54 保留数据升级。若已装 59，直接检查已选手机和设置是否保留。连上后播放音乐并拖动地图，确认画面、声音和触控。
 2. 分开记录冷启动自动连接、热点已开时手动连接、断开后重连。每种场景重复多次，记录成功次数、失败次数和成功连接耗时中位数。
 3. 筛选 `CONNECTION_TIMING`，按进程、`attempt` 和 `gen` 分组。取 `summary=end` 且 `outcome=displayed` 的 `totalMs`。失败、取消或缺少结束记录时分别注明，不填 0。
 4. 冷启动有 `bootToRequestMs` 时，将它与同轮 `totalMs` 相加，得到从收到开机完成广播到软件观察到画面的时间。广播前的上电过程不计入。54 的 `controllerAgeMs` 截止于会话激活，不能直接与这个数相减。

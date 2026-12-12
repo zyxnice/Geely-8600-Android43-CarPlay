@@ -9,7 +9,7 @@ body:
     id: version
     attributes:
       label: 应用版本与 APK 文件名
-      placeholder: '填写完整版本和文件名；如为自行构建，请提供提交号'
+      placeholder: '请填版本名、版本码和 APK 文件名，自行构建时请附源码提交号'
     validations: {required: true}
   - type: input
     id: car
@@ -26,7 +26,7 @@ body:
     attributes:
       label: 连接方式
       options: [USB, 无线, USB 和无线]
-      description: 'USB与HUD已进入实车验证；请区分当前已装包和未装车的HUD独占候选，并提供APK文件名或SHA。无线连接仍属后续规划，提供无线选项不代表已完成验收。'
+      description: '选择发生问题时的连接方式。无线连接请注明首次配对、自动连接或断开后重连。有线连接请注明能否充电和传输数据。'
     validations: {required: true}
   - type: textarea
     id: reproduce

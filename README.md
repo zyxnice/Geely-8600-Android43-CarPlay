@@ -1,128 +1,59 @@
-# DiPlay · 吉利星越 2019 款 8600 车机专用
+# DiPlay 8600 · 吉利星越 CarPlay
 
-DiPlay 让星越 2019 款原厂 8600 车机（Android 4.3 / API18）使用 USB 或无线 CarPlay，并提供连接管理、音乐与导航音频、HUD 导航和故障诊断。
+在 **2019 款吉利星越原厂 8600 车机**上使用有线或无线 CarPlay，支持音乐与导航音频、HUD 导航和连接诊断。
 
-只适用于这一种车机：GEELY NL5QJ，BOARD `C3ALFUS`，固件 `06.03.08600.H53.00060`。应用包名为 `com.shihab.diplay.repair1.geely8600`。
+[下载与校验](docs/DOWNLOADS.md) · [安装与连接](docs/INSTALL.md) · [更新日志](CHANGELOG.md) · [文档](docs/README.md) · [反馈问题](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/issues)
 
-## 实机截图（51 版，2026-12-09）
+## [下载 1.2 正式版](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0)
 
-![玻璃模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-glass.png)
+[下载 APK](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/DiPlay-8600-v1.2.0.apk) · [SHA256SUMS.txt](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/SHA256SUMS.txt) · [更新说明](docs/RELEASE-59-20261212.md) · [历史版本](docs/DOWNLOADS.md#archive)
 
-![石墨简洁模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-graphite.png)
+| 版本 | 说明 |
+| --- | --- |
+| **v1.2.0 · 59** | GitHub 最新正式版。APK 内部版本为 `1.2.26-AUDIO`。已安装同一份 59 的车主无需重装。 |
+| [最近装车 · 54](docs/GEELY-8600-STATUS.md) | 12 月 11 日已安装。确认同包同签后可保留数据直接升级到 59。 |
 
-![高级设置中的流畅度与解密选项](docs/images/2026-12-09/settings-performance.png)
+1.2 更新了首页、无线连接和音乐起播，增加连接耗时和播放诊断。**59 尚未装车，音画同步和长期稳定性仍待实测。**
 
-![无线 CarPlay 实际投影的应用列表](docs/images/2026-12-09/carplay-apps.png)
+> 先核对车机 **GEELY NL5QJ / C3ALFUS**、固件 `06.03.08600.H53.00060`、Android 4.3（API 18）。首次安装需确认可用的 CarPlay 认证方式。更新请保留应用数据，避免丢失认证和配对。
 
-## 无线音乐测试版 59 · 2026-12-12
+## 让 AI 帮你安装
 
-[59 / 1.2.26-AUDIO](docs/RELEASE-59-20261212.md) 延续 58 的玻璃界面和 57 的连接逻辑。无线音乐在音轨接近填满、下一批数据迟到时可提前启动混音器。反馈位置和时间取自同一次采样。保留默认 300 ms 音乐设置和 520 ms 音轨容量。最近实装为 54，手机画面和车内出声偏差、连续播放与连接速度均待[实车验证](docs/TESTING.md)。
-
-## 玻璃材质测试版 58 · 2026-12-12
-
-[58 / 1.2.25-GLASS](docs/RELEASE-58-20261212.md) 是基于 57 的本地测试包。固定布局的玻璃材质在电脑上预先生成，车机保留原有文字、控件、交互和阴影。非标准尺寸按原算法处理。最近实装仍为 54，58 的实车耗时和 CarPlay 连接回归待测。
-
-## 无线连接测试版 57 · 2026-12-12
-
-[下载 57 / `1.2.24-WAKE`](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-57-WAKE-20261212-b558a6b28307.apk) · [发布记录](docs/RELEASE-57-20261212.md) · [车测清单](docs/TESTING.md)
-
-**车上最近安装的是 54，57 尚未装车。** 57 保留了 56 的并行准备。手机等答复时，App 可以直接唤醒蓝牙或 Wi-Fi 隧道的收发线程。新会话接管后，迟到的旧请求不会再抢走画面和声音。
-
-日志把配置入队、本地写完、画面出现分开记录，断开后还会统计包含重试等待的恢复时间。实际能快多少，要在车上按同一口径测。
-
-这次没有调整音频缓冲。用 iPhone 看抖音、通过车内喇叭播放时，声音滞后的问题仍待解决。历次装车结果见[车机状态](docs/GEELY-8600-STATUS.md)。
-
-## 52 已装车，音画同步未通过（2026-12-10）
-
-52 在 12 月 10 日装车。画面、声音、触控和地图拖动得到用户确认；在 iPhone 上看抖音、声音从车内喇叭出时，声音仍明显比画面晚，原因还没有定位。53 / `1.2.20-WIFILINK-AVDIAG` 已由Windows构建验包并分发：减少无线拆除/重连时多余的线程退出等待，以及建链时的无用反向DNS查询；实车耗时未测。音画部分只增加定位日志，不含音画同步修复。见[12 月 10 日变更记录](docs/CHANGES-20261210.md)。下面一节写于装车之前。
-
-## 52 测试包的历史发布记录（12月9日）
-
-52 / `1.2.19-NATIVEFIX` 已由 M5 完成代码实现和审查，Windows 编译并完成成品检查，车上仍是 51。[下载 52 测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-52-NATIVEFIX-20261209-2adc4a62ac67.apk)（4,184,579 字节，SHA-256 `2adc4a62ac678e006496db9c445e9c5af6833384d6143978d626d43ab82f8cb1`）。完整身份和验证范围见[52 发布记录](docs/RELEASE-52-20261209.md)。它做了两类事。
-
-一类是修复独立审查在 51 里找到的问题。取证组件现在等外部存储的状态确定之后才开始写盘，存储没挂载或者目录问不出来时不再当作“没有旧数据”；诊断报告保存失败时，首页和设置页会说明原因和下一步该做什么；空闲时不再每五秒扫一遍诊断目录；帧日志的两个可写目录都按上限预留空间，目录是符号链接时照旧拒绝；媒体线程关闭音频抓取文件不再等磁盘扫描，写入失败后文件也会关上；断开过程中界面被系统重建时，新界面会在断开完成后回到首页，不再停在“正在断开”。256MiB 默认预算、3,000,000,000 字节硬上限和 512MiB 空闲底线都没有变，旧文件不清理。
-
-另一类针对画面流畅度和“声音比画面晚”，各有一处改动，都还没有在车上验证效果：
-
-- 无线音乐播放时，App 每两秒左右告诉手机“现在播到哪个采样”。51 回答的是系统混音器已经取走的位置，声音从取走到真正出声还要经过一段输出通路。52 改为回答已经出声的位置，用的是车机系统自己报告的输出延迟；系统不报或者报的数不合理时，行为和 51 相同。没有给画面加固定延迟，也没有减小音频缓冲。
-- 解码器同时交出两张画面时，51 只显示最新的一张，四段现场日志里大约有一成已解码的画面因此没有显示。52 在估计显示空闲的时候把前一张也显示出来，最新的一张最多晚一个刷新周期（这台车约 17.5 毫秒）；画面来得比显示快的时候和 51 一样。
-
-这两处各有一个对照开关，方便用同一个包在车上比较，用法见[构建说明](docs/BUILD.md)。口型是否对上、画面是否更顺，需要在车上用外部设备拍屏录音来确认，主机测试证明不了。逐项的依据和没有覆盖的部分见[本轮证据](docs/aegis/work/2026-12-08-app-performance/90-evidence.md)和[12 月 9 日变更记录](docs/CHANGES-20261209.md)。
-
-## 51 实机记录与性能改动
-
-12 月 9 日拍摄上方截图时，51 版已连上无线 CarPlay。热点页进入和刷新时都显示“暂时无法确认系统状态”，当时没有改写热点或重启车机。App 内的热点写入、恢复、重启、失败回退和取消操作仍待实车验收。
-
-49 版曾读到 5GHz、主信道 149、40MHz，当时没有确认 CarPlay 连接成功。见[12 月 8 日变更记录](docs/CHANGES-20261208.md)。
-
-51 / `1.2.18-PERF`沿用正常首页与原车功能，补了清理失败后的明确阻断和退出入口；旧资源未确认释放时仍不开新连接。已减少日志轮转拷贝、玻璃模糊临时内存和事件锁内统计格式化，Geely变体裁剪了不可达播放器入口及多余语言资源，保留原六语言。
-
-新增阶段单调时间和Texture更新窗口用于下次实测。开机连接耗时、真实显示帧率、音画同步及USB建立速度还没有新实车数据，不能说已改善。音频关键行同步持久语义和跨版本玻璃缓存键保持原逻辑，原因见[本轮证据](docs/aegis/work/2026-12-08-app-performance/90-evidence.md)。最终包体、API18、签名与分发由Windows完成；此处不把源码候选当作已安装版本。
-
-## 下载与安装
-
-[下载 57 测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-57-WAKE-20261212-b558a6b28307.apk)，4,207,745 字节。APK 的 SHA-256 为
+停车后把下面两行发给能读网页的 AI。它可以引导你打开 ADB、选包、安装和检查后台重试。要直接操作车机，助手还需要能使用已获授权的电脑终端。
 
 ```text
-b558a6b28307ad59fec8d0cbf4175dc837ad0a5f5895f9433ef0bbaf683675e5
+帮我安装或更新星越 8600 的 DiPlay CarPlay，并检查后台重试。
+https://raw.githubusercontent.com/zyxnice/Geely-8600-Android43-CarPlay/main/docs/AI-INSTALL.md
 ```
 
-只能覆盖安装到包名和签名都相同的已有 DiPlay 上，这样认证身份和设置会保留下来。不要为了绕过签名冲突或降级限制先卸载应用。公开的测试包不含独立认证资产、原厂固件或签名私钥。安装前的检查、回退方法和 HUD 设置见[安装说明](docs/INSTALL.md)。
+[首次安装](docs/AI-INSTALL.md) · [保留数据更新](docs/AI-UPDATE.md) · [只查故障](docs/AI-TROUBLESHOOTING.md)
 
-## 怎么用
+## 自己安装
 
-首页选 USB 或 Wi-Fi，无线方式再选已配对的 iPhone，界面会显示连接实际进行到哪一步，可以重试或取消。正在连接时要先取消或断开，才能换连接方式。
+1. 在[下载页](docs/DOWNLOADS.md)选定版本，核对包名、SHA-256 和签名。在 GitHub 的 **Assets** 里选择 `.apk`。
+2. 按[安装指南](docs/INSTALL.md)安装或覆盖更新。正常安装无需卸载原车应用、清数据或改动热点频段。
+3. 有线使用数据线连接已解锁的 iPhone。无线先完成蓝牙配对，在首页选择 Wi-Fi 和目标手机。连接后检查画面、音乐和触控。
 
-设置分五类：
+## 实车截图
 
-- **连接与启动**：自动连接沿用已保存的开关、连接方式和手机；取消、返回或重复启动时不会强行重连。这里还有“原厂热点”，见下文。
-- **显示**：画面参数、实时帧率，以及外观。默认是石墨色的简洁模式，关掉后改用玻璃材质；从投影返回时会恢复所选外观。
-- **声音**：沿用原有的媒体/导航音频路由。改了需要重连的参数时，按界面提示操作。
-- **HUD 导航**：沿用原厂接收协议和已有输出。11 月试过的 HUD 独占方案已经撤回。
-- **高级与诊断**：诊断报告入口，以及无人值守取证。取证会记录连接控制阶段、线程/队列、TCP 信息和目标连接的报头；各层是否真的采到数据，要看现场的能力表。
+51 版，2026-12-09。点击图片可查看原图。
 
-### 原厂热点与 5GHz
+| 玻璃首页 | 石墨首页 |
+| --- | --- |
+| ![玻璃模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-glass.png) | ![石墨简洁模式下的无线 CarPlay 已连接首页](docs/images/2026-12-09/home-graphite.png) |
 
-5GHz 使用指定固件上的原厂持久配置方案，此前已记录过开机直接工作在 149 信道 / 40MHz；拍摄 51 版截图时未重新确认实际频段。**App 在连接过程中不主动切频**。早先“App 在连接前切频”的试验已经撤回，仓库里留下的旧 CSA 脚本也不是当前 App 连接时会调用的入口。
+| 高级设置 | 无线 CarPlay |
+| --- | --- |
+| ![高级设置中的流畅度与解密选项](docs/images/2026-12-09/settings-performance.png) | ![无线 CarPlay 实际投影的应用列表](docs/images/2026-12-09/carplay-apps.png) |
 
-“连接与启动→原厂热点”进入和刷新时只读取状态，分别显示写入的配置和实际射频。只有在本车版本、备份、权限和锁等条件都核对通过时，才会出现“永久启用 5GHz”或“恢复原厂 2.4GHz”。写入前要在停车状态下确认，之后可能重启车机。
+## 开发与反馈
 
-Wi-Fi 的 5GHz 和 4G SIM 上网是两条链路，维护功能不改 SIM 的 4G 模式、路由或 DNS。卸载 App 不会撤销原厂持久 5GHz 配置。实现细节和限制见 [App 热点维护](docs/H53-APP-STOCK-HOTSPOT-47.md)，原厂方案本身见[原厂 5GHz 记录](docs/H53-STOCK-FIVEGHZ-20261208.md)。
+[兼容范围](docs/COMPATIBILITY.md) · [本地构建](docs/BUILD.md) · [实车验证](docs/TESTING.md) · [发布流程](docs/RELEASING.md) · [所有 Releases](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases)
 
-### 取证占用的空间
+[提交问题](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/issues/new/choose)时请附完整固件号、应用版本、iPhone 型号、iOS 版本、连接方式及复现时间。上传日志前请移除凭据、设备标识和配对信息。
 
-51候选把API18已知路径的诊断报告和特殊音频抓取也接入同一取证预算：默认256MiB，硬上限3,000,000,000字节，至少保留512MiB空闲。旧报告/audio不会清理；已有超限、扫描不明或空间不足时拒绝新增。活跃写者关闭不确认会保留旧取证属主。音频诊断异步获准入，不等待连接握手；ready前的数据包跳过并计数，不承诺从首包完整抓取。这是本App已知诊断路径的预算，不限制整个车机/其他App；API29 Downloads和任意SAF目的地不在本次保证内。原有日志的含义没有改；还没拿到的证据不会被当成根因。见[取证说明](docs/FORENSICS-45-20261205.md)。
+## 来源与许可
 
-## 构建
+基于 [DiPlay](https://github.com/shihabal3amri/DiPlay) 和 [吉利 Android 4.3 适配](https://github.com/xikai6282/DiPlay-Geely-Android43) 独立维护。遵循 [GPL-3.0](LICENSE) 和[第三方许可](docs/THIRD_PARTY_NOTICES.md)。
 
-57 的源码提交为 `a0e6ea1`。在未设置 `DIPLAY_AUTH_ASSETS_DIR` 的 PowerShell 会话中运行以下命令，生成不含认证材料的测试包。
-
-```powershell
-.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-wake-57.init.gradle --console=plain
-```
-
-57 在 Windows 上通过 1,701 项测试，47 项跳过，0 项失败。环境和验包步骤见[构建说明](docs/BUILD.md)，历次发布见[文档导航](docs/README.md)。
-
-## 历史版本与来源
-
-[43 界面验收](docs/RELEASE-43-20261130.md) · [44 自动连接](docs/AUTO-CONNECT-44-20261201.md) · [原生 UI 实现](docs/APPLE-NATIVE-UI-20261207.md) · [1.1 发布](docs/RELEASE-1.1-20261118.md) · [1.0 发布](docs/RELEASE-1.0-20261113.md) · [USB A 基线](docs/USB-HOST-CDP-ACCEPTANCE-20261108.md)
-
-版本记录
-
-- [57（12-12）](docs/RELEASE-57-20261212.md) 缩短本地握手等待，修复会话替换时的误重连，记录写入和恢复耗时。
-- [56（12-12）](docs/RELEASE-56-20261212.md) 并行准备无线连接，修正握手、画面计时、日志轮转和蓝牙轮询。
-- [55（12-11）](docs/RELEASE-55-20261211.md) 增加分段计时和厂商蓝牙轮询对照，未装车。
-- [54（12-10）](docs/RELEASE-54-20261210.md) 缩短新 mDNS 响应器的首次探测等待，12 月 11 日装车。
-- [53（12-10）](docs/RELEASE-53-20261210.md) 减少无线连接和断开时的额外等待，增加音频时间线日志。
-- [52（12-09）](docs/RELEASE-52-20261209.md) 调整播放与取证，12 月 10 日实车验证无线画面、音乐、触控和地图拖动。
-- 44（12-01）：首页常驻，恢复保存的自动连接和所选手机。实车有过自动连上并提交 MAIN 首帧的记录，整机冷启动还没验证。
-- 45（12-04～05）：加入无人值守取证、统一的空间预算、固定的 API18 helper、只抓目标连接报头的抓包，以及可在 Windows 上运行的检查。
-- 最新 UI（12-07～08）：集成批准的原生 Apple 风格首页和设置，修了材质生命周期、诊断面板和大字显示问题，加入默认的石墨简洁模式，也保留玻璃模式。
-- 原厂 5GHz（12-08）：已有原厂开机直接使用 149/40MHz、用户确认音画触控正常的实车记录，但这不说明原来的偶发断联已经修好。
-- 47～49（12-08）：在最新 UI 中加入永久热点维护，修了私有 Dalvik 缓存初始化和旧 BusyBox/shell 兼容问题；权限、锁、写前挂载核验和恢复机制都保留。
-
-历史候选、H52 和上游资料都按各自的日期和背景理解，不代表当前版本的验收结论。
-
-反馈问题请到[本仓库 Issues](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/issues)，写明固件号、APK 版本、iPhone 型号和 iOS 版本、连接方式以及出问题的时间。
-
-代码来自 [shihabal3amri/DiPlay](https://github.com/shihabal3amri/DiPlay) 和 [xikai6282/DiPlay-Geely-Android43](https://github.com/xikai6282/DiPlay-Geely-Android43)，遵循 [GPL-3.0](LICENSE) 和[第三方许可](docs/THIRD_PARTY_NOTICES.md)。本项目不是 Apple 或吉利的官方产品，也没有获得 Apple CarPlay 认证；认证与签名的边界见 [SECURITY.md](SECURITY.md)。
+本项目与 Apple、吉利无官方关联，未获 Apple CarPlay 认证。详见[认证与签名说明](SECURITY.md)。

@@ -34,4 +34,4 @@
 
 最终混音候选构建成功：836项测试，833通过、3项既有JNI跳过、0失败/错误，三个既有APK检查通过。新的独立复核者随后在最终源码按正常Coordinator/AudioManager和SharedPreferences入口独立执行8项focus+2项preference测试，10项全通过；相关日志在本地`output/navigation-mix-20261102/reviewer-mix-entry-tests.log`。该targeted复跑会刷新测试XML，完整836统计以首次最终全量build.log和receipt为准。
 
-最终APK SHA-256：`eaf488758e6f38efa4669a83488b78c7c10e4254033a71e378acf396a5c32028`，11,849,029字节。OSS上传200、匿名完整下载200，大小及SHA一致：[混音开关测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-navigation-mix-20261102-eaf488758e6f.apk)。本轮未安装；[ADR-0008](../../../adr/ADR-0008-navigation-mix-focus.md)记录焦点归属、替代方案及撤销条件。
+最终APK SHA-256：`eaf488758e6f38efa4669a83488b78c7c10e4254033a71e378acf396a5c32028`，11,849,029字节。OSS上传200、匿名完整下载200，大小及SHA一致：`DiPlay-8600-navigation-mix-20261102-eaf488758e6f.apk`（原链接于 2026-12-12 复核时返回 404）。本轮未安装；[ADR-0008](../../../adr/ADR-0008-navigation-mix-focus.md)记录焦点归属、替代方案及撤销条件。

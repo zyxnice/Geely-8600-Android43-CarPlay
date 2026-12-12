@@ -1,0 +1,57 @@
+# DiPlay 8600 下载与校验
+
+[安装与连接](INSTALL.md) · [让 AI 安装](AI-INSTALL.md) · [保留数据更新](AI-UPDATE.md) · [更新日志](../CHANGELOG.md) · [全部发布](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases)
+
+仅适用于 2019 款星越 8600，固件 `06.03.08600.H53.00060`。安装前先核对本车的版本、签名和认证方式。
+
+## 1.2 正式版
+
+[下载 DiPlay-8600-v1.2.0.apk](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/DiPlay-8600-v1.2.0.apk) · [SHA256SUMS.txt](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/SHA256SUMS.txt) · [GitHub Release](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0) · [详细说明](RELEASE-59-20261212.md)
+
+[GitHub Latest](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/latest) 为 **v1.2.0**。APK 内部版本为 `1.2.26-AUDIO`，版本码 **59**。此次发布沿用 59 的原始签名和文件内容。
+
+- 已经安装 59 且文件哈希一致，无需重装。版本码相同但哈希不同，先核实来源。
+- 现有 v1.1.0（30）或 54 与目标同包同签时，可保留数据直接升级。先留存可用 APK 和设置。更高版本请勿自动降级。
+- 项目[最近装车的是 54](GEELY-8600-STATUS.md)。59 已完成主机和模拟器测试，尚未装车。首音、音画偏差、重连和长期稳定性仍待实测。
+
+## 如何核验
+
+1. GitHub 发布页的 **Assets** 中，选择 `.apk` 和对应的 `SHA256SUMS.txt`。`Source code` 压缩包供开发使用。按版本码核对下方摘要。历史版本用对应发布记录中的校验值。
+2. 用 PowerShell 执行 `Get-FileHash -Algorithm SHA256 -LiteralPath .\文件名.apk`，将文件名换成实际值。逐位比对完整摘要。
+3. 核对应用包名 `com.shihab.diplay.repair1.geely8600` 和签名证书。API 18 需要 v1 签名。详见 [AI 验包流程](AI-INSTALL.md)。若包名、大小、哈希或签名不符，停止安装。
+
+| 版本码 | 文件大小（字节） | APK SHA-256 |
+| ---: | ---: | --- |
+| 59 | 4,772,300 | `81add48194d850f58c224b47e0264dfd6871f3ef10f90b11488e064b73252618` |
+| 30 | 4,023,514 | `14d4ca1f228ebf1de163154aa5df5f89e741a7fbb36eb9ad695800aa4c1b9939` |
+
+两个版本的签名证书 SHA-256 均为 `f2ea4c3ab5186fc4aa783c8f09c5a52a32f9fda8c4537283ca8d495e3f6c6d79`。证书摘要用于确认签名者，文件摘要用于区分具体 APK。两款公开包都不含独立 CarPlay 认证材料。已有认证和配对请保留应用数据，首次安装先确认认证方式。
+
+<a id="archive"></a>
+
+## 历史版本
+
+<details>
+<summary>查找旧包、装车记录和已失效的下载</summary>
+
+以下为 2026-12-12 的核验结果。临时镜像可能失效。只有需要复核旧版本时才使用，回退前先看[数据保留与恢复](AI-UPDATE.md)。
+
+| 版本 | 下载状态 | 用途 |
+| --- | --- | --- |
+| [58 · GLASS](RELEASE-58-20261212.md) | 仅本地构建 | 玻璃材质对照 |
+| [57 · WAKE](RELEASE-57-20261212.md) | [临时镜像](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-57-WAKE-20261212-b558a6b28307.apk) | 无线恢复对照 |
+| [56 · PARALLEL](RELEASE-56-20261212.md) | [临时镜像](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-56-PARALLEL-20261212-d9c1fd006b5b.apk) | 并行连接对照 |
+| [55 · CONNECTTIME](RELEASE-55-20261211.md) | 原链接返回 404 | 无独立源码提交 |
+| [54 · WIFISTART](RELEASE-54-20261210.md) | [临时镜像](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-54-WIFISTART-20261210-0368f045616d.apk) | 12 月 11 日装车 |
+| [53](RELEASE-53-20261210.md)、[52](RELEASE-52-20261209.md) | 原链接返回 404 | 连接和播放对照 |
+| [v1.1.0 · 30](RELEASE-1.1-20261118.md) | [GitHub Release](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.1.0) | 前一正式版，无线自动连接与音频诊断 |
+| [v1.0.0 · 29](RELEASE-1.0-20261113.md) | [GitHub Release](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.0.0) | 与[同日 Wi-Fi 预发布](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v2026.11.13-wifi-bluetooth-only)文件哈希相同 |
+| [USB A 基线 · 29](USB-HOST-CDP-ACCEPTANCE-20261108.md) | [GitHub Release](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v2026.11.12-usb-stable-a) | 与 v1.0.0 的版本码相同，文件不同 |
+
+[USB 流畅度测试](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v0.2.10-geely8600-smoothness-milestone-20261104) · [USB3-B](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v0.2.10-geely8600-usb3-b-output1-20261029) · [USB1](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v0.2.10-geely8600-usb1)
+
+</details>
+
+## 可选的导航兼容服务
+
+[导航兼容服务 1.0](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/navigation-bridge-v1.0-20261103) 使用独立包名 `com.geely.navigationbridge`。仅在原车高德已移除、日志证实讯飞反复绑定相关服务时，按[排障指南](AI-TROUBLESHOOTING.md)评估。正常安装 DiPlay 时跳过。

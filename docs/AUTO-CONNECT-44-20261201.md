@@ -21,7 +21,7 @@ versionCode44、versionName1.2.12-AUTO，保留API18、原签名、单DEX035及h
 
 ## 2026-12-01 本轮交付结果
 
-Windows shared878/common245零失败（shared3skip），Lint0错误6既有警告，同签名/API18/DEX035/helper/native16等严格门通过。业务源3d44ac25cad8c6f35f9bcf52bc68eb6d8c6e3bff，APK4,087,561字节，SHA-256 `767ba58951e4bba6e3b17a0a70875c04c61c1d55253f06c70390fffb44af60f3`；[已核验OSS包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/diplay-1.2.12-AUTO-44-20261201-767ba58951e4.apk)。上传及匿名完整下载均200并核SHA，车机从OSS下载后覆盖安装，实际/data/app安装包全SHA一致，UID10036/原有数据保留。
+Windows shared878/common245零失败（shared3skip），Lint0错误6既有警告，同签名/API18/DEX035/helper/native16等严格门通过。业务源3d44ac25cad8c6f35f9bcf52bc68eb6d8c6e3bff，APK4,087,561字节，SHA-256 `767ba58951e4bba6e3b17a0a70875c04c61c1d55253f06c70390fffb44af60f3`；`diplay-1.2.12-AUTO-44-20261201-767ba58951e4.apk`（原链接于 2026-12-12 复核时返回 404）。上传及匿名完整下载均200并核SHA，车机从OSS下载后覆盖安装，实际/data/app安装包全SHA一致，UID10036/原有数据保留。
 
 启动后没有由代理点击“打开连接”或重新选机，右卡自行发起保存的Wi-Fi连接；用户确认手机在旁边、蓝牙/Wi-Fi开启并允许提示。实际当前进程提交MAIN首帧、进入WirelessActive，真实CarPlay画面已检查；590→720变化走保留1920x720会话路径。首页截图显示DiPlay 1.2.12，桌面应用标签由实际已装相同SHA APK核为diplay。布局沿用已验收43。
 

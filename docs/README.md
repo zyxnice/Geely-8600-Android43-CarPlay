@@ -1,19 +1,24 @@
 # 文档导航
 
-更新于 2026-12-12。最近一次装车为 54，下一次测试 57。历次记录以各自的日期和 APK 为准。
+[返回首页](../README.md) · [下载与校验](DOWNLOADS.md) · [更新日志](../CHANGELOG.md) · [实车状态](GEELY-8600-STATUS.md)
 
-## 无线连接与版本记录
+## 车主
 
-- [57 无线握手与断开恢复](RELEASE-57-20261212.md) 说明本地写入、会话替换和重连时间的读法。
-- [56 并行准备与连接计时](RELEASE-56-20261212.md) 包含下载、源码提交、校验值和计时字段说明。
-- [55 分段计时](RELEASE-55-20261211.md) · [54 服务发现](RELEASE-54-20261210.md) · [53 连接与音频诊断](RELEASE-53-20261210.md) · [52 播放与取证](RELEASE-52-20261209.md)
-- [当前状态](GEELY-8600-STATUS.md)：当前源码、最近核实的车上版本、还没验收的项目。
-- [12 月 8 日变更记录](CHANGES-20261208.md)：49 的版本和 SHA、最新 UI、取证、原厂与 App 5GHz 的调整，以及没通过的项目。
-- [安装说明](INSTALL.md)：安装、HUD 设置和回退。
-- [构建说明](BUILD.md) 和[车测清单](TESTING.md)。
-- [兼容范围](COMPATIBILITY.md)：限定的车型和固件，以及已经证实的能力。
+| 我想做什么 | 从这里开始 |
+| --- | --- |
+| 核对车型、系统和固件 | [兼容范围](COMPATIBILITY.md) |
+| 核对正式版、历史版本和车上版本 | [选择并校验 APK](DOWNLOADS.md) |
+| 自己安装、连 USB 或 Wi-Fi | [安装与连接](INSTALL.md) |
+| 让 AI 协助 | [两行提示词](../README.md#让-ai-帮你安装) · [首次接入与 ADB](AI-INSTALL.md) · [保留数据更新](AI-UPDATE.md) |
+| 排查延迟、断连或 CPU 占用 | [AI 排障](AI-TROUBLESHOOTING.md) · [移除原车应用后的服务调用](OEM-APP-REMOVAL.md) |
 
-各功能的说明：
+## 开发与发布
+
+- [构建与验包](BUILD.md) · [车测清单](TESTING.md) · [发布流程与模板](RELEASING.md) · [认证与签名](../SECURITY.md)
+- [版本变更](../CHANGELOG.md)按版本串联各次交付。[实车状态](GEELY-8600-STATUS.md)单独记录安装、车主反馈与未通过项。
+- [1.2 正式版 · 59](RELEASE-59-20261212.md) · [最近装车 · 54](RELEASE-54-20261210.md) · [历史正式版 1.1](RELEASE-1.1-20261118.md)
+
+## 功能说明
 
 - [最新原生 UI](APPLE-NATIVE-UI-20261207.md)：简洁/玻璃两种外观，首页与设置的实现。
 - [App 原厂热点维护](H53-APP-STOCK-HOTSPOT-47.md)：47～49 的实现、状态读取、显式启用/恢复及限制。
@@ -21,7 +26,6 @@
 - [无人值守取证](FORENSICS-45-20261205.md)：空间预算、取证范围和发版门禁。
 - [HUD 说明](GEELY-8600-HUD.md)：现行的直接输出方式；文档下半部分是历史。
 - [USB 验收清单](GEELY-8600-USB-ACCEPTANCE-CHECKLIST.md)：还需补齐的 USB 验收，保留原来的暂定标准和未测项。
-- [1.1 历史发布](RELEASE-1.1-20261118.md)：当时的发布包和验证范围。
 
 ## 历史记录与决策
 
@@ -33,7 +37,7 @@
 
 `adr/` 记录各项决策的来龙去脉。[HUD 独占候选](HUD-EXCLUSIVE-20261103.md)和 [ADR-0010](adr/ADR-0010-hud-exclusive-navigation.md) 已于 2026-11-04 撤回；固定接收端的约束仍见 [ADR-0002](adr/ADR-0002-geely-navigation-observation.md)；[ADR-0008](adr/ADR-0008-navigation-mix-focus.md) 的混音调整已撤销。
 
-`geely-android43/`、`UPSTREAM-*`、上游 Release Notes 和根目录的旧版本历史保留的是来源背景，不代表 8600 的现有功能。
+`geely-android43/`、`UPSTREAM-*`、[上游变更日志](UPSTREAM-CHANGELOG.md)和[博瑞 H52 版本历史](../VERSION-HISTORY.md)保留的是来源背景，不代表 8600 的现有功能。
 
 ## 2026-11-03 的文档整理
 

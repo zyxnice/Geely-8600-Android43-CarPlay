@@ -1,8 +1,12 @@
-# 星越2019款8600当前状态
+# 星越 2019 款 8600 实车状态
 
 更新于 2026-12-12。旧记录中的“当前”和“最新”只指记录当天。
 
-## 54 已装车，59 待测试
+## 54 已装车，1.2 正式版（59）待实测
+
+[正式版与历史版本下载](DOWNLOADS.md) · [版本变化](../CHANGELOG.md) · [安装及校验](AI-INSTALL.md) · [更新和回退](AI-UPDATE.md) · [排障](AI-TROUBLESHOOTING.md)
+
+[v1.2.0](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0) 使用 59 的构建源码 `a0827f6`。GitHub 成品已匿名下载，大小和 SHA-256 与本地一致。55 至 59 都没有装车记录。已安装 54 的车机在确认签名一致后可直接保留数据升级到 59。实际版本以本车读回结果为准。
 
 [59 / AUDIO](RELEASE-59-20261212.md) 基于 58 调整无线音乐起播、解码队列和反馈时标。局部预填只适用于已核对的音轨规格，不能由主机或模拟器结果推断实车音画同步。
 
@@ -16,7 +20,7 @@
 
 实车先检查画面、声音和触控，再按[车测清单](TESTING.md)分场景记录连接耗时与失败次数。抖音声音延迟和长期稳定性仍待验证。
 
-## 52 在车上，音画同步未通过（2026-12-10）
+## 52 实车记录，音画同步未通过（2026-12-10）
 
 车上是 52 / `1.2.19-NATIVEFIX`（APK SHA-256 `2adc4a62ac678e006496db9c445e9c5af6833384d6143978d626d43ab82f8cb1`），覆盖安装，数据保留。用户确认无线 CarPlay 的画面、声音、触控正常；持续拖动缩放地图并播放音乐的 60 秒里画面流畅、音乐正常、没有断联。
 
@@ -36,7 +40,7 @@ USB、冷启动、长时间稳定性和车上的建链时间这一轮都没有�
 
 ## 49 / 1.2.16-STOCK5G（2026-12-08）
 
-业务源码 `c84ec54` 已推送。49 已保留数据覆盖安装，APK 6,616,668 字节，[OSS 测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-49-STOCK5G-20261208-4d2de0e4767b.apk)，完整 SHA-256 `4d2de0e4767bd21c40bcac43d71c9cea8dcefa516fec582749e83a3a44a47338`。这一版集成了用户指定的 75bb 最新 UI、已有的无人值守取证，以及 App 里显式操作的原厂热点维护。
+业务源码 `c84ec54` 已推送。49 已保留数据覆盖安装，APK 6,616,668 字节，`DiPlay-8600-49-STOCK5G-20261208-4d2de0e4767b.apk`（原链接于 2026-12-12 复核时返回 404），完整 SHA-256 `4d2de0e4767bd21c40bcac43d71c9cea8dcefa516fec582749e83a3a44a47338`。这一版集成了用户指定的 75bb 最新 UI、已有的无人值守取证，以及 App 里显式操作的原厂热点维护。
 
 **CarPlay 还没连上。** 用户反馈 49 尚未连接，无线 CarPlay 验收没有通过。之后 ConnectBot 反向通道离线，暂时无法继续取日志，原因还没查清。
 
@@ -77,7 +81,7 @@ APK `fe2daa9ada75`；版本命名晋级沿用同一份 APK，未修改运行逻�
 | 版本称呼 | **A 版本：用户态 NCM＋Host/CDP 自动准备** |
 | 基线分支 | [milestone/usb-smooth-userspace-ncm-20261108](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/tree/milestone/usb-smooth-userspace-ncm-20261108) |
 | A 版本源码 | [3c6cc29](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/commit/3c6cc2930c686e820bf56de86fd9a1556862f7d6)，已收录于 main |
-| A 版本安装包 | [c0628c96dede](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-smooth-host-cdp-3c6cc29-20261108-c0628c96dede.apk)；完整身份见[版本记录](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/blob/main/docs/USB-HOST-CDP-ACCEPTANCE-20261108.md) |
+| A 版本安装包 | [c0628c96dede](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v2026.11.12-usb-stable-a/DiPlay-8600-smooth-host-cdp-3c6cc29-20261108-c0628c96dede.apk)；完整身份见[版本记录](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/blob/main/docs/USB-HOST-CDP-ACCEPTANCE-20261108.md) |
 | 已知待优化 | CarPlay 通道打开、建立连接等待过长；不能表述为已解决或首次连接必成功 |
 | 其他功能 | 用户确认正常 |
 

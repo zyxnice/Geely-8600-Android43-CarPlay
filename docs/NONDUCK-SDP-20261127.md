@@ -20,7 +20,7 @@
 
 ## 验证状态
 
-候选versionCode36 / 1.2.4-USB-TEST，[下载APK](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-nonduck-SDP-1.2.4-20261127-f36073532aef.apk)。大小2,810,007字节，SHA-256为 `f36073532aef7a1f8ab7a2a0c7fd40b6b0033a84e6e64de1498e4dd9bfa94beb`。OSS上传及匿名完整下载均200，大小/hash一致。
+候选versionCode36 / 1.2.4-USB-TEST，`DiPlay-8600-nonduck-SDP-1.2.4-20261127-f36073532aef.apk`（原链接于 2026-12-12 复核时返回 404）。大小2,810,007字节，SHA-256为 `f36073532aef7a1f8ab7a2a0c7fd40b6b0033a84e6e64de1498e4dd9bfa94beb`。OSS上传及匿名完整下载均200，大小/hash一致。
 
 最终构建build-v36-final.log成功，shared869项（3跳过）、common189项零失败，Lint零错误/6警告。helper使用实际API18 stubs重新编译，主APK和helper均DEX035，同签名v1升级、原生媒体库一致、无认证/固件载荷与主APK裁剪校验通过。两项行为回归先RED4再GREEN，枚举保留边界另先RED2再GREEN；独立复核无剩余静态阻断。
 

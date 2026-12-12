@@ -2,11 +2,11 @@
 
 [下载与校验](docs/DOWNLOADS.md) · [GitHub Releases](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases) · [实车记录](docs/GEELY-8600-STATUS.md)
 
-下列数字是 Android `versionCode`。日期按该版交付记录列出，装车时间另列。点击版本查看改动、构建依据和验证范围。
+[四段版本号](docs/RELEASING.md)的最后一段为 Android `versionCode`。历史包沿用各自原名和标签。以下日期为交付日期，装车时间另列。
 
-## [v1.2.0](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0) · 2026-12-12
+## [1.2.0.59](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0) · 2026-12-12
 
-[59 · 1.2.26-AUDIO](docs/RELEASE-59-20261212.md) 作为 1.2 正式版发布。已安装相同 59 的用户无需重装。
+[构建 59](docs/RELEASE-59-20261212.md) 的原标签为 `v1.2.0`，应用内显示 `1.2.26-AUDIO`。同一份 APK 无需重装。
 
 - 相较 1.1，首页增加石墨与玻璃外观，支持在原页选机和重试。诊断增加连接分段计时和空间预算。
 - 无线连接并行准备热点和服务，调整 mDNS 探测及握手时机，防止旧会话干扰新连接。

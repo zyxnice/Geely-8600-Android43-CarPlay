@@ -4,11 +4,11 @@
 
 仅适用于 2019 款星越 8600，固件 `06.03.08600.H53.00060`。安装前先核对本车的版本、签名和认证方式。
 
-## 1.2 正式版
+## 1.2.0.59 正式版
 
 [下载 DiPlay-8600-v1.2.0.apk](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/DiPlay-8600-v1.2.0.apk) · [SHA256SUMS.txt](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/SHA256SUMS.txt) · [GitHub Release](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0) · [详细说明](RELEASE-59-20261212.md)
 
-[GitHub Latest](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/latest) 为 **v1.2.0**。APK 内部版本为 `1.2.26-AUDIO`，版本码 **59**。此次发布沿用 59 的原始签名和文件内容。
+[GitHub Latest](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/latest) 为 **1.2.0.59**。末段 `59` 是 Android 版本码。为保留现有下载链接和签名，沿用原标签 `v1.2.0` 和原 APK，应用内显示 `1.2.26-AUDIO`。
 
 - [2026 年 11 月的旧包](ROLLBACK-1.2-20261127.md)也曾使用“1.2”这个名称，版本码为 **32**。本次正式版为 **59**，请按版本码和 SHA-256 区分。
 - 已经安装 59 且文件哈希一致，无需重装。版本码相同但哈希不同，先核实来源。

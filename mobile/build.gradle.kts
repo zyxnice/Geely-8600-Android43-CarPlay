@@ -17,6 +17,19 @@ val geelyWifiLogComparison = geelyWifiQuiet ||
 require(!geelyWifiQuiet || geelyWifiTrial) { "geelyWifiQuiet requires geelyWifiTrial=true; USB must retain diagnostics" }
 require(!geelyWifiLogComparison || geelyWifiTrial) { "Log comparison builds require geelyWifiTrial=true" }
 
+// The build number never resets, including across major/minor releases. Legacy APKs used 1..59.
+val geelyVersion = providers.fileContents(layout.projectDirectory.file("geely-version.txt")).asText.get().trim()
+require(Regex("""(?:(?:0|[1-9][0-9]*)\.){3}[1-9][0-9]*""").matches(geelyVersion)) {
+    "Expected major.minor.patch.build in mobile/geely-version.txt (four decimal numbers, no leading zeros)"
+}
+val geelyBuild = geelyVersion.substringAfterLast('.').toIntOrNull()
+require(geelyBuild != null && geelyBuild in 60..2_100_000_000) {
+    "Geely build number must be in 60..2100000000"
+}
+require(gradle.startParameter.initScripts.none { it.name.startsWith("geely-") && it.name.endsWith(".init.gradle") }) {
+    "Use the matching historical commit for legacy Geely version scripts. Current builds use mobile/geely-version.txt."
+}
+
 android {
     namespace = "com.shilapi.xcertplay"
     compileSdk {
@@ -64,13 +77,7 @@ android {
             // release-mode optimizer, so the pair differs only in diagnostics and identity.
             if (geelyWifiLogComparison) isDebuggable = false
             applicationIdSuffix = ".repair1.geely8600"
-            versionNameSuffix = when {
-                geelyWifiQuiet -> null
-                geelyWifiLogComparison -> "-H53-FEEDBACK-HEAD-CAP520-20261119"
-                geelyWifiTrial -> "-H53"
-                geelyPerformanceStage == "off" -> "-H53-USB2"
-                else -> "-H53-USB3-$geelyPerformanceStage"
-            }
+            versionNameSuffix = null
             manifestPlaceholders["geelyMediaStage"] = geelyPerformanceStage
             manifestPlaceholders["geelyWifiTrial"] = geelyWifiTrial
             if (geelyWifiQuiet) proguardFiles("wifi-quiet.pro")
@@ -96,11 +103,10 @@ androidComponents {
         // Match the app's six advertised locales; keep default resources as the normal fallback.
         // This is variant-scoped so ordinary Android builds retain their existing resource set.
         variant.androidResources.localeFilters.addAll("en", "zh-rCN", "ar", "ru", "es", "uk")
-        if (geelyWifiQuiet) {
-            variant.outputs.forEach {
-                it.versionCode.set(36)
-                it.versionName.set("1.2.4-USB-TEST")
-            }
+        // Keep diagnostics, transport and performance flags out of the public version.
+        variant.outputs.forEach { output ->
+            output.versionName.set(geelyVersion)
+            output.versionCode.set(geelyBuild)
         }
         // Remove only the packaged data for the unused Picnic implementation. No Picnic class is in the
         // DEX with or without diagnostics, so this does not depend on the quiet candidate.

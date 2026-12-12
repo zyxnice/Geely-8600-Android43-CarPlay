@@ -4,7 +4,19 @@
 
 对外分发前请按[发布流程](RELEASING.md)核对源码、签名、附件和预发布状态。用户下载入口见[下载页](DOWNLOADS.md)。
 
-## v1.2.0 正式版 · 59 / 1.2.26-AUDIO
+## 构建当前开发版
+
+[mobile/geely-version.txt](../mobile/geely-version.txt) 是 `geelyUsb` 的版本来源。新包的 `versionName` 为完整四段数字，第四段自动写入 `versionCode`。在仓库根目录构建，勿传旧版本脚本。发包前按[版本规则](RELEASING.md)分配构建号。
+
+~~~powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:assembleGeelyUsb :mobile:lintGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' '-Pkotlin.incremental=false' --console=plain
+~~~
+
+从 `mobile/build/outputs/apk/geelyUsb/output-metadata.json` 和 APK 的清单分别读回版本并与版本文件核对。开发版构建成功不改变 [GitHub 正式版](DOWNLOADS.md)。普通 `debug`、`release` 和独立导航兼容服务沿用各自的版本规则。
+
+## 复现正式版 1.2.0.59
+
+在独立工作目录检出原标签 `v1.2.0`（`a0827f6`）后再运行以下命令。该版发布于四段规则启用前，APK 内实际版本为 `1.2.26-AUDIO`、版本码 59。当前主分支拒绝旧版 `geely-*.init.gradle`，以免把不同代码标成历史包。
 
 59 的[源码提交 `a0827f6`](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/commit/a0827f6348fdbe53f9c1eda4147edaad7e0fa74e) 以 58 为基础，使用 [59 版本脚本](../scripts/geely-audio-59.init.gradle)、Stage B 和原有签名，保留诊断。构建进程不设置 `DIPLAY_AUTH_ASSETS_DIR`，供已有认证的车机保留数据覆盖。Windows 复验时关闭 Kotlin 增量编译，避免旧缓存造成跨文件符号缺失。
 
@@ -14,7 +26,7 @@
 
 产物为 `mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`。核对版本、API 18、四个 DEX035、v1/v2 签名、玻璃资产及原生库。已分发的 [59 成品](RELEASE-59-20261212.md) 与 54、58 证书相同。其他环境重建的包需另行验签及计算哈希。声学效果和连接回归另见[测试清单](TESTING.md)。
 
-> 下列 58 及更早的版本保留各自的构建参数和当时的实装记录。复现 1.2 正式版请使用上方 59 的构建命令，核对版本脚本、版本码和签名。
+> 复现 58 及更早版本时，先切到对应源码提交，再使用当时的构建参数和版本脚本。
 
 ## 58 / 1.2.25-GLASS
 
@@ -206,13 +218,13 @@ main 合入 `milestone/usb-smooth-userspace-ncm-20261108`，保留已归档的�
 
 ## 普通构建、认证资产与交付核对
 
-下列命令用于普通构建。它没有加载 [59 的版本脚本](../scripts/geely-audio-59.init.gradle)，不会生成 1.2 正式版的版本标识。在 Windows PowerShell 中进入仓库根目录后执行。
+下列命令用于普通本地构建，版本来自 [mobile/geely-version.txt](../mobile/geely-version.txt)。在 Windows PowerShell 中进入仓库根目录后执行。
 
 ```powershell
 .\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:assembleGeelyUsb
 ```
 
-普通构建未指定本地认证资产时，产物不具备独立连接手机所需的身份。已有设备覆盖包保留运行时认证身份；独立认证车测才在本地将 `DIPLAY_AUTH_ASSETS_DIR` 指向已授权的认证资产目录，再构建，不得将认证文件提交到仓库。1.1 默认版本后缀为 `-H53-LOG`；仅在关闭无线试验时，基础后缀为 `-H53-USB2`，或通过 `-PgeelyPerformanceStage=B` 选择 USB3-B 后缀。A/B/C 是候选实现标识，不代表验收等级，未指定时为 `off`。
+普通构建未指定本地认证资产时，产物不具备独立连接手机所需的身份。已有设备覆盖包保留运行时认证身份；独立认证车测才在本地将 `DIPLAY_AUTH_ASSETS_DIR` 指向已授权的认证资产目录，再构建，不得将认证文件提交到仓库。性能阶段及无线诊断开关不再改写版本号。A/B/C 是候选实现标识，不代表验收等级，未指定时为 `off`。
 
 产物目录为 `mobile/build/outputs/apk/geelyUsb/`。交付前核对 APK 中的包名、版本、签名、API18/ARMv7 兼容与所选本地认证输入。覆盖安装要求包名和签名一致；发布包及校验值以[本仓库 Releases](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases)说明为准。
 

@@ -4,13 +4,13 @@
 
 [下载与校验](docs/DOWNLOADS.md) · [安装与连接](docs/INSTALL.md) · [更新日志](CHANGELOG.md) · [文档](docs/README.md) · [反馈问题](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/issues)
 
-## [下载 1.2 正式版](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0)
+## [下载 1.2.0.59 正式版](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0)
 
 [下载 APK](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/DiPlay-8600-v1.2.0.apk) · [SHA256SUMS.txt](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/SHA256SUMS.txt) · [更新说明](docs/RELEASE-59-20261212.md) · [历史版本](docs/DOWNLOADS.md#archive)
 
 | 版本 | 说明 |
 | --- | --- |
-| **v1.2.0 · 59** | GitHub 最新正式版。APK 内部版本为 `1.2.26-AUDIO`。已安装同一份 59 的车主无需重装。 |
+| **正式版 · 1.2.0.59** | 构建号 59。原发布标签为 `v1.2.0`，应用内显示 `1.2.26-AUDIO`。已安装同一份 59 的车主无需重装。 |
 | [最近装车 · 54](docs/GEELY-8600-STATUS.md) | 12 月 11 日已安装。确认同包同签后可保留数据直接升级到 59。 |
 
 1.2 更新了首页、无线连接和音乐起播，增加连接耗时和播放诊断。**59 尚未装车，音画同步和长期稳定性仍待实测。**
@@ -48,7 +48,7 @@ https://raw.githubusercontent.com/zyxnice/Geely-8600-Android43-CarPlay/main/docs
 
 ## 开发与反馈
 
-[兼容范围](docs/COMPATIBILITY.md) · [本地构建](docs/BUILD.md) · [实车验证](docs/TESTING.md) · [发布流程](docs/RELEASING.md) · [所有 Releases](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases)
+[兼容范围](docs/COMPATIBILITY.md) · [本地构建](docs/BUILD.md) · [实车验证](docs/TESTING.md) · [版本规则与发布流程](docs/RELEASING.md) · [所有 Releases](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases)
 
 [提交问题](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/issues/new/choose)时请附完整固件号、应用版本、iPhone 型号、iOS 版本、连接方式及复现时间。上传日志前请移除凭据、设备标识和配对信息。
 

@@ -128,7 +128,11 @@ sealed class Iap2IdentificationException(message: String) : IOException(message)
 class Iap2IdentificationClient(private val session: Iap2Session) {
     /** Waits for link negotiation, then completes the 1D00/1D01/1D02 exchange. */
     @Throws(IphoneUsbException::class, Iap2IdentificationException::class)
-    fun identify(config: Iap2IdentificationConfig, timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS) {
+    fun identify(
+        config: Iap2IdentificationConfig,
+        timeoutMillis: Long = DEFAULT_TIMEOUT_MILLIS,
+        onLinkReady: () -> Unit = {},
+    ) {
         require(timeoutMillis in 1..MAXIMUM_TIMEOUT_MILLIS) {
             "timeoutMillis must be in 1..$MAXIMUM_TIMEOUT_MILLIS"
         }
@@ -136,6 +140,7 @@ class Iap2IdentificationClient(private val session: Iap2Session) {
         if (!session.awaitReady(remainingMillis(deadlineNanos))) {
             throw IphoneUsbException.TimedOut("Timed out waiting for iAP2 control session readiness")
         }
+        onLinkReady()
 
         while (true) {
             val frame = session.recv(remainingMillis(deadlineNanos))

@@ -4,6 +4,7 @@ import org.bouncycastle.asn1.ASN1Integer
 import org.bouncycastle.asn1.ASN1Sequence
 import java.io.File
 import java.security.KeyFactory
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.Signature
@@ -17,6 +18,7 @@ import java.security.spec.PKCS8EncodedKeySpec
  */
 class LocalMfiAuthenticationClient private constructor(
     private val privateKey: PrivateKey,
+    private val keyDigest: ByteArray,
     private val certificate: ByteArray,
     private val onSignature: (Int) -> Unit,
 ) : MfiAuthenticator {
@@ -40,15 +42,48 @@ class LocalMfiAuthenticationClient private constructor(
         return result
     }
 
+    /**
+     * One validated cold-start identity, handed to at most one controller. Re-read bounded files on
+     * the worker: a rename, same-size edit or restored modification time must never revive old keys.
+     * A mismatch takes the full load path, which also rejects a missing or mismatched pair.
+     */
+    class Startup internal constructor(
+        private var client: LocalMfiAuthenticationClient?,
+        val validationMillis: Long,
+    ) {
+        @Synchronized internal fun take(directory: File, onSignature: (Int) -> Unit): LocalMfiAuthenticationClient? {
+            val checked = client ?: return null
+            client = null
+            val encoded = readBounded(File(directory, "identity.pk8"))
+            val matches = try {
+                MessageDigest.isEqual(checked.keyDigest, MessageDigest.getInstance("SHA-256").digest(encoded))
+            } finally {
+                encoded.fill(0)
+            }
+            if (!matches || !checked.certificate.contentEquals(readBounded(File(directory, "certificate.p7b")))) {
+                return null
+            }
+            return LocalMfiAuthenticationClient(checked.privateKey, checked.keyDigest, checked.certificate, onSignature)
+        }
+    }
+
     companion object {
         /** Presence of this private app directory selects offline-only mode, even if incomplete. */
         const val DIRECTORY = "offline-mfi"
         private const val MAX_FILE_BYTES = 16 * 1024
 
+        fun prepareStartup(directory: File): Startup {
+            val started = System.nanoTime()
+            val client = load(directory)
+            return Startup(client, (System.nanoTime() - started) / 1_000_000L)
+        }
+
         fun load(directory: File, onSignature: (Int) -> Unit = {}): LocalMfiAuthenticationClient {
             require(directory.isDirectory) { "Offline MFi directory is missing or invalid" }
             val encodedKey = readBounded(File(directory, "identity.pk8"))
+            val digest: ByteArray
             val privateKey = try {
+                digest = MessageDigest.getInstance("SHA-256").digest(encodedKey)
                 KeyFactory.getInstance("EC").generatePrivate(PKCS8EncodedKeySpec(encodedKey))
             } finally {
                 encodedKey.fill(0)
@@ -72,7 +107,7 @@ class LocalMfiAuthenticationClient private constructor(
             verifier.initVerify(publicKey)
             verifier.update(challenge)
             require(verifier.verify(signature)) { "Local private key does not match certificate" }
-            return LocalMfiAuthenticationClient(privateKey, certificate, onSignature)
+            return LocalMfiAuthenticationClient(privateKey, digest, certificate, onSignature)
         }
 
         private fun readBounded(file: File): ByteArray = file.inputStream().use { stream ->

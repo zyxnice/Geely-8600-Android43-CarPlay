@@ -77,11 +77,17 @@ class ConnectionTimeline(
         BONJOUR_STARTED("bonjour_started"),
         BT_BEGIN("bt_begin"),
         BT_CONNECTED("bt_connected"),
-        IAP2_LINK("iap2_link"),
+        IAP2_LINK("iap2_open"),
+        IAP2_READY("iap2_ready"),
         IAP2_IDENTIFIED("iap2_identified"),
         IAP2_AUTHENTICATED("iap2_authenticated"),
-        WIFI_CONFIG_SENT("wifi_config_sent"),
-        START_SESSION_SENT("start_session_sent"),
+        // Legacy enum names correspond to the CSM send call returning, not socket delivery.
+        WIFI_CONFIG_SENT("wifi_config_queued"),
+        START_SESSION_SENT("start_session_queued"),
+        WIFI_CONFIG_WRITTEN("wifi_config_written"),
+        START_SESSION_WRITTEN("start_session_written"),
+        WIFI_CONFIG_WRITE_FAILED("wifi_config_write_failed"),
+        START_SESSION_WRITE_FAILED("start_session_write_failed"),
         USB_DISCOVER("usb_discover"),
         USB_DATA_PATHS("usb_data_paths"),
         LOCKDOWN_PAIR("lockdown_pair"),
@@ -137,6 +143,36 @@ class ConnectionTimeline(
                 "event=${Event.REQUEST.label} tMs=0 trigger=${trigger.label} transport=$transport" +
                     (parent?.let { " parent=$it" } ?: ""),
             )
+        }
+
+        private var lossStartNs: Long? = null
+
+        /** Preserve the initial observed loss across automatic retries including backoff. */
+        @Synchronized fun recordLossStart(lossNs: Long) {
+            if (isOpen && lossNs <= startedNs && lossStartNs == null) lossStartNs = lossNs
+        }
+
+        internal fun recordMfiStartup(validationMs: Long, reused: Boolean) {
+            if (isOpen) emit("summary=bootstrap validationMs=$validationMs reused=${if (reused) 1 else 0}")
+        }
+
+        /** The last fragment was accepted by the transport, not necessarily received by the peer. */
+        internal fun writeCompleted(stage: Iap2WirelessControlStage, queuedNs: Long, writtenNs: Long) {
+            val event = stage.timingEvent() ?: return
+            val config = event == Event.WIFI_CONFIG_SENT
+            val written = if (config) Event.WIFI_CONFIG_WRITTEN else Event.START_SESSION_WRITTEN
+            // The link worker can win the race with the sender returning from send().
+            if (at(event) == null) markAt(event, queuedNs)
+            if (markAt(written, writtenNs)) {
+                val label = if (config) "wifi_config" else "start_session"
+                val waitUs = (writtenNs - queuedNs).coerceAtLeast(0) / 1_000L
+                emit("summary=write event=$label queueToWriteUs=$waitUs")
+            }
+        }
+
+        internal fun writeFailed(stage: Iap2WirelessControlStage) {
+            val event = stage.timingEvent() ?: return
+            mark(if (event == Event.WIFI_CONFIG_SENT) Event.WIFI_CONFIG_WRITE_FAILED else Event.START_SESSION_WRITE_FAILED)
         }
 
         /** Durations before request, in the same monotonic clock domain. A warm host can predate boot delivery. */
@@ -252,6 +288,10 @@ class ConnectionTimeline(
             if (duplicates.get() > 0) summary.append(" duplicates=${duplicates.get()}")
             failureClass?.let { summary.append(" failureClass=${clean(it)}") }
             emit(summary.toString())
+            if (result == Outcome.DISPLAYED) lossStartNs?.let { loss ->
+                val recoveryMs = (startedNs - loss) / 1_000_000L + atMs
+                emit("summary=recovery lossToDisplayMs=$recoveryMs")
+            }
             val ordered = Event.values().mapNotNull { event -> at(event)?.let { event to it } }
                 .sortedWith(compareBy({ it.second }, { it.first.ordinal }))
             emitList("marks", ordered.map { "${it.first.label}+${it.second}" }, "")
@@ -314,9 +354,10 @@ class ConnectionTimeline(
             Span("tcp_to_request", Event.AIRPLAY_TCP, Event.AIRPLAY_FIRST_REQUEST),
             Span("bonjour_start", Event.BONJOUR_BEGIN, Event.BONJOUR_STARTED),
             Span("bt_connect", Event.BT_BEGIN, Event.BT_CONNECTED),
-            Span("iap2_auth", Event.IAP2_LINK, Event.IAP2_AUTHENTICATED),
+            Span("iap2_ready", Event.IAP2_LINK, Event.IAP2_READY),
+            Span("iap2_auth", Event.IAP2_READY, Event.IAP2_AUTHENTICATED),
             // This includes discovery, association and control setup. It is not pure Wi-Fi join time.
-            Span("config_to_request", Event.WIFI_CONFIG_SENT, Event.AIRPLAY_FIRST_REQUEST),
+            Span("config_to_request", Event.WIFI_CONFIG_WRITTEN, Event.AIRPLAY_FIRST_REQUEST),
             Span("airplay_setup", Event.AIRPLAY_FIRST_REQUEST, Event.MAIN_STREAM_BEGIN),
             Span("first_frame", Event.MAIN_STREAM_BEGIN, Event.MAIN_FIRST_FRAME),
             Span("reveal", Event.MAIN_FIRST_FRAME, Event.REVEALED),

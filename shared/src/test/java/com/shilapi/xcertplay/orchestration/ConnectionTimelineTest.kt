@@ -23,6 +23,43 @@ class ConnectionTimelineTest {
         linesOf(attempt).filter { it.contains(" summary=$kind ") }.flatMap { field(it, kind)!!.split(',') }
             .associate { it.substringBefore('+') to it.substringAfter('+').toLong() }
 
+    @Test fun aQueuedConfigurationIsNotProofOfTransportWrite() {
+        val attempt = timeline.begin(Trigger.USER, "wifi", 2)
+        attempt.after(10, Event.WIFI_CONFIG_SENT)
+        attempt.after(20, Event.AIRPLAY_FIRST_REQUEST)
+        attempt.end(Outcome.FAILED)
+        assertFalse(listed(attempt, "spans").containsKey("config_to_request"))
+    }
+
+    @Test fun startupWriteAndRecoveryUseDistinctClocksAndWriteFailureIsNotASuccess() {
+        val attempt = timeline.begin(Trigger.RETRY_AFTER_LOSS, "wifi", 3)
+        attempt.recordLossStart(nowNs.get() - 2_000_000_000L)
+        attempt.recordMfiStartup(13, true)
+        val config = com.shilapi.xcertplay.transport.Iap2WirelessControlStage.WIFI_CONFIG_SENT
+        val start = com.shilapi.xcertplay.transport.Iap2WirelessControlStage.CARPLAY_START_SENT
+        attempt.after(20, Event.IAP2_LINK)
+        attempt.after(80, Event.IAP2_READY)
+        attempt.after(10, Event.IAP2_AUTHENTICATED)
+        val queued = nowNs.get()
+        advance(100)
+        attempt.writeCompleted(config, queued, nowNs.get())
+        attempt.writeFailed(start)
+        attempt.after(10, Event.AIRPLAY_FIRST_REQUEST)
+        attempt.after(50, Event.MAIN_FIRST_FRAME)
+        attempt.mark(Event.REVEALED)
+        attempt.mark(Event.TEXTURE_FIRST_UPDATE)
+        assertEquals(80L, listed(attempt, "spans")["iap2_ready"])
+        assertEquals(110L, attempt.at(Event.WIFI_CONFIG_SENT))
+        assertEquals(210L, attempt.at(Event.WIFI_CONFIG_WRITTEN))
+        assertEquals(10L, listed(attempt, "spans")["iap2_auth"])
+        assertEquals(10L, listed(attempt, "spans")["config_to_request"])
+        assertTrue(lines.any { "queueToWriteUs=100000" in it })
+        assertTrue(lines.any { "lossToDisplayMs=2270" in it })
+        assertTrue(lines.any { "validationMs=13 reused=1" in it })
+        assertNotNull(attempt.at(Event.START_SESSION_WRITE_FAILED))
+        assertNull(attempt.at(Event.START_SESSION_WRITTEN))
+    }
+
     private fun wirelessUpToFirstFrame(attempt: ConnectionTimeline.Attempt) {
         attempt.after(40, Event.CONTROLLER_CREATED)
         attempt.after(5, Event.CONTROLLER_STARTED)
@@ -39,6 +76,7 @@ class ConnectionTimelineTest {
         attempt.after(300, Event.IAP2_IDENTIFIED)
         attempt.after(500, Event.IAP2_AUTHENTICATED)
         attempt.after(100, Event.WIFI_CONFIG_SENT)
+        attempt.after(0, Event.WIFI_CONFIG_WRITTEN)
         attempt.after(2500, Event.AIRPLAY_FIRST_REQUEST)
         attempt.after(600, Event.AIRPLAY_RECORD)
         attempt.after(100, Event.IAP2_TUNNEL_READY)

@@ -713,7 +713,7 @@ class AndroidMediaSink(
         videoHeight,
         preferSoftwareHevcDecoder,
         requestKeyFrame = { requestVideoRecovery(type) },
-        report = { videoDiagnosticHandlers[type]?.invoke(it) },
+        report = decoderDiagnostics(type, statsLabel),
         statsLabel = statsLabel,
         performance = performance,
         traceDirectory = if (performance.stage == "B" && type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null)
@@ -725,6 +725,16 @@ class AndroidMediaSink(
         // The main screen only: the HUD and mirror outputs keep showing the newest picture of a pass.
         displayPeriodNs = if (type == MAIN_SCREEN_STREAM_TYPE && statsLabel == null) mainDisplayPeriodNs else 0L,
     )
+
+    /** A late decoder must never tell its successor that a picture was rendered. Mirrors share the
+     * stream type but do not render on the primary surface. Keep ordinary diagnostics as before. */
+    private fun decoderDiagnostics(type: Int, statsLabel: String?): (String) -> Unit {
+        val owner = videoDiagnosticHandlers[type]
+        return { message ->
+            if (message != "first frame rendered") videoDiagnosticHandlers[type]?.invoke(message)
+            else if (statsLabel == null && videoDiagnosticHandlers[type] === owner) owner?.invoke(message)
+        }
+    }
 
     /** Readiness notify for the main screen stream only, bound to the sink epoch current at decoder
      * creation; a superseded decoder's late output is rejected by [notifyMainPictureRendered]. */

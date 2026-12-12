@@ -19,11 +19,12 @@ class CallbackDuplexByteStream(
     private val closeTransport: () -> Unit,
     private val maxPendingBytes: Int = DEFAULT_MAX_PENDING_BYTES,
     private val maxWriteChunkBytes: Int = DEFAULT_MAX_WRITE_CHUNK_BYTES,
-) : BlockingDuplexByteStream {
+) : WakeableDuplexByteStream {
     private val lock = Object()
     private val sendLock = Object()
     private val pending = ArrayDeque<ByteArray>()
     private var pendingBytes = 0
+    private var wakePending = false
     private var inputEnded = false
     private var closed = false
     private var closeStarted = false
@@ -119,7 +120,12 @@ class CallbackDuplexByteStream(
         throw error
     }
 
-    /** Returns null on timeout, an empty array on clean EOF/close, and queued bytes before errors. */
+    override fun wakeReceiver() = synchronized(lock) {
+        wakePending = true
+        lock.notifyAll()
+    }
+
+    /** Returns null on timeout/wake, an empty array on clean EOF/close, and queued bytes before errors. */
     override fun recv(maxBytes: Int, timeoutMillis: Long): ByteArray? {
         require(maxBytes > 0) { "maxBytes must be positive" }
         require(timeoutMillis >= 0) { "timeoutMillis must not be negative" }
@@ -135,6 +141,10 @@ class CallbackDuplexByteStream(
                 takePendingLocked(maxBytes)?.let { return it }
                 failure?.let { throw it }
                 if (inputEnded || closed) return EMPTY
+                if (wakePending) {
+                    wakePending = false
+                    return null
+                }
 
                 val elapsedNanos = System.nanoTime() - startedAt
                 val remainingNanos = timeoutNanos - elapsedNanos

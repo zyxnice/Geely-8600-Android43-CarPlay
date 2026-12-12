@@ -24,6 +24,7 @@ import com.shilapi.xcertplay.orchestration.ConnectionTimeline.Event
 import com.shilapi.xcertplay.orchestration.ConnectionTimeline.Outcome
 import com.shilapi.xcertplay.orchestration.ConnectionTimeline.Trigger
 import com.shilapi.xcertplay.orchestration.MfiTarget
+import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
 import java.io.File
 import java.net.Socket
@@ -128,6 +129,7 @@ class HostInternalRetryTimingTest {
             .invoke(activity, 1920, 720, 0, GeelyMediaOptions()) as AndroidMediaSink
         controller = CarPlayController(activity,
             CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL, transport = CarPlayTransport.WIRELESS,
+                useGeelyFactoryHotspot = true, wirelessHotspotMode = WirelessHotspotMode.MANUAL,
                 identification = Iap2IdentificationConfig(name = "test", modelIdentifier = "test", manufacturer = "test",
                     serialNumber = "test", firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3)),
             airPlayConfig, AirPlayIdentity.generate(), PairingStore(), object : AirPlaySessionListener {},
@@ -148,6 +150,7 @@ class HostInternalRetryTimingTest {
     @After fun tearDown() {
         controller.close()
         assertTrue(controller.awaitClosed(2000))
+        CarPlayBackgroundSession.pendingClose()?.let { assertTrue(CarPlayBackgroundSession.completeClose(it)) }
         set(activity, "controller", null)
         set(activity, "sink", null)
         idle()
@@ -176,6 +179,209 @@ class HostInternalRetryTimingTest {
     private class Run(val generation: Int, val attempt: ConnectionTimeline.Attempt)
     private fun currentRun() =
         Run((get(controller, "wirelessGeneration") as java.util.concurrent.atomic.AtomicInteger).get(), controller.connectionAttempt!!)
+
+    // Drive the real wireless and Host listeners. Hold teardown work so its request is observable
+    // without starting a second controller, and release the real controller in tearDown.
+    private fun withSessions(check: (AirPlaySessionListener, AirPlaySession) -> Unit) {
+        val host = activity.javaClass.getDeclaredMethod("createSessionListener", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(activity, generation()) as AirPlaySessionListener
+        set(controller, "uiListener", host)
+        set(controller, "uiStatusReporter", statusReporter())
+        val events = controller.javaClass.getDeclaredMethod("wirelessSessionListener", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(controller, currentRun().generation) as AirPlaySessionListener
+        val size = activity.javaClass.declaredClasses.first { it.simpleName == "DisplaySize" }
+            .declaredConstructors.first { it.parameterCount == 2 }.apply { isAccessible = true }.newInstance(1920, 590)
+        set(activity, "activeDisplaySize", size)
+        val original = get(activity, "teardownExecutor")
+        set(activity, "teardownExecutor", HeldExecutor())
+        CarPlayBackgroundSession.store(controller, sink, 1920, 590, activity,
+            CarPlaySessionDisplay(1920, 720, 0, false, false, 1920, 590),
+            CarPlayBackgroundSession.Target(true, null, null)) {}
+        val next = AirPlaySession(Socket(), airPlayConfig, AirPlayIdentity.generate(), PairingStore(), null,
+            object : AirPlaySessionListener {}, object : AirPlayMediaHandler {})
+        try {
+            check(events, next)
+        } finally {
+            set(activity, "teardownExecutor", original)
+            session.close()
+            next.close()
+        }
+    }
+
+    private fun generation() = get(activity, "restartGeneration") as Int
+    @Suppress("UNCHECKED_CAST")
+    private fun statusReporter() = activity.javaClass.getDeclaredMethod("createStatusReporter", Int::class.javaPrimitiveType)
+        .apply { isAccessible = true }.invoke(activity, generation()) as (CarPlayStatus) -> Unit
+    private fun advance(ms: Long) = shadowOf(Looper.getMainLooper()).idleFor(ms, TimeUnit.MILLISECONDS)
+
+    private fun assertRecovered(next: AirPlaySession) {
+        val before = generation()
+        advance(1999)
+        assertEquals(before, generation())
+        advance(2)
+        assertEquals("old retry tore down a healthy session", before, generation())
+        assertFalse(get(activity, "handshakeResetInProgress") as Boolean)
+        assertSame(next, get(activity, "activeAirPlaySession"))
+        assertTrue(CarPlayBackgroundSession.active)
+        assertFalse(get(activity, "retryingConnection") as Boolean)
+    }
+
+    private fun assertOneRetry() {
+        val before = generation()
+        advance(1999)
+        assertEquals(before, generation())
+        advance(2)
+        assertEquals(before + 1, generation())
+        assertTrue(get(activity, "handshakeResetInProgress") as Boolean)
+        assertEquals(1, get(activity, "reconnectAttempts"))
+    }
+
+    @Test fun lateEndOfOldSessionKeepsReplacementActive() = withSessions { events, next ->
+        events.onSessionActive(session)
+        events.onSessionActive(next)
+        events.onSessionEnded(session)
+        assertRecovered(next)
+    }
+
+    @Test fun newRecordDuringBackoffCancelsOldRetry() = withSessions { events, next ->
+        events.onSessionActive(session)
+        events.onSessionEnded(session)
+        events.onSessionActive(next)
+        assertRecovered(next)
+    }
+
+    @Test fun delayedUiCallbacksCannotOverwriteNewerRecord() = withSessions { events, next ->
+        events.onSessionActive(session)
+        events.onSessionActive(next)
+        val host = get(controller, "uiListener") as AirPlaySessionListener
+        host.onSessionActive(session)
+        assertSame(next, get(activity, "activeAirPlaySession"))
+        host.onSessionEnded(session)
+        assertRecovered(next)
+    }
+
+    @Test fun retryRecordMeasuresRecoveryFromBeforeBackoff() = withSessions { events, _ ->
+        events.onSessionActive(session)
+        events.onSessionEnded(session)
+        val afterLoss = System.nanoTime()
+        assertOneRetry()
+        val pending = get(activity, "pendingTiming") as ConnectionTimeline.Attempt
+        assertEquals(Trigger.RETRY_AFTER_LOSS, pending.trigger)
+        val start = get(pending, "lossStartNs") as Long?
+        assertTrue("retry lost the time before backoff", start != null && start <= afterLoss)
+    }
+
+    @Test fun actualLossStillRetriesOnce() = withSessions { events, _ ->
+        events.onSessionActive(session)
+        events.onSessionEnded(session)
+        events.onSessionEnded(session)
+        assertFalse(CarPlayBackgroundSession.active)
+        assertOneRetry()
+    }
+
+    @Test fun failureBeforeFirstRecordStillRetries() = withSessions { events, _ ->
+        events.onSessionEnded(session)
+        assertOneRetry()
+    }
+
+    @Test fun transportFailureOutlivesNewRecordEvenWithSessionRetryPending() = withSessions { events, next ->
+        events.onSessionActive(session)
+        events.onSessionEnded(session)
+        events.onTransportError("listener failed")
+        events.onSessionActive(next)
+        assertOneRetry()
+    }
+
+    @Test fun newLossAfterRecoveryGetsItsOwnFullDelay() = withSessions { events, next ->
+        events.onSessionActive(session)
+        events.onSessionEnded(session)
+        advance(1000)
+        events.onSessionActive(next)
+        events.onSessionEnded(next)
+        assertOneRetry()
+    }
+
+    @Test fun lostTunnelIsSupersededByAnotherSession() = withSessions { events, next ->
+        events.onSessionActive(session)
+        statusReporter()(CarPlayStatus.Failed("Wireless iAP2 tunnel closed", tunnelLost = true))
+        events.onSessionActive(next)
+        assertRecovered(next)
+    }
+
+    @Test fun repeatedRecordOfOriginalSessionDoesNotRepairBrokenTunnel() = withSessions { events, _ ->
+        events.onSessionActive(session)
+        statusReporter()(CarPlayStatus.Failed("Wireless iAP2 tunnel closed", tunnelLost = true))
+        events.onSessionActive(session)
+        assertOneRetry()
+    }
+
+    @Test fun tunnelReplacedDuringUiDeliveryCannotStartARetry() = withSessions { events, _ ->
+        events.onSessionActive(session)
+        val ticket = get(controller, "tunnelEpoch") as java.util.concurrent.atomic.AtomicInteger
+        val original = ticket.get()
+        val host = statusReporter()
+        val delivery: (CarPlayStatus) -> Unit = {
+            ticket.incrementAndGet()
+            host(it)
+        }
+        set(controller, "uiStatusReporter", delivery)
+        controller.javaClass.declaredMethods.single { it.name == "reportTunnelLoss" }
+            .apply { isAccessible = true }
+            .invoke(controller, currentRun().generation, original, session, "Wireless iAP2 tunnel closed")
+        advance(1)
+        assertEquals(original + 1, ticket.get())
+        assertRecovered(session)
+    }
+
+    @Test fun replacementTunnelOnSameSessionRevokesOldRetry() = withSessions { events, _ ->
+        events.onSessionActive(session)
+        statusReporter()(CarPlayStatus.Failed("Wireless iAP2 tunnel closed", tunnelLost = true))
+        (get(controller, "tunnelEpoch") as java.util.concurrent.atomic.AtomicInteger).incrementAndGet()
+        assertRecovered(session)
+    }
+
+    @Test fun mirrorAndOldDecoderCannotNotifyCurrentMainHandler() {
+        val factory = sink.javaClass.getDeclaredMethod("newVideoDecoder", Int::class.javaPrimitiveType,
+            android.view.Surface::class.java, String::class.java).apply { isAccessible = true }
+        fun decoder(label: String?) = factory.invoke(sink, 110, null, label) as java.io.Closeable
+        @Suppress("UNCHECKED_CAST")
+        fun report(decoder: java.io.Closeable) = (get(decoder, "report") as (String) -> Unit)("first frame rendered")
+        val current = mutableListOf<String>()
+        sink.setVideoDiagnosticHandler(110) {}
+        decoder(null).use { old ->
+            sink.setVideoDiagnosticHandler(110) { current += it }
+            report(old)
+            decoder(" mirror=cluster").use(::report)
+            assertTrue(current.toString(), current.isEmpty())
+            decoder(null).use(::report)
+            assertEquals(listOf("first frame rendered"), current)
+        }
+    }
+
+    @Test fun startupStallAfterRecordWithoutPictureStillRetries() = withSessions { events, _ ->
+        events.onSessionActive(session)
+        val before = generation()
+        advance(60_000)
+        assertTrue(controller.isStartupStalled())
+        assertEquals(before, generation())
+        assertTrue(get(activity, "retryingConnection") as Boolean)
+        advance(2001)
+        assertEquals(before + 1, generation())
+        assertTrue(get(activity, "handshakeResetInProgress") as Boolean)
+    }
+
+    @Test fun newControlRequestAfterStallRevokesRetry() = withSessions { events, _ ->
+        events.onControlSocketAccepted()
+        advance(60_000)
+        assertTrue(controller.isStartupStalled())
+        assertTrue(get(activity, "retryingConnection") as Boolean)
+        val before = generation()
+        events.onFirstControlRequest(session)
+        advance(2001)
+        assertFalse(controller.isStartupStalled())
+        assertEquals(before, generation())
+        assertFalse(get(activity, "retryingConnection") as Boolean)
+    }
 
     /**
      * A session of [run] sets up the main stream, through the media handler the controller gave that run's

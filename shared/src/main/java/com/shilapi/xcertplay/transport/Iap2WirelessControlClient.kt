@@ -20,6 +20,15 @@ class Iap2WirelessControlClient(
     private val session: Iap2Session,
     private val mfi: Iap2MfiAuthenticationClient,
 ) {
+    /**
+     * [onLinkReady] observes successful link negotiation before identification. [onAvailability]
+     * reports each phone availability update. [onSent] observes complete frame enqueue on the caller.
+     * [onQueued] includes the final fragment timestamp even if the write worker returned first.
+     * [onWritten] runs on the link worker with the stage and System.nanoTime() values at final
+     * fragment enqueue and local write completion. It can race [onSent] and does not imply peer ACK.
+     * [onWriteFailed] reports a failed transport write for a tracked frame, excluding local shutdown.
+     * Both write callbacks must be nonblocking.
+     */
     fun run(
         identification: Iap2IdentificationConfig,
         endpoint: Iap2WirelessCarPlayEndpoint,
@@ -32,6 +41,11 @@ class Iap2WirelessControlClient(
         onIncoming: (Iap2Frame) -> Unit = {},
         onStage: (Iap2WirelessControlStage) -> Unit = {},
         onSent: (Iap2WirelessControlStage) -> Unit = {},
+        onQueued: (Iap2WirelessControlStage, Long) -> Unit = { _, _ -> },
+        onWritten: (Iap2WirelessControlStage, Long, Long) -> Unit = { _, _, _ -> },
+        onWriteFailed: (Iap2WirelessControlStage) -> Unit = {},
+        onLinkReady: () -> Unit = {},
+        onAvailability: (Boolean) -> Unit = {},
         onProgress: (String) -> Unit = {},
     ): Iap2WirelessControlResult {
         require(identification.wireless != null) {
@@ -50,7 +64,7 @@ class Iap2WirelessControlClient(
         if (identified.vehicleStatusEnabled != identification.vehicleStatusEnabled) {
             onProgress("iap2 no battery reading: not declaring an electric vehicle")
         }
-        Iap2IdentificationClient(session).identify(identified, requireRemaining(deadlineNanos))
+        Iap2IdentificationClient(session).identify(identified, requireRemaining(deadlineNanos), onLinkReady)
         onProgress("iap2 identification accepted")
         var stage = Iap2WirelessControlStage.IDENTIFIED
         onStage(stage)
@@ -67,6 +81,16 @@ class Iap2WirelessControlClient(
         onStage(stage)
         onProgress("iap2 subscriptions sent")
         onReady()
+
+        fun sendTracked(sent: Iap2WirelessControlStage, frame: Iap2Frame): Iap2WirelessControlStage =
+            sendAndReport(stage, sent, onSent) {
+                val write = Iap2FrameWrite(
+                    onWritten = { queued, written -> onWritten(sent, queued, written) },
+                    onFailed = { onWriteFailed(sent) },
+                )
+                session.send(frame, requireRemaining(deadlineNanos), write)
+                write.queuedNanos?.let { onQueued(sent, it) }
+            }
 
         var forwardedFrames = 0
         var wifiConfigurationsSent = 0
@@ -147,9 +171,7 @@ class Iap2WirelessControlClient(
                             } else {
                                 Iap2WirelessControlStage.WIFI_CONFIG_SENT
                             }
-                            stage = sendAndReport(stage, sent, onSent) {
-                                send(accessoryWiFiConfiguration(endpoint), deadlineNanos)
-                            }
+                            stage = sendTracked(sent, accessoryWiFiConfiguration(endpoint))
                             onStage(stage)
                             wifiConfigurationsSent++
                             if (postTransport) {
@@ -157,22 +179,21 @@ class Iap2WirelessControlClient(
                             } else {
                                 preTransportWiFiConfigurationsSent++
                             }
-                            onProgress("iap2 tx=0x5703 accessory-wifi-configuration")
+                            onProgress("iap2 tx=0x5703 accessory-wifi-configuration queued")
                         }
                     }
 
                     CARPLAY_AVAILABILITY -> {
                         onProgress("iap2 rx=0x4300 carplay-availability")
-                        stage = sendAndReport(stage, Iap2WirelessControlStage.CARPLAY_START_SENT, onSent) {
-                            send(carPlayStartSession(endpoint), deadlineNanos)
-                        }
+                        stage = sendTracked(Iap2WirelessControlStage.CARPLAY_START_SENT, carPlayStartSession(endpoint))
                         onStage(stage)
                         carPlayStartSessionsSent++
-                        onProgress("iap2 tx=0x4301 carplay-start-session")
+                        onProgress("iap2 tx=0x4301 carplay-start-session queued")
                     }
 
                     WIRELESS_CARPLAY_UPDATE -> {
                         val available = Iap2WirelessMessages.wirelessCarPlayAvailability(incoming)
+                        onAvailability(available)
                         if (available) wirelessCarPlayAvailableSeen = true
                         onProgress("iap2 rx=0x4e0d wireless-carplay-update available=$available")
                     }
@@ -197,14 +218,15 @@ class Iap2WirelessControlClient(
                                     "maximum Wi-Fi configuration sends reached",
                             )
                         } else {
-                            stage = sendAndReport(stage, Iap2WirelessControlStage.POST_TRANSPORT_WIFI_CONFIG_SENT, onSent) {
-                                send(accessoryWiFiConfiguration(endpoint), deadlineNanos)
-                            }
+                            stage = sendTracked(
+                                Iap2WirelessControlStage.POST_TRANSPORT_WIFI_CONFIG_SENT,
+                                accessoryWiFiConfiguration(endpoint),
+                            )
                             onStage(stage)
                             wifiConfigurationsSent++
                             postTransportWiFiConfigurationsSent++
                             onProgress(
-                                "iap2 tx=0x5703 post-transport accessory-wifi-configuration",
+                                "iap2 tx=0x5703 post-transport accessory-wifi-configuration queued",
                             )
                         }
                     }
@@ -272,7 +294,7 @@ class Iap2WirelessControlClient(
                 sourceVersion = endpoint.sourceVersion,
             )
 
-        /** A successful write is an event even when it does not advance the UI's high-water mark. */
+        /** A successful enqueue is an event even when it does not advance the UI's high-water mark. */
         internal inline fun sendAndReport(
             current: Iap2WirelessControlStage,
             sent: Iap2WirelessControlStage,

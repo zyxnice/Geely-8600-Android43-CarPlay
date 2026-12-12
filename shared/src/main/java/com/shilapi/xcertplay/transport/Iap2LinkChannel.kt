@@ -23,10 +23,18 @@ class Iap2LinkChannel private constructor(
     private val initiateNegotiation: Boolean,
     private val onArtwork: (Iap2ArtworkTransfer) -> Unit,
 ) : Closeable {
-    private data class Command(val sessionId: Int, val payload: ByteArray)
+    private class Command(
+        val sessionId: Int,
+        val payload: ByteArray,
+        val onFirstOutput: (() -> Unit)?,
+    )
+
+    private class ObservedFragment(val write: Iap2FrameWrite, val lastQueuedNanos: Long?)
 
     private val lock = Object()
     private val commands = ArrayDeque<Command>()
+    // Worker only. Contains just tracked fragments included in the engine's current output.
+    private val outputFragments = ArrayList<ObservedFragment>()
     private var commandBytes = 0
     private val controls = ArrayDeque<ByteArray>()
     private var controlBytes = 0
@@ -79,7 +87,12 @@ class Iap2LinkChannel private constructor(
      * Like [sendControl], but waits for command-queue capacity.  CSM uses this to queue every
      * fragment of one frame without converting link backpressure into a partial CSM write.
      */
-    internal fun sendControlAwaitCapacity(bytes: ByteArray, timeoutMillis: Long): Boolean {
+    internal fun sendControlAwaitCapacity(
+        bytes: ByteArray,
+        timeoutMillis: Long,
+        write: Iap2FrameWrite? = null,
+        lastFragment: Boolean = true,
+    ): Boolean {
         require(bytes.size <= Iap2LinkEngine.MAX_PAYLOAD_BYTES) {
             "iAP2 control payload exceeds ${Iap2LinkEngine.MAX_PAYLOAD_BYTES} bytes"
         }
@@ -91,7 +104,7 @@ class Iap2LinkChannel private constructor(
             }
             throwTerminalFailureLocked()
             if (terminated || closing) return false
-            return enqueueCommandLocked(Iap2LinkEngine.CONTROL_SESSION_ID, copy)
+            return enqueueCommandLocked(Iap2LinkEngine.CONTROL_SESSION_ID, copy, write, lastFragment)
         }
     }
 
@@ -174,6 +187,9 @@ class Iap2LinkChannel private constructor(
                 throw failure
             }
             if (isClosing()) finish(null) else finish(failure)
+        } finally {
+            // A reset or terminal engine error may discard a prepared batch without writing it.
+            outputFragments.clear()
         }
     }
 
@@ -189,14 +205,42 @@ class Iap2LinkChannel private constructor(
                     }
                 }
             } ?: return
-            engine.sendSession(command.sessionId, command.payload, nowMillis())
+            engine.sendSession(command.sessionId, command.payload, nowMillis(), command.onFirstOutput)
             if (isClosing()) return
         }
     }
 
     private fun flush(engine: Iap2LinkEngine) {
         val bytes = engine.takeOutput()
-        if (bytes.isNotEmpty()) underlying.send(bytes)
+        if (bytes.isEmpty()) return
+        try {
+            underlying.send(bytes)
+        } catch (failure: Throwable) {
+            if (!isClosing()) reportWrites(null)
+            throw failure
+        }
+        if (outputFragments.isNotEmpty()) reportWrites(System.nanoTime())
+    }
+
+    /** A partial transport failure invalidates the whole batch, even for non-final fragments. */
+    private fun reportWrites(writtenNanos: Long?) {
+        var failed: Iap2FrameWrite? = null
+        for (fragment in outputFragments) {
+            try {
+                if (writtenNanos == null) {
+                    // CSM serializes senders, so every frame's fragments are contiguous.
+                    if (fragment.write !== failed) {
+                        failed = fragment.write
+                        fragment.write.onFailed()
+                    }
+                } else if (fragment.lastQueuedNanos != null) {
+                    fragment.write.onWritten(fragment.lastQueuedNanos, writtenNanos)
+                }
+            } catch (_: Exception) {
+                // Diagnostic callbacks cannot change the protocol outcome.
+            }
+        }
+        outputFragments.clear()
     }
 
     /** Returns false when a link terminal event has been observed. */
@@ -310,10 +354,24 @@ class Iap2LinkChannel private constructor(
         commands.size < MAX_PENDING_COMMANDS && bytes <= MAX_PENDING_COMMAND_BYTES - commandBytes
 
     /** lock must already be held. */
-    private fun enqueueCommandLocked(sessionId: Int, bytes: ByteArray): Boolean {
+    private fun enqueueCommandLocked(
+        sessionId: Int,
+        bytes: ByteArray,
+        write: Iap2FrameWrite? = null,
+        lastFragment: Boolean = true,
+    ): Boolean {
         if (!hasCommandCapacityLocked(bytes.size)) return false
-        commands += Command(sessionId, bytes)
+        val onFirstOutput: (() -> Unit)? = if (write == null) null else {
+            val queued = if (lastFragment) System.nanoTime() else null
+            if (lastFragment) write.queuedNanos = queued
+            val fragment = ObservedFragment(write, queued)
+            fun() { outputFragments.add(fragment) }
+        }
+        commands += Command(sessionId, bytes, onFirstOutput)
         commandBytes += bytes.size
+        // The pump may be between draining this queue and sleeping on the stream's own lock.
+        // A sticky, coalesced wake covers both orders, without polling while awaiting a peer ACK.
+        if (commands.size == 1) (underlying as? WakeableDuplexByteStream)?.wakeReceiver()
         lock.notifyAll()
         return true
     }

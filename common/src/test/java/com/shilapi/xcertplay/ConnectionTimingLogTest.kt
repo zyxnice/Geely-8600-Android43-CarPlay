@@ -57,7 +57,10 @@ class ConnectionTimingLogTest {
         val end = stored.single { it.contains(" summary=end ") }
         assertTrue(end.contains(" outcome=failed ") && end.contains(" failureClass=CertificateException"))
         assertTrue(end.contains(" trigger=user transport=wifi backend=H52-ANW "))
-        assertTrue(stored.any { it.contains(" event=wifi_config_sent ") })
+        assertTrue(stored.any { it.contains(" event=wifi_config_queued ") })
+        assertTrue(stored.any { it.contains(" event=wifi_config_written ") })
+        assertTrue(stored.any { it.contains(" event=wifi_config_write_failed ") })
+        assertTrue(stored.any { it.contains(" event=iap2_ready ") })
         assertTrue(stored.any { it.contains(" event=main_first_frame ") })
         assertTrue(stored.any { it.contains(" summary=marks ") })
         assertTrue(stored.any { it.contains(" summary=spans ") && it.contains(" overlap=1 ") })

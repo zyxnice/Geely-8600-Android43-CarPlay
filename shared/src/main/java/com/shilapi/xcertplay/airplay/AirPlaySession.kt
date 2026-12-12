@@ -88,6 +88,18 @@ class AirPlaySession(
     private var clusterStreamSetups = 0
 
     private val closed = AtomicBoolean(false)
+    internal val isClosed: Boolean get() = closed.get()
+    // A replaced control socket may still be open long enough to send SETUP or another RECORD.
+    @Volatile private var superseded = false
+    internal val acceptsStreams: Boolean get() = !superseded && !isClosed
+    internal fun retireStreams() { superseded = true }
+
+    // A decoder may submit MAIN before RECORD. A new SETUP invalidates the old decoder's token.
+    private val rendered = Any()
+    private val mainPicture = java.util.concurrent.atomic.AtomicReference<Any?>()
+    internal val hasMainPicture: Boolean get() = mainPicture.get() === rendered
+    internal fun replaceMainPicture(token: Any?) { mainPicture.set(token) }
+
     private val notified = AtomicBoolean(false)
     private var eventServer: ServerSocket? = null
     private var eventSocket: Socket? = null
@@ -124,8 +136,8 @@ class AirPlaySession(
 
     internal fun logDebug(message: String) = debugLog(message)
 
-    internal fun videoFrameRendered() {
-        if (!closed.get()) listener.onVideoFrameRendered(this)
+    internal fun videoFrameRendered(token: Any) {
+        if (acceptsStreams && mainPicture.compareAndSet(token, rendered)) listener.onVideoFrameRendered(this)
     }
 
     internal fun logTrace(message: String) = trace(message)

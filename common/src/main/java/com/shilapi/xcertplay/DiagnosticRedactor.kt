@@ -18,7 +18,8 @@ internal object DiagnosticRedactor {
     private val timing = Regex(
         "^(?:[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}  )?CONNECTION_TIMING" +
             "(?: (?:attempt|gen|parent|event|tMs|trigger|transport|backend|summary|outcome|totalMs|firstFrameMs|" +
-            "bootToRequestMs|hostToRequestMs|homeToRequestMs|textureMs|revealMs|duplicates|failureClass|part|overlap|marks|spans)=[A-Za-z0-9_$+,-]{1,300})+$",
+            "bootToRequestMs|hostToRequestMs|homeToRequestMs|textureMs|revealMs|duplicates|failureClass|part|overlap|marks|spans|" +
+            "validationMs|reused|queueToWriteUs|lossToDisplayMs)=[A-Za-z0-9_$+,-]{1,300})+$",
     )
     fun redact(line: String): String? {
         if (line.length <= 700 && timing.matches(line)) return line.replace(identifier, "[identifier]")

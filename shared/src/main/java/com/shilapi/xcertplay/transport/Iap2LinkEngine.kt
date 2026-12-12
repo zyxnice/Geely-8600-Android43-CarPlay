@@ -119,6 +119,7 @@ class Iap2LinkEngine(
         val payload: ByteArray,
         var retransmissions: Int = 0,
         var deadlineMillis: Long = 0,
+        var onFirstOutput: (() -> Unit)? = null,
     )
 
     private var state = State.IDLE
@@ -248,7 +249,11 @@ class Iap2LinkEngine(
     }
 
     /** Queues one raw payload on a negotiated iAP2 session. */
-    fun sendSession(sessionId: Int, bytes: ByteArray, nowMillis: Long) {
+    fun sendSession(sessionId: Int, bytes: ByteArray, nowMillis: Long) =
+        sendSession(sessionId, bytes, nowMillis, null)
+
+    /** Internal bookkeeping only. [onFirstOutput] associates a packet with its first output batch. */
+    internal fun sendSession(sessionId: Int, bytes: ByteArray, nowMillis: Long, onFirstOutput: (() -> Unit)?) {
         require(sessionId in 0..0xff) { "iAP2 session id must fit in one byte" }
         require(bytes.size <= MAX_PAYLOAD_BYTES) {
             "iAP2 session payload exceeds $MAX_PAYLOAD_BYTES bytes"
@@ -258,7 +263,7 @@ class Iap2LinkEngine(
                 "iAP2 session payload exceeds peer maxLength ${peerSynchronization.maxLength}"
             }
         }
-        sendPacket(Packet(0, sessionId, bytes.copyOf()), nowMillis)
+        sendPacket(Packet(0, sessionId, bytes.copyOf(), onFirstOutput = onFirstOutput), nowMillis)
     }
 
     private fun parseAvailable(nowMillis: Long): Boolean {
@@ -471,6 +476,11 @@ class Iap2LinkEngine(
         packet.deadlineMillis = nowMillis + peerSynchronization.retransmissionTimeoutMillis
         sendAcknowledgementDeadlineMillis = null
         sendData(packet.sequence, packet.sessionId, packet.payload)
+        if (state == State.DEAD) return
+        // ACK backpressure may defer a packet until a later feed(). Retransmissions bypass
+        // this point and must neither repeat the notification nor retain the observer.
+        packet.onFirstOutput?.invoke()
+        packet.onFirstOutput = null
         lastAcknowledgedReceived = lastReceivedInOrder
         if (peerSynchronization.maxRetransmissions > 0) {
             unacknowledged += packet

@@ -2,6 +2,14 @@
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
+## 57 / 1.2.24-WAKE
+
+使用 [57 发布记录](RELEASE-57-20261212.md) 对应的源码和版本脚本。保留诊断，构建进程不设置 `DIPLAY_AUTH_ASSETS_DIR`。旧版本需切到相应源码后再构建，单换脚本只能改变版本标识。
+
+~~~powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-wake-57.init.gradle --console=plain
+~~~
+
 ## 56 / 1.2.23-PARALLEL
 
 使用源码提交 `eec0c7c` 和 `scripts/geely-parallel-56.init.gradle`。这个提交包含 55 的计时功能及 56 的修订。测试包开启诊断，构建进程不设置 `DIPLAY_AUTH_ASSETS_DIR`。已发布 APK 的校验值和测试结果见[56 发布记录](RELEASE-56-20261212.md)。

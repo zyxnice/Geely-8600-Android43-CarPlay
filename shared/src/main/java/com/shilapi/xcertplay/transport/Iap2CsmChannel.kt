@@ -7,6 +7,15 @@ import java.io.IOException
 import java.util.ArrayDeque
 import kotlin.math.min
 
+/** One observer shared by all fragments of a single CSM frame. Timestamps use System.nanoTime(). */
+internal class Iap2FrameWrite(
+    val onWritten: (queuedNanos: Long, writtenNanos: Long) -> Unit,
+    val onFailed: () -> Unit,
+) {
+    // Written and read by the same sender. Never run a diagnostic callback under the link lock.
+    var queuedNanos: Long? = null
+}
+
 /**
  * Blocking CSM facade over one owned [Iap2LinkChannel].
  *
@@ -60,7 +69,10 @@ class Iap2CsmChannel private constructor(
      * that case continuing would corrupt CSM framing, so the owned link is closed and an exception
      * is thrown instead of returning a partial-send result.
      */
-    fun send(frame: Iap2Frame, timeoutMillis: Long = DEFAULT_SEND_TIMEOUT_MILLIS) {
+    fun send(frame: Iap2Frame, timeoutMillis: Long = DEFAULT_SEND_TIMEOUT_MILLIS) =
+        send(frame, timeoutMillis, null)
+
+    internal fun send(frame: Iap2Frame, timeoutMillis: Long, write: Iap2FrameWrite?) {
         requireTimeout(timeoutMillis)
         synchronized(sendLock) {
             try {
@@ -72,9 +84,9 @@ class Iap2CsmChannel private constructor(
                 ?: throw IllegalStateException("CSM send requires a successful iAP2 awaitReady")
             val chunks = Iap2CsmFramer.splitForLink(frame, peerLimit)
             val deadlineNanos = deadlineAfter(timeoutMillis)
-            for (chunk in chunks) {
+            for ((index, chunk) in chunks.withIndex()) {
                 val queued = try {
-                    link.sendControlAwaitCapacity(chunk, remainingMillis(deadlineNanos))
+                    link.sendControlAwaitCapacity(chunk, remainingMillis(deadlineNanos), write, index == chunks.lastIndex)
                 } catch (failure: Throwable) {
                     if (failure is Error) fatal(failure)
                     failClosed(failure)

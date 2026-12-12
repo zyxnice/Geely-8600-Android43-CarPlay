@@ -13,13 +13,14 @@ import kotlin.math.min
  */
 class BluetoothRfcommDuplexStream(
     private val socket: BluetoothSocket,
-) : BlockingDuplexByteStream {
+) : WakeableDuplexByteStream {
     private val lock = Object()
     private val sendLock = Object()
     private val input = socket.inputStream
     private val output = socket.outputStream
     private val pending = ArrayDeque<ByteArray>()
     private var pendingBytes = 0
+    private var wakePending = false
     private var peerEnded = false
     private var closed = false
     private var socketCloseStarted = false
@@ -49,6 +50,11 @@ class BluetoothRfcommDuplexStream(
         }
     }
 
+    override fun wakeReceiver() = synchronized(lock) {
+        wakePending = true
+        lock.notifyAll()
+    }
+
     override fun recv(maxBytes: Int, timeoutMillis: Long): ByteArray? {
         require(maxBytes > 0) { "maxBytes must be positive" }
         require(timeoutMillis >= 0) { "timeoutMillis must not be negative" }
@@ -59,6 +65,10 @@ class BluetoothRfcommDuplexStream(
                 takePendingLocked(maxBytes)?.let { return it }
                 failure?.let { throw it }
                 if (peerEnded || closed) return EMPTY
+                if (wakePending) {
+                    wakePending = false
+                    return null
+                }
 
                 val remainingNanos = deadlineNanos - System.nanoTime()
                 if (remainingNanos <= 0) return null

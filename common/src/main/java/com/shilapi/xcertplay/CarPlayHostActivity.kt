@@ -435,7 +435,9 @@ class CarPlayHostActivity : ComponentActivity() {
     private var pendingTiming: ConnectionTimeline.Attempt? = null
     private var hostCreatedNs = 0L
     private var homeBuiltNs = 0L
-    private var reconnectScheduled = false
+    private var pendingReconnect: PendingReconnect? = null
+    private val reconnectScheduled get() = pendingReconnect != null
+    private var firstLossNs: Long? = null
     private var sessionLog: SessionLogFile? = null
     private var gestureSequenceActive = false
     private var gestureTracking = false
@@ -3769,13 +3771,17 @@ class CarPlayHostActivity : ComponentActivity() {
 
             override fun onSessionActive(session: AirPlaySession) {
                 runOnUiThread {
-                    if (controllerGeneration != restartGeneration) {
-                        return@runOnUiThread
-                    }
+                    if (controllerGeneration != restartGeneration ||
+                        !CarPlayBackgroundSession.isOwner(this@CarPlayHostActivity) ||
+                        controller?.currentAirPlaySession() !== session) return@runOnUiThread
                     activeAirPlaySession = session
                     CarPlayBackgroundSession.active = true
-                    if (hostUiDestroyed) return@runOnUiThread
+                    // Repeated RECORD from the same phone cannot repair its failed tunnel or listener.
+                    if (pendingReconnect?.recovered() == false) return@runOnUiThread
+                    if (reconnectScheduled) cancelReconnect()
                     reconnectAttempts = 0
+                    retryingConnection = false
+                    if (hostUiDestroyed) return@runOnUiThread
                     lastFailureMessage = null
                     lastFailureAdvice = null
                     currentConnectionStatus = null
@@ -3806,15 +3812,18 @@ class CarPlayHostActivity : ComponentActivity() {
 
             override fun onSessionEnded(session: AirPlaySession) {
                 runOnUiThread {
-                    if (activeAirPlaySession === session) activeAirPlaySession = null
+                    // The controller may have accepted another RECORD while this callback was queued.
+                    // No active session also covers a failed handshake before the first RECORD.
+                    if (controllerGeneration != restartGeneration ||
+                        !CarPlayBackgroundSession.isOwner(this@CarPlayHostActivity) ||
+                        controller?.currentAirPlaySession() != null) return@runOnUiThread
+                    activeAirPlaySession = null
                     CarPlayBackgroundSession.active = false
-                    if (hostUiDestroyed || menuOpen || controllerGeneration != restartGeneration) {
-                        return@runOnUiThread
-                    }
+                    if (hostUiDestroyed || menuOpen) return@runOnUiThread
                     activeScreenStreamTypes.clear()
                     setConnectionStage(getString(R.string.carplay_session_ended_reconnecting))
                     appendLog("AirPlay session ended; reconnecting from scratch")
-                    reconnectAfterLoss("AirPlay session ended")
+                    reconnectAfterLoss("AirPlay session ended", ReconnectCause.SESSION)
                 }
             }
 
@@ -3826,7 +3835,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     activeScreenStreamTypes.clear()
                     renderConnectionStatus(CarPlayStatus.Failed(message), getString(R.string.transport_error_reconnecting))
                     appendLog("CarPlay transport error: $message; reconnecting from scratch")
-                    reconnectAfterLoss("CarPlay transport error: $message")
+                    reconnectAfterLoss("CarPlay transport error: $message", ReconnectCause.TRANSPORT)
                 }
             }
 
@@ -3865,6 +3874,8 @@ class CarPlayHostActivity : ComponentActivity() {
     ): (CarPlayStatus) -> Unit = { status ->
         val update = Runnable {
             if (!hostUiDestroyed && !menuOpen && controllerGeneration == restartGeneration) {
+                if (status is CarPlayStatus.Failed && status.tunnelCurrent?.invoke() == false) return@Runnable
+                if (status is CarPlayStatus.Failed && status.startupStalled && !startupStillStalled()) return@Runnable
                 updateHotspotStatus(status)
                 val description = statusTitle(status)
                 renderConnectionStatus(status, description)
@@ -3873,7 +3884,14 @@ class CarPlayHostActivity : ComponentActivity() {
                         connectionWifiRecoveryButton?.visibility = View.VISIBLE
                     } else {
                         connectionWifiRecoveryButton?.visibility = View.GONE
-                        if (hotspotRecovery() == null) reconnectAfterLoss(description)
+                        if (hotspotRecovery() == null) {
+                            val cause = when {
+                                status.startupStalled -> ReconnectCause.STARTUP
+                                status.tunnelLost -> ReconnectCause.TUNNEL
+                                else -> ReconnectCause.TRANSPORT
+                            }
+                            reconnectAfterLoss(description, cause, status.tunnelCurrent)
+                        }
                     }
                     else -> {
                         connectionWifiRecoveryButton?.visibility = View.GONE
@@ -3916,8 +3934,10 @@ class CarPlayHostActivity : ComponentActivity() {
             createSessionListener(generation),
             createStatusReporter(generation),
         )
+        activeAirPlaySession = snapshot.controller.currentAirPlaySession()
+        CarPlayBackgroundSession.active = activeAirPlaySession != null
         snapshot.sink.setScreenStreamActiveChangedListener { type, active ->
-            onScreenStreamStateChanged(restartGeneration, type, active)
+            onScreenStreamStateChanged(generation, type, active)
         }
         currentSurface?.let(::attachSurface)
         val serviceReused = snapshot.controller.hasActiveAirPlayAttachment()
@@ -4033,6 +4053,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 { event -> WirelessDisconnectReport.enqueue(appContext, event, renderer.mainScreenSubmittedFrameCount()) }
             } else null,
             connectionTiming = timing,
+            initialMfi = DiPlayBootstrap.takeStartup(),
         )
         controller = next
         observeMainStream(renderer, next)
@@ -4277,14 +4298,86 @@ class CarPlayHostActivity : ComponentActivity() {
         startCarPlay(size)
     }
 
-    private fun reconnectAfterLoss(reason: String) {
+    // Higher priority failures keep the original deadline. A new RECORD cannot repair a dead listener.
+    private enum class ReconnectCause { STARTUP, TUNNEL, SESSION, TRANSPORT }
+
+    // A replacement RECORD can arrive while the previous picture is still held by the sink.
+    private fun startupStillStalled(): Boolean = controller?.isStartupStalled() == true
+
+    private inner class PendingReconnect(
+        var reason: String,
+        var cause: ReconnectCause,
+        var tunnelCurrent: (() -> Boolean)?,
+    ) : Runnable {
+        private val generation = restartGeneration
+        private val owner = controller
+        private val attempt = owner?.connectionAttempt
+        private val session = owner?.currentAirPlaySession()
+        private val tunnel = owner?.tunnelGeneration()
+
+        fun recovered(): Boolean {
+            if (owner?.connectionAttempt !== attempt) return true
+            val active = owner?.currentAirPlaySession()
+            return when (cause) {
+                ReconnectCause.TRANSPORT -> false
+                ReconnectCause.SESSION -> active != null
+                ReconnectCause.TUNNEL -> tunnelCurrent?.invoke() == false ||
+                    tunnel != owner?.tunnelGeneration() || (active != null && active !== session)
+                ReconnectCause.STARTUP -> !startupStillStalled() || (active != null && active !== session)
+            }
+        }
+
+        override fun run() {
+            if (pendingReconnect !== this) return
+            pendingReconnect = null
+            if (generation != restartGeneration || !CarPlayBackgroundSession.isOwner(this@CarPlayHostActivity) ||
+                shuttingDown.get() || menuOpen || handshakeResetInProgress || owner !== controller) return
+            if (recovered()) {
+                cancelReconnect()
+                reconnectAttempts = 0
+                retryingConnection = false
+                val failure = currentConnectionStatus as? CarPlayStatus.Failed
+                if (failure?.startupStalled == true || failure?.tunnelLost == true) {
+                    lastFailureMessage = null
+                    lastFailureAdvice = null
+                    currentConnectionStatus = lastProgressStatus
+                    updateDebugOverlays()
+                }
+                updateConnectionTitle()
+                return
+            }
+            restartCarPlay("Reconnecting after $reason")
+        }
+    }
+
+    private fun cancelReconnect() {
+        pendingReconnect?.let { mainHandler.removeCallbacks(it) }
+        pendingReconnect = null
+        firstLossNs = null
+    }
+
+    private fun reconnectAfterLoss(reason: String, cause: ReconnectCause, tunnelCurrent: (() -> Boolean)? = null) {
+        if (tunnelCurrent?.invoke() == false) return
         if (!CarPlayBackgroundSession.isOwner(this)) return
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress) return
-        if (reconnectScheduled) return
-        reconnectScheduled = true
+        if (pendingReconnect?.recovered() == true) {
+            // A fresh failure can precede the old timer's final check (e.g. two tunnel replacements).
+            cancelReconnect()
+            reconnectAttempts = 0
+        }
+        pendingReconnect?.let { pending ->
+            if (cause > pending.cause) {
+                pending.reason = reason
+                pending.cause = cause
+                pending.tunnelCurrent = tunnelCurrent
+            }
+            return
+        }
+        if (firstLossNs == null) firstLossNs = System.nanoTime()
+        val request = PendingReconnect(reason, cause, tunnelCurrent)
+        pendingReconnect = request
         retryingConnection = true
         updateConnectionTitle()
-        val generation = restartGeneration
         val delayMillis = if (WiredStartupRecovery.fastRetry(
                 wired = !wirelessEnabled,
                 mediaActive = activeAirPlaySession != null || activeScreenStreamTypes.isNotEmpty(),
@@ -4299,21 +4392,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         reconnectAttempts += 1
         appendLog("$reason; retrying in ${delayMillis}ms")
-        mainHandler.postDelayed(
-            {
-                reconnectScheduled = false
-                if (
-                    shuttingDown.get() ||
-                    menuOpen ||
-                    handshakeResetInProgress ||
-                    generation != restartGeneration
-                ) {
-                    return@postDelayed
-                }
-                restartCarPlay("Reconnecting after $reason")
-            },
-            delayMillis,
-        )
+        mainHandler.postDelayed(request, delayMillis)
     }
 
     /** Full-stack fallback when an AirPlay-only reconnect is unavailable. */
@@ -4329,6 +4408,7 @@ class CarPlayHostActivity : ComponentActivity() {
         val generation = ++restartGeneration
         beginConnectionTiming(trigger, replacingController = true)
         appendLog(reason)
+        activeAirPlaySession = null
         activeScreenStreamTypes.clear()
         retryingConnection = true
         setConnectionStage(getString(R.string.getting_carplay_ready))
@@ -4438,6 +4518,7 @@ class CarPlayHostActivity : ComponentActivity() {
     /** Return to the persistent idle home IN-PLACE (no new Activity) after cancel/disconnect. The session
      * is already stopped by the caller; reset the transient connecting state and re-render the home. */
     private fun showHostHome() {
+        cancelReconnect()
         pendingTiming?.end(ConnectionTimeline.Outcome.CANCELLED)
         pendingTiming = null
         homeIdle = true
@@ -4490,14 +4571,19 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun markShown(event: ConnectionTimeline.Event) {
         val epoch = sink?.readyMainStreamEpoch() ?: return
         controller?.mainStreamTiming?.viewEvent(epoch, event)
+        if (!reconnectScheduled && controller?.connectionAttempt?.endedAs == ConnectionTimeline.Outcome.DISPLAYED) {
+            firstLossNs = null
+        }
     }
 
     /** Opens the timing record of a newly requested connection; whatever was still pending is replaced. */
     private fun beginConnectionTiming(trigger: ConnectionTimeline.Trigger, replacingController: Boolean = false) {
         // A request that arrives while a connection is already in flight does not start another one.
         if (controller != null && !replacingController) return
+        if (trigger != ConnectionTimeline.Trigger.RETRY_AFTER_LOSS) cancelReconnect()
         pendingTiming?.end(ConnectionTimeline.Outcome.SUPERSEDED)
         pendingTiming = newConnectionTiming(trigger).also { attempt ->
+            firstLossNs?.let(attempt::recordLossStart)
             if (trigger == ConnectionTimeline.Trigger.AUTO_START || trigger == ConnectionTimeline.Trigger.LAUNCH_INTENT) {
                 val boot = intent?.getLongExtra(EXTRA_BOOT_RECEIVED_NS, 0L)?.takeIf { it > 0L }
                 intent?.removeExtra(EXTRA_BOOT_RECEIVED_NS)
@@ -4673,7 +4759,7 @@ class CarPlayHostActivity : ComponentActivity() {
         pendingTiming = null
         homeIdle = true
         handshakeResetInProgress = true
-        reconnectScheduled = false
+        cancelReconnect()
         mainHandler.removeCallbacks(applyDisplaySize)
         val oldController = controller
         val oldSink = sink
@@ -4725,6 +4811,7 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         updateFpsOverlay()
         restartGeneration += 1
+        cancelReconnect()
         controller?.connectionAttempt?.end(ConnectionTimeline.Outcome.SHUTDOWN)
         pendingTiming?.end(ConnectionTimeline.Outcome.SHUTDOWN)
         pendingTiming = null

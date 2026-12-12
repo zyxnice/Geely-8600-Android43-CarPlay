@@ -2,7 +2,7 @@
 
 ## 安装与维护入口
 
-- 2026-12-12 正式版 [1.2.0.59](docs/RELEASE-59-20261212.md) 对应原包 59 / `1.2.26-AUDIO`，源码 `a0827f6`，版本脚本 `scripts/geely-audio-59.init.gradle`。已有相同哈希的 59 不重装。最近装车为 54，55 至 59 未装车。模拟器数据不能替代实车音画和稳定性验收。
+- 2026-12-12 正式版 [1.2.0.59](docs/RELEASE-59-20261212.md) 对应原包 59 / `1.2.26-AUDIO`，源码 `a0827f6`，版本脚本 `scripts/geely-audio-59.init.gradle`。已有相同哈希的 59 不重装。59 已从 54 保留数据升级，车主试车通过，55 至 58 未单独装车。抖音声音偏晚仍有反馈，冷启动重连待核实。
 - 车主安装读 [AI-INSTALL](docs/AI-INSTALL.md)，更新读 [AI-UPDATE](docs/AI-UPDATE.md)，诊断读 [AI-TROUBLESHOOTING](docs/AI-TROUBLESHOOTING.md)。先核对停车、授权、设备和认证。已有 54 可在同签前提下保留数据直升 59。禁止因安装而清数据、删原车应用或自动改热点。
 - 安装包入口统一维护在 [下载与校验](docs/DOWNLOADS.md)。发布前读[发布流程](docs/RELEASING.md)。正式版、预发布和最近实装单独记录，禁止依据 GitHub Latest 将车上高版本降级。临时 OSS 链接只在下载页维护。
 - 统一使用 `主版本.次版本.修订号.构建号`。新构建只改 [mobile/geely-version.txt](mobile/geely-version.txt)，第四段即递增的 `versionCode`。用[发布流程](docs/RELEASING.md)区分源码开发版本和 GitHub 正式版。旧脚本仅在对应历史提交使用。59 的原标签 `v1.2.0`、附件和内部版本名不改。

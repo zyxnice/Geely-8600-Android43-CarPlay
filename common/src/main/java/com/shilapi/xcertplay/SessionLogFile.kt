@@ -9,7 +9,9 @@ internal class SessionLogFile(
     /** Test seam for a storage that refuses to rename; production always uses [File.renameTo]. */
     private val rename: (File, File) -> Boolean = { from, to -> from.renameTo(to) },
 ) : Closeable {
-    private val lock = Any()
+    // Different Activity instances can still write the same log after a handoff.
+    // Serialise reset/rotate/append across handles, including the rename-to-truncate interval.
+    private val lock = pathLock(file.absoluteFile)
     private var closed = false
     fun reset(header: String) = synchronized(lock) {
         if (!com.shilapi.xcertplay.compat.RuntimeDiagnostics.enabled()) return@synchronized
@@ -59,6 +61,13 @@ internal class SessionLogFile(
 
     override fun close() = synchronized(lock) { closed = true }
     companion object {
+        private val locks = java.util.WeakHashMap<File, java.lang.ref.WeakReference<File>>()
+
+        // Every live handle retains the actual key. The map alone retains neither the key nor the lock.
+        private fun pathLock(path: File): File = synchronized(locks) {
+            locks[path]?.get() ?: path.also { locks[it] = java.lang.ref.WeakReference(it) }
+        }
+
         const val MAX_BYTES = 512 * 1024L
         private val ARCHIVE_NAMES = listOf("previous.log") + (2..7).map { "previous-$it.log" }
         val REPORT_NAMES = ARCHIVE_NAMES.reversed() + "diplay.log"

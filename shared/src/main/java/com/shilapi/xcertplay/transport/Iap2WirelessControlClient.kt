@@ -31,6 +31,7 @@ class Iap2WirelessControlClient(
         onReady: () -> Unit = {},
         onIncoming: (Iap2Frame) -> Unit = {},
         onStage: (Iap2WirelessControlStage) -> Unit = {},
+        onSent: (Iap2WirelessControlStage) -> Unit = {},
         onProgress: (String) -> Unit = {},
     ): Iap2WirelessControlResult {
         require(identification.wireless != null) {
@@ -141,15 +142,14 @@ class Iap2WirelessControlClient(
                                 "iap2 0x5703 ignored: maximum Wi-Fi configuration sends reached",
                             )
                         } else {
-                            send(accessoryWiFiConfiguration(endpoint), deadlineNanos)
-                            stage = later(
-                                stage,
-                                if (postTransport) {
-                                    Iap2WirelessControlStage.POST_TRANSPORT_WIFI_CONFIG_SENT
-                                } else {
-                                    Iap2WirelessControlStage.WIFI_CONFIG_SENT
-                                },
-                            )
+                            val sent = if (postTransport) {
+                                Iap2WirelessControlStage.POST_TRANSPORT_WIFI_CONFIG_SENT
+                            } else {
+                                Iap2WirelessControlStage.WIFI_CONFIG_SENT
+                            }
+                            stage = sendAndReport(stage, sent, onSent) {
+                                send(accessoryWiFiConfiguration(endpoint), deadlineNanos)
+                            }
                             onStage(stage)
                             wifiConfigurationsSent++
                             if (postTransport) {
@@ -163,8 +163,9 @@ class Iap2WirelessControlClient(
 
                     CARPLAY_AVAILABILITY -> {
                         onProgress("iap2 rx=0x4300 carplay-availability")
-                        send(carPlayStartSession(endpoint), deadlineNanos)
-                        stage = later(stage, Iap2WirelessControlStage.CARPLAY_START_SENT)
+                        stage = sendAndReport(stage, Iap2WirelessControlStage.CARPLAY_START_SENT, onSent) {
+                            send(carPlayStartSession(endpoint), deadlineNanos)
+                        }
                         onStage(stage)
                         carPlayStartSessionsSent++
                         onProgress("iap2 tx=0x4301 carplay-start-session")
@@ -196,11 +197,9 @@ class Iap2WirelessControlClient(
                                     "maximum Wi-Fi configuration sends reached",
                             )
                         } else {
-                            send(accessoryWiFiConfiguration(endpoint), deadlineNanos)
-                            stage = later(
-                                stage,
-                                Iap2WirelessControlStage.POST_TRANSPORT_WIFI_CONFIG_SENT,
-                            )
+                            stage = sendAndReport(stage, Iap2WirelessControlStage.POST_TRANSPORT_WIFI_CONFIG_SENT, onSent) {
+                                send(accessoryWiFiConfiguration(endpoint), deadlineNanos)
+                            }
                             onStage(stage)
                             wifiConfigurationsSent++
                             postTransportWiFiConfigurationsSent++
@@ -272,6 +271,18 @@ class Iap2WirelessControlClient(
                 publicKey = endpoint.publicKey,
                 sourceVersion = endpoint.sourceVersion,
             )
+
+        /** A successful write is an event even when it does not advance the UI's high-water mark. */
+        internal inline fun sendAndReport(
+            current: Iap2WirelessControlStage,
+            sent: Iap2WirelessControlStage,
+            onSent: (Iap2WirelessControlStage) -> Unit,
+            send: () -> Unit,
+        ): Iap2WirelessControlStage {
+            send()
+            onSent(sent)
+            return later(current, sent)
+        }
 
         private fun later(
             current: Iap2WirelessControlStage,

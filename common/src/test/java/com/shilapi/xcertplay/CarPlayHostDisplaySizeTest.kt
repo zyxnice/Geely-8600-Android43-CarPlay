@@ -373,4 +373,21 @@ class CarPlayHostDisplaySizeTest {
     private fun setField(name: String, value: Any?) {
         activity.javaClass.getDeclaredField(name).apply { isAccessible = true }.set(activity, value)
     }
+
+    @Test fun onlyTheTwoKnownHomeSizesOnAFullHdWidthPanelCanSkipInitialDebounce() {
+        val display = shadowOf(activity.windowManager.defaultDisplay)
+        display.setRealWidth(1920)
+        display.setRealHeight(720)
+        setField("hideTopBar", true)
+        setField("hideBottomBar", true)
+        val accepts = activity.javaClass.getDeclaredMethod("isFactoryStartupCanvas", sizeClass)
+            .apply { isAccessible = true }
+        fun fast(w: Int, h: Int) = accepts.invoke(activity, size(w, h)) as Boolean
+        assertTrue(fast(1920, 590))
+        assertTrue(fast(1920, 720))
+        assertFalse(fast(700, 590))
+        assertFalse(fast(1920, 400))
+        display.setRealHeight(1080)
+        assertFalse(fast(1920, 720))
+    }
 }

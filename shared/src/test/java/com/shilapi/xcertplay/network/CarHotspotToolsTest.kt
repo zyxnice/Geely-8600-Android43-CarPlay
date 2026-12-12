@@ -242,4 +242,16 @@ class CarHotspotToolsTest {
             return acceptRequest
         }
     }
+
+    @Test fun onlyFactoryStartupChecksEarlyAndStillConfirmsEnabled() {
+        for (early in listOf(false, true)) {
+            val access = FakeWifiAccess(configuration(), states = listOf(11, 12, 13))
+            var now = 0L
+            val result = CarHotspotTools.start(access, 2000, 500, { now += it },
+                nowMillis = { now }, earlyFactoryChecks = early)
+            assertTrue(result.isEnabled())
+            assertEquals(1, access.enableRequests)
+            assertEquals(if (early) 250L else 1000L, now)
+        }
+    }
 }

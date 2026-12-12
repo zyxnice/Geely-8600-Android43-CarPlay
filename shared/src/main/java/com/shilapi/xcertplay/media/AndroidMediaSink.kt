@@ -320,6 +320,18 @@ internal class AudioFocusCoordinator(
 }
 
 /**
+ * Observes the main screen stream by epoch: every setup and every end of a main stream is a new epoch of
+ * the sink, and a picture is reported for the epoch whose decoder rendered it, once, and only while that
+ * epoch is still the current one. For timing; implementations must not block.
+ */
+interface MainStreamObserver {
+    /** A main stream was set up as [epoch]. Called on the thread that set it up, before its pictures. */
+    fun onMainStreamBegin(epoch: Int)
+    /** The first picture of [epoch] was released to the surface. Called on a decoder thread. */
+    fun onMainFirstPicture(epoch: Int, submittedNs: Long)
+}
+
+/**
  * Android rendering backend for the CarPlay media engine. Video frames are
  * decoded with MediaCodec onto a Surface; audio streams are decoded to PCM and
  * played through AudioTrack. Each audio stream keeps its own track and usage so
@@ -404,19 +416,30 @@ class AndroidMediaSink(
     /** Retarget the readiness listener (e.g. when a new Activity adopts a running session). */
     fun setMainVideoReadyListener(listener: (() -> Unit)?) { mainVideoReadyListener = listener }
 
-    private fun bumpMainStreamEpoch() {
-        synchronized(mainReadyLock) { mainStreamEpoch++ }
-    }
+    @Volatile private var mainStreamObserver: MainStreamObserver? = null
+
+    /** Timing only. Belongs to the connection, not to an Activity: an adopting Activity leaves it alone. */
+    fun setMainStreamObserver(observer: MainStreamObserver?) { mainStreamObserver = observer }
+
+    /** The current main stream's epoch once it has rendered a picture, else null. Same test as [mainVideoReady]. */
+    fun readyMainStreamEpoch(): Int? = synchronized(mainReadyLock) { mainStreamEpoch.takeIf { mainReadyEpoch == it } }
+
+    private fun bumpMainStreamEpoch(): Int = synchronized(mainReadyLock) { ++mainStreamEpoch }
 
     /** Called from a main decoder on each real picture render, carrying the epoch current when that
      * decoder was created. Every main stream setup/end bumps the sink epoch AND drops the old decoder
      * (see [onScreenStreamActive]); a render whose epoch no longer matches the sink epoch is from a
      * superseded decoder and is rejected, so only the current stream's own render marks it ready, once. */
     private fun notifyMainPictureRendered(epoch: Int) {
-        val fire = synchronized(mainReadyLock) {
-            if (epoch == mainStreamEpoch && mainReadyEpoch != epoch) { mainReadyEpoch = epoch; true } else false
+        val submittedNs = synchronized(mainReadyLock) {
+            if (epoch != mainStreamEpoch || mainReadyEpoch == epoch) return
+            // Capture before publishing readiness. A view callback may run before the observer below.
+            val now = System.nanoTime()
+            mainReadyEpoch = epoch
+            now
         }
-        if (fire) mainVideoReadyListener?.invoke()
+        mainStreamObserver?.onMainFirstPicture(epoch, submittedNs)
+        mainVideoReadyListener?.invoke()
     }
     private val surfaces = ConcurrentHashMap<Int, Surface>()
     private val videoDecoders = ConcurrentHashMap<Int, VideoDecoder>()
@@ -550,8 +573,12 @@ class AndroidMediaSink(
         // decoder so the replacement stream's fresh config rebuilds a decoder bound to the new epoch;
         // the old decoder's late output is then rejected by notifyMainPictureRendered.
         if (type == MAIN_SCREEN_STREAM_TYPE) {
-            bumpMainStreamEpoch()
-            if (active) videoDecoders.remove(type)?.close()
+            val epoch = bumpMainStreamEpoch()
+            if (active) {
+                videoDecoders.remove(type)?.close()
+                // On the caller's thread (the session that set the stream up), before any of its pictures.
+                mainStreamObserver?.onMainStreamBegin(epoch)
+            }
         }
         if (!active) {
             videoRecoveryHandlers.remove(type)

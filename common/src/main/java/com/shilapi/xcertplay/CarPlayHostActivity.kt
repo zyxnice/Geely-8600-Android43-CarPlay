@@ -71,12 +71,14 @@ import com.shilapi.xcertplay.location.AndroidCarPlayLocationProvider
 import com.shilapi.xcertplay.media.AndroidMediaSink
 import com.shilapi.xcertplay.media.CarPlayTouchMapper
 import com.shilapi.xcertplay.media.CarPlayVideoLayout
+import com.shilapi.xcertplay.media.MainStreamObserver
 import com.shilapi.xcertplay.network.CarPlayVpnService
 import com.shilapi.xcertplay.compat.GeelyVpnConsentRecovery
 import com.shilapi.xcertplay.orchestration.CarPlayController
 import com.shilapi.xcertplay.orchestration.CarPlayRuntimeConfig
 import com.shilapi.xcertplay.orchestration.CarPlayStatus
 import com.shilapi.xcertplay.orchestration.CarPlayTransport
+import com.shilapi.xcertplay.orchestration.ConnectionTimeline
 import com.shilapi.xcertplay.orchestration.ManualHotspotBand
 import com.shilapi.xcertplay.orchestration.ManualHotspotSecurity
 import com.shilapi.xcertplay.orchestration.MfiTarget
@@ -202,6 +204,7 @@ class CarPlayHostActivity : ComponentActivity() {
         manualHotspotChannel = manualHotspotChannel,
         manualHotspotSecurity = manualHotspotSecurity,
         locationReportingEnabled = locationReportingEnabled,
+        anwLegacyConnectPolling = geelyBluetoothEnabled && anwLegacyConnectPolling(),
     )
 
     private val vpnConsent =
@@ -428,6 +431,10 @@ class CarPlayHostActivity : ComponentActivity() {
     private var handshakeResetInProgress = false
     private var startAfterHandshakeReset = false
     private var restartGeneration = 0
+    // The timing record of a connection that was requested but has no controller yet (main thread only).
+    private var pendingTiming: ConnectionTimeline.Attempt? = null
+    private var hostCreatedNs = 0L
+    private var homeBuiltNs = 0L
     private var reconnectScheduled = false
     private var sessionLog: SessionLogFile? = null
     private var gestureSequenceActive = false
@@ -513,6 +520,8 @@ class CarPlayHostActivity : ComponentActivity() {
         override fun onSurfaceTextureUpdated(texture: SurfaceTexture) {
             if (!RuntimeDiagnostics.enabled() || currentSurfaceTexture !== texture ||
                 SCREEN_TYPE_MAIN !in activeScreenStreamTypes || sink?.mainVideoReady() != true) return
+            // Every frame comes through here: mark() returns at once after the first one. No file I/O.
+            markShown(ConnectionTimeline.Event.TEXTURE_FIRST_UPDATE)
             textureUpdateStats.update(restartGeneration, sink?.mainScreenSubmittedFrameCount() ?: return)?.let {
                 Log.i(TAG, it)
                 AsyncDiagnosticLog.append(sessionLog, it)
@@ -521,6 +530,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        hostCreatedNs = System.nanoTime()
         super.onCreate(savedInstanceState)
         startupAutoConnectConsumed = savedInstanceState?.getBoolean(STATE_STARTUP_AUTO_CONNECT_CONSUMED) ?: false
         NavigationWidgetUpdater.attach(applicationContext)
@@ -547,6 +557,7 @@ class CarPlayHostActivity : ComponentActivity() {
         loadPersistedSettings()
         locationPermissionAvailable = hasFineLocationPermission()
         setContentView(buildContentView())
+        homeBuiltNs = System.nanoTime()
         applyFullscreenMode()
         onBackPressedDispatcher.addCallback(
             this,
@@ -599,6 +610,7 @@ class CarPlayHostActivity : ComponentActivity() {
         } else {
             startupAutoConnectConsumed = true
             intent.removeExtra(EXTRA_BOOT_AUTO_CONNECT)
+            beginConnectionTiming(ConnectionTimeline.Trigger.LAUNCH_INTENT)
             if (microphonePermissionResolved) requestStartupPrerequisites()
             else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -617,7 +629,7 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         appendLog("Startup auto-connect: saved ${if (wirelessEnabled) "Wi-Fi" else "USB"} transport")
-        startConnection(wirelessEnabled)
+        startConnection(wirelessEnabled, ConnectionTimeline.Trigger.AUTO_START)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -1191,6 +1203,8 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        pendingTiming?.end(ConnectionTimeline.Outcome.SHUTDOWN)
+        pendingTiming = null
         // Only a Host that is really closing ends the forensics generation (not a configuration change).
         if (isFinishing && !isChangingConfigurations) runCatching { com.shilapi.xcertplay.forensics.ForensicsRuntime.stop() }
         homePhonePicker.dispose()
@@ -1228,7 +1242,8 @@ class CarPlayHostActivity : ComponentActivity() {
         currentSurface = null
         currentSurfaceTexture = null
         sessionLog?.append("Activity destroyed")
-        sessionLog?.close()
+        // Closed by the timing writer, behind the timing lines still queued for this log; no wait here.
+        ConnectionTimingLog.release(sessionLog)
         sessionLog = null
         super.onDestroy()
     }
@@ -1363,7 +1378,12 @@ class CarPlayHostActivity : ComponentActivity() {
         val retry = diPlayButton(getString(R.string.diplay_retry_connection)) {
             retryingConnection = true
             updateConnectionTitle()
-            if (controller == null) maybeStartCarPlay() else restartCarPlay("User requested connection retry")
+            if (controller == null) {
+                beginConnectionTiming(ConnectionTimeline.Trigger.USER_RETRY)
+                maybeStartCarPlay()
+            } else {
+                restartCarPlay("User requested connection retry", ConnectionTimeline.Trigger.USER_RETRY)
+            }
         }
         connectionRetryButton = retry
         val stop = diPlayButton(getString(R.string.diplay_cancel_wait)) {
@@ -3923,6 +3943,10 @@ class CarPlayHostActivity : ComponentActivity() {
         if (CarPlayBackgroundSession.hasSession() && !CarPlayBackgroundSession.isOwner(this)) return
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress || controller != null) return
         val controllerGeneration = restartGeneration
+        // A request made through a path that did not announce itself still gets a record, from here.
+        val timing = pendingTiming?.takeIf { it.isOpen }
+            ?: newConnectionTiming(ConnectionTimeline.Trigger.UNSPECIFIED)
+        pendingTiming = null
         val projectionSize = projectionStartupSize(size)
         val prepared = try {
             createRuntimeConfig() to createAirPlayConfig(projectionSize).copy(
@@ -3932,6 +3956,7 @@ class CarPlayHostActivity : ComponentActivity() {
             val failed = CarPlayStatus.Failed(error.message ?: "Invalid saved connection settings")
             renderConnectionStatus(failed, statusTitle(failed))
             appendLog("Connection settings validation failed: ${error.javaClass.simpleName}")
+            timing.end(ConnectionTimeline.Outcome.FAILED, "settings_validation")
             appendLog(statusTitle(failed))
             return
         }
@@ -4007,8 +4032,10 @@ class CarPlayHostActivity : ComponentActivity() {
             onWirelessDisconnect = if (wirelessEnabled) {
                 { event -> WirelessDisconnectReport.enqueue(appContext, event, renderer.mainScreenSubmittedFrameCount()) }
             } else null,
+            connectionTiming = timing,
         )
         controller = next
+        observeMainStream(renderer, next)
         CarPlayMediaKeys.attach(this, next)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && airPlayConfig.videoInCar) CarPlayVideo.attach(this, next)
         val display = CarPlaySessionDisplay(airPlayConfig.main.widthPixels, airPlayConfig.main.heightPixels,
@@ -4032,6 +4059,7 @@ class CarPlayHostActivity : ComponentActivity() {
             next.start()
         } catch (error: RuntimeException) {
             appendLog("Connection could not start: ${error.javaClass.simpleName}")
+            timing.end(ConnectionTimeline.Outcome.FAILED, error.javaClass.simpleName)
             shutdown(false, "foreground service could not start")
             setConnectionStage(getString(R.string.could_not_start_carplay_return_to_diplay_and_check_app_per))
         }
@@ -4088,6 +4116,18 @@ class CarPlayHostActivity : ComponentActivity() {
         return !newestOnlyRequested
     }
 
+    /**
+     * The vendor Bluetooth backend (off unless chosen in settings) asks for the link state every quarter
+     * second for the first two seconds of a connection. A marker file restores the earlier pace of one
+     * second throughout, so the two can be compared with the same package. Read once per connection.
+     */
+    private fun anwLegacyConnectPolling(): Boolean {
+        val everySecondRequested = File(filesDir, ANW_CONNECT_POLL_EVERY_SECOND_MARKER).isFile ||
+            runCatching { getExternalFilesDir(null)?.let { File(it, ANW_CONNECT_POLL_EVERY_SECOND_MARKER).isFile } }.getOrNull() == true
+        if (everySecondRequested) Log.i(TAG, "Vendor Bluetooth link state is asked once a second (comparison marker present)")
+        return everySecondRequested
+    }
+
     private fun audioCaptureDirectory(): File? {
         if (!RuntimeDiagnostics.enabled()) return null
 
@@ -4116,8 +4156,16 @@ class CarPlayHostActivity : ComponentActivity() {
             return
         }
         pendingDisplaySize = size
-        mainHandler.postDelayed(applyDisplaySize, DISPLAY_CHANGE_DEBOUNCE_MILLIS)
+        // The H53 home and projection share one 1920x720 canvas. Keep the normal debounce for
+        // camera windows, rotations, existing sessions and any unrecognised geometry.
+        val initialFactorySize = activeDisplaySize == null && sessionDisplay == null &&
+            controller == null && usesGeelyFactoryHotspot() && isFactoryStartupCanvas(size)
+        mainHandler.postDelayed(applyDisplaySize, if (initialFactorySize) 0L else DISPLAY_CHANGE_DEBOUNCE_MILLIS)
     }
+
+    private fun isFactoryStartupCanvas(size: DisplaySize): Boolean =
+        size.width == 1920 && (size.height == 590 || size.height == 720) &&
+            projectionStartupSize(size) == DisplaySize(1920, 720)
 
     private fun applyDisplaySize(size: DisplaySize) {
         val display = sessionDisplay
@@ -4125,6 +4173,7 @@ class CarPlayHostActivity : ComponentActivity() {
         if (shuttingDown.get() || (size == activeDisplaySize && !layoutChanged)) return
         val previous = activeDisplaySize
         activeDisplaySize = size
+        pendingTiming?.mark(ConnectionTimeline.Event.DISPLAY_SIZE_READY)
         recordDetectedMaximum(size)
         updateResolutionMenu()
         if (previous == null) {
@@ -4147,6 +4196,7 @@ class CarPlayHostActivity : ComponentActivity() {
         } else {
             restartCarPlay(
                 "Display changed ${previous.width}x${previous.height} -> ${size.width}x${size.height}",
+                ConnectionTimeline.Trigger.DISPLAY_CHANGE,
             )
         }
     }
@@ -4267,16 +4317,22 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     /** Full-stack fallback when an AirPlay-only reconnect is unavailable. */
-    private fun restartCarPlay(reason: String) {
+    private fun restartCarPlay(reason: String) = restartCarPlay(reason, ConnectionTimeline.Trigger.RETRY_AFTER_LOSS)
+
+    private fun restartCarPlay(reason: String, trigger: ConnectionTimeline.Trigger) {
         if (!CarPlayBackgroundSession.isOwner(this)) return
         if (shuttingDown.get() || menuOpen || handshakeResetInProgress) return
         val size = activeDisplaySize ?: return
+        // The record of the connection being torn down ends here (unless it already ended: shown, failed).
+        controller?.connectionAttempt?.end(ConnectionTimeline.Outcome.RESTARTED)
+        // The generation moves first: the new record is the next controller's and is opened with its number.
+        val generation = ++restartGeneration
+        beginConnectionTiming(trigger, replacingController = true)
         appendLog(reason)
         activeScreenStreamTypes.clear()
         retryingConnection = true
         setConnectionStage(getString(R.string.getting_carplay_ready))
         Log.i(TAG, "$reason; rebuilding stack at ${size.width}x${size.height}")
-        val generation = ++restartGeneration
         handshakeResetInProgress = true
         val oldController = controller
         val oldSink = sink
@@ -4301,6 +4357,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     if (!completed) {
                         // Keep the restart gate closed: the previous USB owner may still be alive.
                         appendLog("Previous connection teardown is incomplete; reconnect paused")
+                        pendingTiming?.end(ConnectionTimeline.Outcome.FAILED, "teardown_incomplete")
                         CarPlayBackgroundSession.blockClose(closing)
                         return@runOnUiThread
                     }
@@ -4336,7 +4393,9 @@ class CarPlayHostActivity : ComponentActivity() {
     /** "打开连接" from the idle home: start the connection IN-PLACE (no new Activity). The right card then
      * runs the existing connect/unlock/failure/retry states and reveals full-screen only on a real MAIN
      * frame (ADR-0015 / ADR-0014). For wireless without a selected phone, open the real picker first. */
-    private fun startConnection(wireless: Boolean) {
+    private fun startConnection(wireless: Boolean) = startConnection(wireless, ConnectionTimeline.Trigger.USER)
+
+    private fun startConnection(wireless: Boolean, trigger: ConnectionTimeline.Trigger) {
         if (CarPlayBackgroundSession.isStopping() || handshakeResetInProgress || shuttingDown.get()) return
         startupAutoConnectConsumed = true
         AirPlayPersistence.saveWirelessEnabled(this, wireless)
@@ -4347,6 +4406,7 @@ class CarPlayHostActivity : ComponentActivity() {
             homePhonePicker.open(connectAfterSelection = true)
             return
         }
+        beginConnectionTiming(trigger)
         homeIdle = false
         userHoldingHome = false
         retryingConnection = false
@@ -4378,6 +4438,8 @@ class CarPlayHostActivity : ComponentActivity() {
     /** Return to the persistent idle home IN-PLACE (no new Activity) after cancel/disconnect. The session
      * is already stopped by the caller; reset the transient connecting state and re-render the home. */
     private fun showHostHome() {
+        pendingTiming?.end(ConnectionTimeline.Outcome.CANCELLED)
+        pendingTiming = null
         homeIdle = true
         userHoldingHome = false
         retryingConnection = false
@@ -4405,6 +4467,49 @@ class CarPlayHostActivity : ComponentActivity() {
         CarPlayBackgroundSession.pendingClose() == null && activityResumed && !homeIdle && !menuOpen && settingsPageSession == null &&
             !homePhonePicker.visible && connectingView?.overlayOpen != true && !userHoldingHome &&
             sink?.mainVideoReady() == true
+
+    /**
+     * Stream and first-picture times go to the record that owns the stream: the controller's own retry
+     * replaces the record, not the sink. Set once per sink and holds nothing of this Activity, so an
+     * Activity that adopts the running session leaves it as it is.
+     */
+    private fun observeMainStream(renderer: AndroidMediaSink, owner: CarPlayController) {
+        val streams = owner.mainStreamTiming
+        renderer.setMainStreamObserver(object : MainStreamObserver {
+            override fun onMainStreamBegin(epoch: Int) = streams.streamBegan(epoch)
+            // On the decoder's thread, at the release of the picture; the reveal is a later UI-thread step.
+            override fun onMainFirstPicture(epoch: Int, submittedNs: Long) = streams.firstPicture(epoch, submittedNs)
+        })
+    }
+
+    /**
+     * The record of the connection whose picture the sink has now: the owner of the sink's current main
+     * stream, once that stream has rendered. Not the controller's current record, which its own retry
+     * replaces while the previous stream is still being drawn.
+     */
+    private fun markShown(event: ConnectionTimeline.Event) {
+        val epoch = sink?.readyMainStreamEpoch() ?: return
+        controller?.mainStreamTiming?.viewEvent(epoch, event)
+    }
+
+    /** Opens the timing record of a newly requested connection; whatever was still pending is replaced. */
+    private fun beginConnectionTiming(trigger: ConnectionTimeline.Trigger, replacingController: Boolean = false) {
+        // A request that arrives while a connection is already in flight does not start another one.
+        if (controller != null && !replacingController) return
+        pendingTiming?.end(ConnectionTimeline.Outcome.SUPERSEDED)
+        pendingTiming = newConnectionTiming(trigger).also { attempt ->
+            if (trigger == ConnectionTimeline.Trigger.AUTO_START || trigger == ConnectionTimeline.Trigger.LAUNCH_INTENT) {
+                val boot = intent?.getLongExtra(EXTRA_BOOT_RECEIVED_NS, 0L)?.takeIf { it > 0L }
+                intent?.removeExtra(EXTRA_BOOT_RECEIVED_NS)
+                attempt.recordStartup(boot, hostCreatedNs, homeBuiltNs)
+            }
+            if (activeDisplaySize != null) attempt.mark(ConnectionTimeline.Event.DISPLAY_SIZE_READY)
+        }
+    }
+
+    private fun newConnectionTiming(trigger: ConnectionTimeline.Trigger): ConnectionTimeline.Attempt =
+        ConnectionTimingLog.timeline.begin(trigger, if (wirelessEnabled) "wifi" else "usb", restartGeneration,
+            controller?.connectionAttempt?.id)
 
     /** Selection changes reconnect only after the user requested a connection/switch, never on browsing. */
     private fun onHomePhoneSelected(connectAfterSelection: Boolean) {
@@ -4563,6 +4668,9 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun stopSessionInPlace(completion: (Boolean) -> Unit) {
         if (CarPlayBackgroundSession.pendingClose() != null) { completion(false); return }
         val generation = ++restartGeneration
+        controller?.connectionAttempt?.end(ConnectionTimeline.Outcome.CANCELLED)
+        pendingTiming?.end(ConnectionTimeline.Outcome.CANCELLED)
+        pendingTiming = null
         homeIdle = true
         handshakeResetInProgress = true
         reconnectScheduled = false
@@ -4617,6 +4725,9 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         updateFpsOverlay()
         restartGeneration += 1
+        controller?.connectionAttempt?.end(ConnectionTimeline.Outcome.SHUTDOWN)
+        pendingTiming?.end(ConnectionTimeline.Outcome.SHUTDOWN)
+        pendingTiming = null
         mainHandler.removeCallbacks(applyDisplaySize)
         val oldController = controller
         val oldSink = sink
@@ -5209,7 +5320,12 @@ class CarPlayHostActivity : ComponentActivity() {
                 add(DiPlayConnectionView.Action(R.string.diplay_retry_connection,
                     if (recovery == null) DiPlayButtonStyle.PRIMARY else DiPlayButtonStyle.NORMAL, DiPlayGlyph.RETRY) {
                     retryingConnection = true
-                    if (controller == null) maybeStartCarPlay() else restartCarPlay("User requested connection retry")
+                    if (controller == null) {
+                        beginConnectionTiming(ConnectionTimeline.Trigger.USER_RETRY)
+                        maybeStartCarPlay()
+                    } else {
+                        restartCarPlay("User requested connection retry", ConnectionTimeline.Trigger.USER_RETRY)
+                    }
                 })
                 add(cancel)
                 // Open the real home phone picker (works even when transport is unchanged).
@@ -5296,6 +5412,11 @@ class CarPlayHostActivity : ComponentActivity() {
         connectionPanel?.visibility = if (!useWaitingPanel && !videoActive) View.VISIBLE else View.GONE
         connectionLogPanel?.visibility = if (wide) View.VISIBLE else View.GONE
         connectionCompactReportButton?.visibility = if (wide) View.GONE else View.VISIBLE
+        // After the home panels were set hidden, not before: the moment the view state changed. The frame
+        // that no longer draws them comes later and is not observed here. Repeats cost nothing.
+        if (videoActive && connectionPanel?.visibility != View.VISIBLE && usbWaitingPanel?.visibility != View.VISIBLE) {
+            markShown(ConnectionTimeline.Event.REVEALED)
+        }
         if (connectionWasVisible && connectionPanel?.visibility != View.VISIBLE &&
             usbWaitingPanel?.visibility != View.VISIBLE) {
             Log.i("DiPlayUsbTiming", "event=main_connection_panel_hidden " +
@@ -5465,6 +5586,7 @@ class CarPlayHostActivity : ComponentActivity() {
             )
         }
         sessionLog = activeLog
+        ConnectionTimingLog.attach(activeLog)
     }
 
     private fun refreshLogView(nowMillis: Long) {
@@ -5636,6 +5758,7 @@ class CarPlayHostActivity : ComponentActivity() {
         const val AUDIO_CAPTURE_DIRECTORY = "audio-captures"
         const val AUDIO_RAW_HEAD_FEEDBACK_MARKER = "audio-raw-head-feedback.enabled"
         const val VIDEO_NEWEST_OUTPUT_ONLY_MARKER = "video-newest-output-only.enabled"
+        const val ANW_CONNECT_POLL_EVERY_SECOND_MARKER = "anw-connect-poll-1s.enabled"
         const val PROTOCOL_TRACE_PREFIX = "TRACE "
         const val THREE_FINGER_COUNT = 3
         const val THREE_FINGER_SWIPE_DISTANCE_DP = 72

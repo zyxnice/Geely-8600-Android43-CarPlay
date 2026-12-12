@@ -29,10 +29,13 @@ data class AirPlayDeviceInfo(
 
 /** Session lifecycle and command callbacks for the driver/UI layer. */
 interface AirPlaySessionListener {
+    fun onControlSocketAccepted() {}
     fun onSessionActive(session: AirPlaySession) {}
     fun onSessionEnded(session: AirPlaySession) {}
     fun onDisconnectObserved(session: AirPlaySession?, evidence: AirPlayDisconnectEvidence) {}
     fun onVideoFrameRendered(session: AirPlaySession) {}
+    /** The first request parsed on this control connection, before it is handled. Once per session. */
+    fun onFirstControlRequest(session: AirPlaySession) {}
     fun onTransportError(message: String) {}
     fun onDeviceInfo(session: AirPlaySession, info: AirPlayDeviceInfo) {}
     fun onHostUiRequested(session: AirPlaySession) {}
@@ -101,6 +104,8 @@ class AirPlaySession(
     private val eventThreads = CopyOnWriteArrayList<Thread>()
     /** Forensic stage probe for this control connection; null when the forensics runtime is not installed. */
     @Volatile private var forensicProbe: ControlSessionProbe? = null
+    // Read and written on the control thread only.
+    private var firstControlRequestReported = false
 
     val host: String = socket.inetAddress?.hostAddress ?: ""
     val localAddress: InetAddress? = socket.localAddress
@@ -414,6 +419,11 @@ class AirPlaySession(
                 accumulated = parsed.rest
                 probe?.parsed(parsed.messages.size, accumulated.size, if (activeCipher != null) encBuf.size else 0)
                 for (request in parsed.messages) {
+                    if (!firstControlRequestReported) {
+                        firstControlRequestReported = true
+                        // Timing only; a failing observer must not disturb the control loop.
+                        runCatching { listener.onFirstControlRequest(this) }
+                    }
                     val cseq = request.headers["cseq"] ?: "-"
                     val path = request.path.lowercase()
                     val showInDebugOverlay =

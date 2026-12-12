@@ -1,0 +1,17 @@
+// 56 / 1.2.23-PARALLEL: H53 wireless preparation, connection evidence and ANW pacing.
+// Stage B, diagnostics on, without embedded authentication assets.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(56)
+                        out.versionName.set('1.2.23-PARALLEL')
+                    }
+                }
+            }
+        }
+    }
+}

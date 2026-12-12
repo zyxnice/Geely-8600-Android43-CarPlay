@@ -16,8 +16,83 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 data class AnwPairedDevice(val address: String, val name: String)
 
+/**
+ * How long [AnwBluetoothBackend.connect] waits between two link-state queries. The vendor service has no
+ * "connected" callback, so a link that comes up between two queries is only noticed by the next one.
+ * Each pause starts after the previous reply, so queries never overlap whatever the service's latency.
+ * How the pace is kept against a slow service is [AnwConnectPacer]'s business.
+ */
+enum class AnwConnectPolling(val label: String, private val earlyPauseMillis: Long) {
+    /** The original pace: a link is noticed up to one second late. */
+    EVERY_SECOND("1000ms", 1000),
+    /**
+     * A quarter second for the first two seconds after the request, then the original second. At most six
+     * more queries per connection attempt than [EVERY_SECOND]; the 15-second limit is the same.
+     */
+    EARLY_QUARTER_SECONDS("250ms-first-2s", 250);
+
+    internal fun pauseMillis(sinceRequestMillis: Long): Long =
+        if (sinceRequestMillis < EARLY_WINDOW_MILLIS) earlyPauseMillis else 1000
+
+    private companion object {
+        const val EARLY_WINDOW_MILLIS = 2000L
+    }
+}
+
+/**
+ * Decides the pause after each link-state reply of one connection attempt.
+ *
+ * The queries of [AnwConnectPolling.EVERY_SECOND] (one second after the previous such reply) are always
+ * used as targets; the early pace adds queries between them. Pausing a quarter second after
+ * every reply instead would push those queries later by the service's latency each time, so a link could
+ * be noticed later than at the original pace, or not at all before the 15-second limit.
+ *
+ * An early query is added only if, taking as long as the reply just received, it would be answered
+ * before the next original query is due: a slow service gets no extra load and no back-to-back calls.
+ * If an extra reply overruns, recover its drift over later pauses, keeping at least 250ms between regular polls.
+ */
+internal class AnwConnectPacer(private val polling: AnwConnectPolling, private val requestedNanos: Long) {
+    private var originalDueNanos = requestedNanos
+    private var repliedQueryWasOriginal = true
+    private var driftNanos = 0L
+    private var extrasLeft = 6
+
+    fun pauseMillisAfterReply(queryStartedNanos: Long, repliedNanos: Long): Long {
+        if (repliedQueryWasOriginal) {
+            val adjustment = minOf(driftNanos, TimeUnit.MILLISECONDS.toNanos(750))
+            originalDueNanos = repliedNanos + TimeUnit.SECONDS.toNanos(1) - adjustment
+            driftNanos -= adjustment
+        } else {
+            // Only recover delay introduced by our extra query, never compress the legacy mode.
+            driftNanos += maxOf(0L, repliedNanos - originalDueNanos)
+        }
+        // Rounded up so that the query after this pause is never ahead of the original one it stands for.
+        val untilOriginalMillis = TimeUnit.NANOSECONDS.toMillis(maxOf(0L, originalDueNanos - repliedNanos) + 999_999)
+        val earlyMillis = polling.pauseMillis(TimeUnit.NANOSECONDS.toMillis(repliedNanos - requestedNanos))
+        val lastReplyMillis = TimeUnit.NANOSECONDS.toMillis(maxOf(0L, repliedNanos - queryStartedNanos) + 999_999)
+        repliedQueryWasOriginal = extrasLeft == 0 || earlyMillis + lastReplyMillis >= untilOriginalMillis
+        if (!repliedQueryWasOriginal) extrasLeft--
+        return if (repliedQueryWasOriginal) untilOriginalMillis else earlyMillis
+    }
+}
+
+/** The time source of [AnwBluetoothBackend.connect]'s confirmation wait; tests replace it to make service latency exact. */
+internal interface AnwConnectClock {
+    fun nanoTime(): Long
+    fun sleep(millis: Long)
+
+    object Real : AnwConnectClock {
+        override fun nanoTime(): Long = System.nanoTime()
+        override fun sleep(millis: Long) = Thread.sleep(millis)
+    }
+}
+
 /** Experimental H52.105 ANW transport. Never enables/disables the vehicle radio. */
-class AnwBluetoothBackend internal constructor(context: Context, private val suppliedBinder: IBinder?) {
+class AnwBluetoothBackend internal constructor(
+    context: Context,
+    private val suppliedBinder: IBinder?,
+    private val connectClock: AnwConnectClock = AnwConnectClock.Real,
+) {
     constructor(context: Context) : this(context, null)
     private val context = context.applicationContext
 
@@ -33,7 +108,13 @@ class AnwBluetoothBackend internal constructor(context: Context, private val sup
         address
     }
 
-    fun connect(address: String, uuid: UUID, onTrace: (String) -> Unit = {}, cancelled: () -> Boolean = { false }): BlockingDuplexByteStream {
+    fun connect(
+        address: String,
+        uuid: UUID,
+        onTrace: (String) -> Unit = {},
+        polling: AnwConnectPolling = AnwConnectPolling.EARLY_QUARTER_SECONDS,
+        cancelled: () -> Boolean = { false },
+    ): BlockingDuplexByteStream {
         val binding = Binding()
         val stopped = AtomicBoolean()
         val ownedIndex = java.util.concurrent.atomic.AtomicInteger(-1)
@@ -132,8 +213,11 @@ class AnwBluetoothBackend internal constructor(context: Context, private val sup
                 receiveReady = true
             }
             if (stopped.get()) throw IOException("H52 ANW connection cancelled")
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
-            while (!stopped.get() && !cancelled() && System.nanoTime() < deadline) {
+            val requested = connectClock.nanoTime()
+            val deadline = requested + TimeUnit.SECONDS.toNanos(15)
+            val pacer = AnwConnectPacer(polling, requested)
+            while (!stopped.get() && !cancelled() && connectClock.nanoTime() < deadline) {
+                val queryStarted = connectClock.nanoTime()
                 val state = rpc.deviceState(ownedIndex.get())
                 onTrace("H52 ANW connect observation index=${ownedIndex.get()} result=${state.result} state=${state.state} addressPresent=${!state.address.isNullOrBlank()} addressMatches=${state.address.equals(address, ignoreCase = true)}")
                 if (state.result == 1 && state.state == 1 && state.address.equals(address, ignoreCase = true)) {
@@ -157,7 +241,7 @@ class AnwBluetoothBackend internal constructor(context: Context, private val sup
                     }, "diplay-anw-link-state").apply { isDaemon = true; start() }
                     return stream
                 }
-                Thread.sleep(1000)
+                connectClock.sleep(pacer.pauseMillisAfterReply(queryStarted, connectClock.nanoTime()))
             }
             throw IOException("H52 ANW connection not confirmed before timeout or cancellation")
         } catch (error: Throwable) {

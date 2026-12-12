@@ -65,6 +65,8 @@ class CarPlayRuntimeConfig(
     val locationReportingEnabled: Boolean = false,
     /** H53 Wi-Fi trial reads the saved AP configuration from firmware at connection time. */
     val useGeelyFactoryHotspot: Boolean = false,
+    /** Comparison only: the vendor Bluetooth backend asks for the link state once a second from the start. */
+    val anwLegacyConnectPolling: Boolean = false,
 ) {
     init {
         require(iphoneDevices.all { it.vendorId == APPLE_VENDOR_ID }) {

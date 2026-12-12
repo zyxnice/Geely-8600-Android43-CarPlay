@@ -1,0 +1,20 @@
+// 55 / 1.2.22-CONNECTTIME: connection timing and ANW startup polling candidate.
+// Time to MAIN submission, TextureView update and reveal is recorded separately.
+// ANW polls at 250 ms during its first two seconds, then at the original 1 s pace;
+// standard RFCOMM is unchanged. Host measurements do not establish vehicle savings.
+// Build on Windows with stage B, diagnostics enabled and no authentication assets.
+gradle.beforeProject { project ->
+    if (project.path == ':mobile') {
+        project.plugins.withId('com.android.application') {
+            def ac = project.extensions.findByName('androidComponents')
+            if (ac != null) {
+                ac.onVariants(ac.selector().withBuildType('geelyUsb')) { variant ->
+                    variant.outputs.each { out ->
+                        out.versionCode.set(55)
+                        out.versionName.set('1.2.22-CONNECTTIME')
+                    }
+                }
+            }
+        }
+    }
+}

@@ -28,6 +28,16 @@
 
 两个版本的签名证书 SHA-256 均为 `f2ea4c3ab5186fc4aa783c8f09c5a52a32f9fda8c4537283ca8d495e3f6c6d79`。证书摘要用于确认签名者，文件摘要用于区分具体 APK。两款公开包都不含独立 CarPlay 认证材料。已有认证和配对请保留应用数据，首次安装先确认认证方式。
 
+<a id="test-61"></a>
+
+## 1.2.1.61 车测包 · 待实车验证
+
+仅供指定测试。正式版和最近实装仍为 1.2.0.59。请勿根据主分支构建号自动升级或降级。
+
+- [临时下载 APK](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-v1.2.1.61-20261212-ce83ef65c5d3.apk) · [构建源码 cb49b9d](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/commit/cb49b9d8ebf24d4ee5c8808af6a0a53676e42abf) · [车测清单](TESTING.md#test-61)
+- 版本名 `1.2.1.61`，版本码 `61`，4,774,443 字节。包名与签名证书均与 59 一致，支持保留数据覆盖升级。
+- APK SHA-256 为 `ce83ef65c5d3225000fd9035389a92d177812561cc4080087caf5e11dcf6995e`。2026 年 12 月 12 日匿名完整下载校验通过。
+
 <a id="archive"></a>
 
 ## 历史版本

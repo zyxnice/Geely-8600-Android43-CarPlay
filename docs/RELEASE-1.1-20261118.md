@@ -1,5 +1,7 @@
 # DiPlay 8600 · 1.1
 
+> 本文保留该版本发布时的下载与验证记录。安装当前正式版请前往[下载与校验](DOWNLOADS.md)，已安装较高版本时请勿自动降级。
+
 发布日期：2026-11-18。标签：`v1.1.0`。
 
 [GitHub Release](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.1.0) · [SHA256SUMS](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.1.0/SHA256SUMS.txt)

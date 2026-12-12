@@ -34,7 +34,8 @@ $hash = (Get-FileHash -LiteralPath $apk.FullName -Algorithm SHA256).Hash.ToLower
 2. 上传 APK 和校验清单，核对两个附件的名称、字节数和摘要。使用下方模板写清范围。按[GitHub 发布说明](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)设置预发布标记。通过 API 创建测试版时显式指定 `prerelease=true`、`make_latest=false`。
 3. 发布后从公开链接匿名完整下载两个附件，核对清单、文件名、大小、SHA-256 和签名。核对标签实际提交和 [Latest](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/latest) 指向。验证失败先停止切换下载入口，保留原有可用链接。
 4. 核验通过后更新[下载页](DOWNLOADS.md)和对应版本说明，再同步首页、更新日志、AI 指南、安装、构建和车测清单。只有现场证据有变化时才更新[实车记录](GEELY-8600-STATUS.md)。保留历史标签，修订成品使用新版本和新标签。
-5. 已有 OSS 链接迁移时，按完整 SHA-256 比对同一文件。源文件失效且无匹配的公开附件时，标注核查日期和状态，不把其他版本挂在原下载名下。历史证据与原文件按原授权范围保留。
+5. 正式版发布后，检查 GitHub 仓库右侧的 About 简介、首页、Latest 和 AI 安装链接是否指向同一版本。简介独立于 Git 提交，取得授权后单独更新，并从公开页面复核。若复用早期版本名，列出新旧版本码以便区分。同步仍在使用的离线指南和文件清单。
+6. 已有 OSS 链接迁移时，按完整 SHA-256 比对同一文件。源文件失效且无匹配的公开附件时，标注核查日期和状态，不把其他版本挂在原下载名下。历史证据与原文件按原授权范围保留。
 
 ## 发布说明模板
 

@@ -14,6 +14,8 @@
 
 产物为 `mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`。核对版本、API 18、四个 DEX035、v1/v2 签名、玻璃资产及原生库。已分发的 [59 成品](RELEASE-59-20261212.md) 与 54、58 证书相同。其他环境重建的包需另行验签及计算哈希。声学效果和连接回归另见[测试清单](TESTING.md)。
 
+> 下列 58 及更早的版本保留各自的构建参数和当时的实装记录。复现 1.2 正式版请使用上方 59 的构建命令，核对版本脚本、版本码和签名。
+
 ## 58 / 1.2.25-GLASS
 
 在 57 主线上构建，使用原签名和 Stage B、开启诊断。当前构建进程不设置 `DIPLAY_AUTH_ASSETS_DIR`。测试包供已配置认证的车机保留数据覆盖安装。
@@ -103,7 +105,7 @@
 
 预算配置仍是`files/forensics/config.properties`（default256MiB，hard3,000,000,000B，free floor>=512MiB）。API18报告/audio新增长使用同一Store且不驱逐旧证据；旧超限/未知扫描如实拒绝，关闭不确认保留旧代。API29 MediaStore/SAF不在本次硬保证内，详见[ADR-0016](adr/ADR-0016-unattended-forensics.md)。
 
-## 当前测试版 49 / 1.2.16-STOCK5G（2026-12-08）
+## 历史测试版 49 / 1.2.16-STOCK5G（2026-12-08）
 
 49 的版本身份由 `scripts/geely-stock-hotspot-49.init.gradle` 固定。不带这个脚本的默认变体，或者用下文 43/45 的脚本，构建出来的都不是 49。在 Windows 仓库根目录执行：
 
@@ -121,9 +123,7 @@ python3 scripts/h53-stock-fiveghz/test_app_state_flow.py -v
 python3 scripts/h53-stock-fiveghz/test_app_legacy_platform.py -v
 ```
 
-最近交付的 APK SHA-256 为 `4d2de0e4767bd21c40bcac43d71c9cea8dcefa516fec582749e83a3a44a47338`，6,616,668 字节。构建结果取决于机器、签名输入和工具链，不保证在任意环境下重建出相同的 SHA。49 已装车，原生页面读取 5GHz 状态正常，但 CarPlay 重连没有通过，见[完整版本记录](CHANGES-20261208.md)。
-
-下面各节是旧版本的构建记录，保留各自当时的身份；其中的“当前”指的是写成那天，不覆盖本节。
+49 的 APK SHA-256 为 `4d2de0e4767bd21c40bcac43d71c9cea8dcefa516fec582749e83a3a44a47338`，6,616,668 字节。构建结果取决于机器、签名输入和工具链，不保证在任意环境下重建出相同的 SHA。49 已装车，原生页面读取 5GHz 状态正常，但 CarPlay 重连没有通过，见[完整版本记录](CHANGES-20261208.md)。
 
 ## 43 / 1.2.11-INPLACE 已验收界面版本
 
@@ -150,7 +150,7 @@ python3 scripts/h53-stock-fiveghz/test_app_legacy_platform.py -v
 
 输出为 `mobile/build/outputs/apk/geelyUsb/mobile-geelyUsb.apk`，车机应用名为 `DiPlay 1.2 USB修复测试`，versionName 为 `1.2.4-USB-TEST`，versionCode 为 `36`，可覆盖同签名的32～35。此包不含认证资产，需覆盖安装并保留已有认证数据。该变体裁剪常规日志和三个未使用的 Bouncy Castle Picnic 数据文件，保留最近 500 条 Wi-Fi 断连记录。
 
-36的行为与装车边界见[导航共存与SDP候选](NONDUCK-SDP-20261127.md)。已构建上传，但车机ADB离线，尚未安装；当前实车仍为35。
+36 的行为与装车记录见[导航共存与 SDP 候选](NONDUCK-SDP-20261127.md)。当时已构建并上传 36，因 ADB 离线未安装，车上仍为 35。
 
 应用侧 USB 候选的行为与实车限制见 [USB 修复说明](USB-APP-CHARGE-GUARD-20261126.md)。使用 `scripts/verify-geely-usb-charge-apk.py APK --baseline 已安装1.2.apk --report 校验结果.json` 检查版本、同签名升级、API18、独立 helper DEX035、用户态 NCM、原生媒体库一致、无认证/固件载荷及主 APK 日志裁剪。此前的 1.2 / 32 和 `verify-geely-usb-apk.ps1` 中旧 USB1/USB3 命名规则均按历史产物保留。
 
@@ -198,7 +198,7 @@ main 合入 `milestone/usb-smooth-userspace-ncm-20261108`，保留已归档的�
 挂起Binder保持单飞；取消无法撤销已发出的ioctl，最终校验到按名称操作仍有有限竞态。
 
 源码 `3c6cc29` 已构建为独立认证包 `c0628c96dede` 并实车覆盖安装，用户随后确认验证后无明显大问题；
-安装身份与验收范围见[当前版本记录](USB-HOST-CDP-ACCEPTANCE-20261108.md)。应用代码保持该实测提交，main 后续只补文档。
+当时的安装身份与验收范围见 [USB A 基线记录](USB-HOST-CDP-ACCEPTANCE-20261108.md)。该次实测后仅补充了说明文档。
 这不改变历史实车包 `4c21a50c057a` 的身份和验证范围。
 原安装包记录及下载保持在[11月8日里程碑](USB-SMOOTHNESS-MILESTONE-20261108.md)，
 新代码的本地证据和未覆盖项见[整合记录](aegis/work/2026-11-08-smooth-usb-integration/20-checkpoint.md)，
@@ -206,7 +206,7 @@ main 合入 `milestone/usb-smooth-userspace-ncm-20261108`，保留已归档的�
 
 ## 普通构建、认证资产与交付核对
 
-使用仓库内 Gradle wrapper；以下命令在 Windows PowerShell 仓库根目录执行：
+下列命令用于普通构建。它没有加载 [59 的版本脚本](../scripts/geely-audio-59.init.gradle)，不会生成 1.2 正式版的版本标识。在 Windows PowerShell 中进入仓库根目录后执行。
 
 ```powershell
 .\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:assembleGeelyUsb

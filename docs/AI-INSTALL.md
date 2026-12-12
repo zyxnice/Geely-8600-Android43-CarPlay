@@ -46,7 +46,7 @@ adb -s SERIAL shell cat /proc/sys/kernel/random/boot_id
 
 ## 3. 选包并校验
 
-**当前正式版 [v1.2.0](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0) 对应 59 / `1.2.26-AUDIO`。** 先对照[下载与校验](DOWNLOADS.md)和本车实际版本。原 59 与正式附件的 SHA-256 相同，已装同一文件就跳过重装。仅巡检时不安装。指定历史版本时使用其发布记录和校验值，不自动降级。
+**当前正式版 [v1.2.0](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0) 对应 59 / `1.2.26-AUDIO`。** 先对照[下载与校验](DOWNLOADS.md)和本车实际版本。旧包也曾使用 `1.2` 作为版本名，版本码为 32。以实际 `versionCode` 和文件哈希判定。原 59 与正式附件的 SHA-256 相同，已装同一文件就跳过重装。仅巡检时不安装。指定历史版本时使用其发布记录和校验值，不自动降级。
 
 截至 2026-12-12，项目最近装车的是 54，55 至 59 尚未装车。升级前告知车主实际验证范围并确认认证条件。
 

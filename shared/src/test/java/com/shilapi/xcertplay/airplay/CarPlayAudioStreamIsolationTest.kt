@@ -192,7 +192,8 @@ class CarPlayAudioStreamIsolationTest {
             assertEquals(3072L, feedbackEntry()["sampleTime"])
             val firstRead = System.nanoTime()
             position = AudioPlaybackPosition(5120L, 1024L, firstRead, "music-test")
-            assertEquals(5120L, feedbackEntry()["sampleTime"])
+            val first = feedbackEntry()
+            assertEquals(5120L, first["sampleTime"])
             val diagnostic = feedbackDiagnostics.last()
             assertTrue(diagnostic.startsWith("AAC: stream=music-test event=feedback_timing "))
             assertTrue(diagnostic.contains("latestReceivedRtpSample=3072 rxAheadOfFeedbackMs=-42"))
@@ -200,6 +201,9 @@ class CarPlayAudioStreamIsolationTest {
             val paused = feedbackEntry()
             assertEquals(5120L, paused["sampleTime"])
             assertEquals(firstRead + 1_000_000_000L, paused["timestampRawNs"])
+            // Serialization can run late. One second between head samples must also be one NTP second.
+            assertEquals(java.math.BigInteger.ONE.shiftLeft(32),
+                (paused["timestamp"] as java.math.BigInteger) - (first["timestamp"] as java.math.BigInteger))
             // The sink reports the audible position and how far it trails the head; the phone gets the
             // former, the diagnostic line records both and the origin of the figure.
             position = AudioPlaybackPosition(9216L, 9920L, firstRead + 2_000_000_000L, "music-test", 4800, "platform:100ms")

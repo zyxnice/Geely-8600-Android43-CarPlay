@@ -4,6 +4,40 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AacDecodeDiagnosticsTest {
+    @Test fun startupObservationsAreRelativeToFirstReceiveAndEmittedOnce() {
+        var now = 1_000_000_000L
+        val stats = AacDecodeDiagnostics { now }
+        stats.accessUnit(10, now)
+        now += 300_000_000L
+        stats.onPlayRequest(24960)
+        stats.onTrackWrite(24959, now)
+        assertNull(stats.observeStartup(0, 7552, 7680))
+        now += 10_000_000L
+        stats.onTrackWrite(24960, now)
+        assertNull(stats.observeStartup(512, 7552, 7680))
+        now += 160_000_000L
+        assertNull(stats.observeStartup(8000, 7552, 7680))
+        now += 160_000_000L
+        assertNull(stats.observeStartup(16000, 7552, 7680))
+        now += 100_000_000L
+        stats.accessUnit(10, now)
+        val line = stats.observeStartup(18000, 7552, 7680)!!
+        assertTrue(line, line.contains("nextBurstMs=730 playRequestMs=300 capacityWrittenMs=310"))
+        assertTrue(line, line.contains("firstHeadMs=310 musicHeadMs=470 outputThresholdSeenMs=630"))
+        assertNull(stats.observeStartup(18000, 7552, 7680))
+    }
+
+    @Test fun noHeadStillReportsOnceWithUnknownTimes() {
+        var now = 1_000_000_000L
+        val stats = AacDecodeDiagnostics { now }
+        stats.accessUnit(10, now)
+        stats.onPlayRequest(-1)
+        now += 2_000_000_000L
+        val line = stats.observeStartup(0, 0, 7680)!!
+        assertTrue(line, line.contains("capacityWrittenMs=-1 firstHeadMs=-1 musicHeadMs=-1 outputThresholdSeenMs=-1"))
+        assertNull(stats.observeStartup(5000, 0, 7680))
+    }
+
     @Test fun optimizedInspectionCountsEverySignedSampleExactlyAcrossBuffers() {
         val stats = AacDecodeDiagnostics { 10_000_000L }
         // All S16LE values, including -32768 and zero, through the actual diagnostic loop.

@@ -2,6 +2,13 @@
 
 在目标车机上停车后按[安装说明](INSTALL.md)准备。各版本已完成的项目见[当前状态](GEELY-8600-STATUS.md)。
 
+## 59 无线音乐、音画与连接
+
+1. 停车后用同一 iPhone、同一音量和默认 300 ms 设置。先记录原版，再测 59。用带声相机同时录下手机画面和喇叭提示音。以同一段带同步标记的本地视频比较手机外放、无线 CarPlay，条件允许再测 USB。取声波起点减标记出现时刻，减掉本机外放对照值。每种至少三次独立起播，分开报告首拍、后续中位数和波动。抖音另取同一片段对照。
+2. 覆盖切歌、连续切视频、暂停恢复、短提示、通话和导航插播。至少连续听歌 10 分钟，同时拖动地图，检查漏首音、重音、停顿及断音。记录中途停顿发生时是否有切流、主动暂停或来电。不要把正常曲终和网络耗尽混为一类。
+3. 按进程、stream 和 audioStream 关联 track_plan、track_play、startup_head、window、feedback_timing 及 control_packet。查看实际 startupPrefixFrames、首次播放头推进、越过输出修正量、maxRxGapMs、inputUnavailable、dropped、writeErrors 和 rebuffers。缺少系统欠载计数的 API 18 仍需听测。宣告格式或手机时钟未确认时，不用宣告差值计算物理延迟。
+4. 冷启动、热点已开和断开重连各测多轮，按进程、attempt 和 gen 对照 CONNECTION_TIMING 的 displayed totalMs、lossToDisplayMs、queueToWriteUs 和失败次数。54 的会话激活与 59 的出画口径不同，跨版需要统一外部录像计时。验证下方 58 的玻璃界面、触控和 USB 回归。
+
 ## 58 玻璃材质和连接回归
 
 1. 保留认证、已选手机和设置覆盖安装。记录简洁模式原值，关闭后检查玻璃模式。分别观察首次打开、同版重开、投屏返回，区分 1920×590 和 1920×720，按进程和每次环境加载分组。不要为了取样清空应用数据。

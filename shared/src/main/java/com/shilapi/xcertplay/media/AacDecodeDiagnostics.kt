@@ -43,6 +43,15 @@ internal class AacDecodeDiagnostics(
     private var outputGapMaxNs = 0L
     private var firstReceiveNs = 0L
     private var firstPcmNs = 0L
+    private var previousReceiveNs = 0L
+    private var nextBurstNs = 0L
+    private var firstPlayNs = 0L
+    private var firstHeadNs = 0L
+    private var firstFullWriteNs = 0L
+    private var firstMusicHeadNs = 0L
+    private var firstOutputNs = 0L
+    private var capacityFrames = 0
+    private var startupReported = false
     private var pcmInspectTotalNs = 0L
     private var pcmInspectMaxNs = 0L
     private var pcmInspectCalls = 0L
@@ -57,6 +66,12 @@ internal class AacDecodeDiagnostics(
         auMax = maxOf(auMax, bytes)
         if (bytes <= 8) tinyUnits++ // A small AAC access unit can be valid silence, not corruption.
         if (firstReceiveNs == 0L && receivedNs > 0) firstReceiveNs = receivedNs
+        if (!startupReported && receivedNs > 0) {
+            if (previousReceiveNs > 0 && nextBurstNs == 0L && receivedNs - previousReceiveNs >= 120_000_000L) {
+                nextBurstNs = receivedNs
+            }
+            previousReceiveNs = receivedNs
+        }
         if (receivedNs > 0) queueAgeMaxUs = maxOf(queueAgeMaxUs, (nowNs() - receivedNs).coerceAtLeast(0) / 1000)
     }
 
@@ -126,6 +141,34 @@ internal class AacDecodeDiagnostics(
         pcmInspectCalls++
         pcmInspectTotalNs += inspectNs
         pcmInspectMaxNs = maxOf(pcmInspectMaxNs, inspectNs)
+    }
+
+    fun onPlayRequest(measuredFrames: Int) {
+        if (firstPlayNs != 0L) return
+        capacityFrames = measuredFrames
+        firstPlayNs = nowNs()
+    }
+
+    fun onTrackWrite(totalFrames: Long, atNs: Long) {
+        if (capacityFrames > 0 && firstFullWriteNs == 0L && totalFrames >= capacityFrames) {
+            firstFullWriteNs = atNs
+        }
+    }
+
+    // Reuse the worker's existing head read. These are observation times, not speaker timestamps.
+    fun observeStartup(head: Int, prefixFrames: Int, latencyFrames: Int): String? {
+        if (startupReported || firstPlayNs == 0L) return null
+        val now = nowNs()
+        if (head > 0 && firstHeadNs == 0L) firstHeadNs = now
+        if (head > prefixFrames && firstMusicHeadNs == 0L) firstMusicHeadNs = now
+        if (head > prefixFrames + latencyFrames && firstOutputNs == 0L) firstOutputNs = now
+        if ((firstOutputNs == 0L || nextBurstNs == 0L) && now - firstPlayNs < 2_000_000_000L) return null
+        startupReported = true
+        fun ms(at: Long) = if (firstReceiveNs == 0L || at == 0L) -1L else (at - firstReceiveNs) / 1_000_000L
+        return "event=startup_head prefixFrames=$prefixFrames nextBurstMs=${ms(nextBurstNs)} " +
+            "playRequestMs=${ms(firstPlayNs)} capacityWrittenMs=${ms(firstFullWriteNs)} " +
+            "firstHeadMs=${ms(firstHeadNs)} musicHeadMs=${ms(firstMusicHeadNs)} " +
+            "outputThresholdSeenMs=${ms(firstOutputNs)} outputLatencyFrames=$latencyFrames"
     }
 
     fun startupTiming(): String {

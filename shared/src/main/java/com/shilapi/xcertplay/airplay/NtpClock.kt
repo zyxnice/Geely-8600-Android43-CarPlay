@@ -66,6 +66,11 @@ class NtpClock : Closeable {
         ntpFromNanos(System.nanoTime() + clockOffsetNs)
     }
 
+    /** Convert the playback sample's monotonic instant, even if building the reply was delayed. */
+    internal fun syncedNtpAt(sampledAtNs: Long): BigInteger = synchronized(clockLock) {
+        ntpFromNanos(sampledAtNs + clockOffsetNs)
+    }
+
     override fun close() {
         running.set(false)
         synchronized(socketLock) {

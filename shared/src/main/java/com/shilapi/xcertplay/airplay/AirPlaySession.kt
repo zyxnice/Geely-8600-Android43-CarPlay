@@ -130,6 +130,7 @@ class AirPlaySession(
     @Volatile private var videoPlaybackEnabled = false
 
     fun syncedNtp(): BigInteger = ntp.syncedNtp()
+    internal fun syncedNtpAt(sampledAtNs: Long): BigInteger = ntp.syncedNtpAt(sampledAtNs)
 
     /** Whether the timing port has matched the phone's clock yet, and the mapping it uses. */
     internal fun phoneClock(): com.shilapi.xcertplay.forensics.PhoneClockSnapshot = ntp.forensicSnapshot()

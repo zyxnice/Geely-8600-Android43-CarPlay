@@ -1372,6 +1372,9 @@ private class AudioRenderer(
     private var playbackStarted = false
     private var prebufferBytes = 0
     private var startThresholdBytes = 0
+    private var aacStartup: H53AacStartup? = null
+    private var startupPrefixFrames = 0
+    private var initialTrackFrames = -1
     private var fadeApplied = false
     private var droppedPacketsLogged = false
     private var firstAacPayloadLogged = false
@@ -1472,7 +1475,7 @@ private class AudioRenderer(
             }
         }
         if (!started || !queue.offer(AudioPacket(rtp, sample,
-                if (aacDiagnostics != null) System.nanoTime() else 0L))) {
+                if (h53WirelessAac) System.nanoTime() else 0L))) {
             if (started) packetsDropped.incrementAndGet()
             if (started && !droppedPacketsLogged) {
                 droppedPacketsLogged = true
@@ -1630,17 +1633,24 @@ private class AudioRenderer(
         }
         track = built
         val measuredFrames = if (h53WirelessAac) trackFrames(built) else -1
+        initialTrackFrames = measuredFrames
         measureOutputPath(built)
         val capacityBytes = (measuredFrames.takeIf { it > 0 && it <= Int.MAX_VALUE / frameBytes }?.times(frameBytes)
             ?: PortableAudio.bufferSizeInFrames(built).takeIf { it > 0 }?.times(frameBytes)
             ?: PortableAudio.bufferSizeBytes(built)).coerceAtLeast(minBuffer)
         startThresholdBytes = MediaAudioBuffer.startBytesFor(plan.startBytes, capacityBytes, PREBUFFER_WRITE_CHUNK_BYTES)
+        if (h53WirelessAac) {
+            aacStartup = H53AacStartup.create(h53WirelessAac, Build.VERSION.SDK_INT,
+                mappedChannel == AudioChannel.MEDIA, format.sampleRate, mediaBufferMillis,
+                measuredFrames, startThresholdBytes)
+        }
         reportAac { "event=track_plan configuredMs=$mediaBufferMillis " +
             "minMs=${minBuffer * 1000L / bytesPerSecond} capacityMs=${capacityBytes * 1000L / bytesPerSecond} " +
             "startMs=${startThresholdBytes * 1000L / bytesPerSecond} " +
             "requestedCapacityMs=${plan.trackBufferBytes * 1000L / bytesPerSecond} " +
             "requestedTrackBytes=${plan.trackBufferBytes} measuredTrackFrames=$measuredFrames " +
             "capacityKnown=${measuredFrames > 0} thresholdBytes=$startThresholdBytes rate=${format.sampleRate} " +
+            "gapPrime=${aacStartup != null} " +
             "outputLatencyFrames=${outputLatency.frames} outputLatency=${outputLatency.note}" }
         if (h53WirelessAac) {
             report("Audio: wireless PCM buffer requestedTrackBytes=${plan.trackBufferBytes} " +
@@ -1806,6 +1816,7 @@ private class AudioRenderer(
             AudioCodecKind.AAC_LC -> {
                 if (h53WirelessAac) {
                     val length = rtp.size - 12
+                    aacStartup?.received(packet.receivedNs)
                     aacDiagnostics?.accessUnit(length.coerceAtLeast(0), packet.receivedNs)
                     if (length > 0) {
                         if (RuntimeDiagnostics.enabled() && (!firstAacPayloadLogged)) {
@@ -1880,8 +1891,16 @@ private class AudioRenderer(
         }
         aacDiagnostics?.phase = "dequeue_input"
         val waitStarted = if (aacDiagnostics != null) System.nanoTime() else 0L
-        val index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
+        var index = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
         aacDiagnostics?.inputDequeued(index, System.nanoTime() - waitStarted)
+        if (index < 0 && h53WirelessAac) {
+            // A ready output can pin an input slot. Return it and retry this unit once,
+            // without a second blocking wait or reordering the following access units.
+            drainCodec(codec)
+            if (!running) return
+            aacDiagnostics?.phase = "dequeue_input"
+            index = codec.dequeueInputBuffer(0)
+        }
         if (index < 0) {
             inputDropped++
             if (inputDropped == 1) {
@@ -1927,7 +1946,9 @@ private class AudioRenderer(
             codec.queueInputBuffer(index, 0, 0, 0, 0)
             inputDropped++
         }
-        drainCodec(codec)
+        // The worker drains immediately after handle(), including after a burst ends. A second
+        // empty native poll per unit is redundant on the H53 wireless path.
+        if (!h53WirelessAac) drainCodec(codec)
     }
 
     private fun drainCodec(codec: MediaCodec) {
@@ -2010,7 +2031,7 @@ private class AudioRenderer(
     }
 
     private fun writePcm(data: ByteArray, offset: Int = 0, length: Int = data.size, rtpSample: Long? = null) {
-        val track = track ?: return
+        if (track == null) return
         if (RuntimeDiagnostics.enabled() && (!firstPcmLogged && length > 0)) {
             firstPcmLogged = true
             val end = minOf(data.size, offset + minOf(length, 16))
@@ -2024,7 +2045,22 @@ private class AudioRenderer(
             applyFadeIn(data, offset, length)
             fadeApplied = true
         }
+        aacStartup?.let { startup ->
+            if (rtpSample != null && startup.hold(data, offset, length, rtpSample, monotonicNanos())) return
+            aacStartup = null
+            startup.drain(false, ::writeStartupBlock)
+        }
+        writeTrack(data, offset, length, rtpSample)
+    }
+
+    private fun writeStartupBlock(data: ByteArray, offset: Int, length: Int, rtpSample: Long?) {
+        writeTrack(data, offset, length, rtpSample, startup = true)
+    }
+
+    private fun writeTrack(data: ByteArray, offset: Int, length: Int, rtpSample: Long?, startup: Boolean = false) {
+        val track = track ?: return
         var written = 0
+        var retry = startup
         while (written < length && running) {
             val writeLength = if (playbackStarted) {
                 length - written
@@ -2037,17 +2073,22 @@ private class AudioRenderer(
             if (RuntimeDiagnostics.enabled()) {
                 maxWriteMs = maxOf(maxWriteMs, (System.nanoTime() - writeStarted) / 1_000_000L)
             }
-            if (count < 0) {
-                writeErrorsThisWindow++
-                lastWriteErrorCode = count
-                break
-            }
-            if (count == 0) {
-                zeroWritesThisWindow++
+            if (count <= 0) {
+                if (count < 0) {
+                    writeErrorsThisWindow++
+                    lastWriteErrorCode = count
+                } else {
+                    zeroWritesThisWindow++
+                }
+                if (retry) {
+                    retry = false
+                    continue
+                }
                 break
             }
             if (count < writeLength) partialWritesThisWindow++
             val framesWritten = count / frameBytes
+            if (startup && rtpSample == null) startupPrefixFrames += framesWritten
             val clock = playbackClock
             if (clock != null && rtpSample != null && framesWritten > 0) {
                 synchronized(clock) {
@@ -2061,6 +2102,7 @@ private class AudioRenderer(
             writtenFramesThisWindow += framesWritten
             bufferProgress.written(count)
             lastPcmWriteNs = System.nanoTime()
+            aacDiagnostics?.onTrackWrite(totalWrittenFrames, lastPcmWriteNs)
             if (!playbackStarted) {
                 prebufferBytes += count
                 if (prebufferBytes >= startThresholdBytes) {
@@ -2073,6 +2115,7 @@ private class AudioRenderer(
 
     private fun startPlayback(track: AudioTrack) {
         underrunsAtPlaybackStart = PortableAudio.underrunCount(track)
+        aacDiagnostics?.onPlayRequest(initialTrackFrames)
         track.play()
         playbackStarted = true
         reportAac {
@@ -2081,15 +2124,30 @@ private class AudioRenderer(
             rebufferStartedNs = null
             "event=track_play playState=${track.playState} prebufferBytes=$prebufferBytes " +
                 "thresholdBytes=$startThresholdBytes writtenFrames=$totalWrittenFrames rebuffers=$rebufferCount " +
+                "startupPrefixFrames=$startupPrefixFrames " +
                 "sampledAtNs=$now refillMs=$refillMs queue=${queue.size} " + aacDiagnostics?.startupTiming().orEmpty()
         }
     }
 
     private fun maintainPlaybackBuffer() {
         val track = track ?: return
+        aacStartup?.let { startup ->
+            if (!running || !queue.isEmpty()) return
+            val now = monotonicNanos()
+            val prime = startup.readyInGap(now, lastArrivalNs.get())
+            if (!prime && !startup.passThroughDue(now, BUFFER_TAIL_WAIT_NS)) return
+            aacStartup = null
+            startup.drain(prime, ::writeStartupBlock)
+            // The existing tail wait has already elapsed while this short clip was staged.
+            if (!prime && running && !playbackStarted && prebufferBytes > 0) startPlayback(track)
+        }
+        val observedHead = track.playbackHeadPosition
+        aacDiagnostics?.observeStartup(observedHead, startupPrefixFrames, outputLatency.frames)?.let { line ->
+            reportAac { line }
+        }
         if (bufferProgress.shouldRebuffer(mappedChannel == AudioChannel.MEDIA, playbackStarted,
                 PortableAudio.underrunCount(track) > underrunsAtPlaybackStart, queue.isEmpty(),
-                track.playbackHeadPosition, allowHeadOnly = h53WirelessAac)) {
+                observedHead, allowHeadOnly = h53WirelessAac)) {
             // The hardware buffer has actually drained. Pause without flushing or discarding PCM,
             // then use the configured start threshold again when music resumes.
             track.pause()

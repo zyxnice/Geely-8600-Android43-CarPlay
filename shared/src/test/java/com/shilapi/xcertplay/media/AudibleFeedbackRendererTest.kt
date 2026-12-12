@@ -29,12 +29,18 @@ import org.robolectric.shadows.ShadowAudioTrack
 class AudibleFeedbackRendererTest {
     @Implements(AudioTrack::class)
     class Track : ShadowAudioTrack() {
-        @Implementation override fun native_write_byte(data: ByteArray, offset: Int, size: Int, format: Int, blocking: Boolean): Int = size
+        @Implementation override fun native_write_byte(data: ByteArray, offset: Int, size: Int, format: Int, blocking: Boolean): Int {
+            val count = minOf(size, writes.pollFirst() ?: size)
+            if (count > 0) capture?.write(data, offset, count)
+            return count
+        }
         @Implementation override fun getPlaybackHeadPosition(): Int = head
         @Implementation override fun native_get_latency(): Int = totalLatencyMs
         /** The native track's current frame count; a rebuilt native track can report a larger one. */
         @Implementation fun getBufferSizeInFrames(): Int = capacityReads.removeFirstOrNull() ?: capacity
         companion object {
+            var capture: java.io.ByteArrayOutputStream? = null
+            val writes = java.util.ArrayDeque<Int>()
             @Volatile var head = 0
             @Volatile var totalLatencyMs = 0
             @Volatile var capacity = 24_960
@@ -49,7 +55,11 @@ class AudibleFeedbackRendererTest {
     private var opened: AudioTrack? = null
 
     @Before fun reset() { Track.head = 0; Track.totalLatencyMs = 0; Track.capacity = capacityFrames; Track.capacityReads.clear() }
-    @After fun release() { opened?.release() }
+    @After fun release() {
+        Track.capture = null
+        Track.writes.clear()
+        opened?.release()
+    }
 
     /** The time the renderer tells its clock when [heldTime] is set; otherwise it uses the real monotonic time. */
     @Volatile private var now = 5_000_000_000L
@@ -90,6 +100,40 @@ class AudibleFeedbackRendererTest {
     @Suppress("UNCHECKED_CAST")
     private fun position(renderer: Any): AudioPlaybackPosition? =
         (renderer.javaClass.getMethod("playbackPositionSource").invoke(renderer) as () -> AudioPlaybackPosition?).invoke()
+
+    @Test fun firstBurstCanStartTheH53MixerWithoutReportingPaddingAsMusic() {
+        val renderer = renderer(audible = true, totalLatencyMs = 680)
+        val type = renderer.javaClass
+        fun set(name: String, value: Any) = type.getDeclaredField(name).apply { isAccessible = true }.set(renderer, value)
+        set("playbackStarted", false)
+        set("startThresholdBytes", 57_600)
+        val startup = H53AacStartup.create(true, 18, true, rate, 300, capacityFrames, 57_600)!!
+        startup.received(now - 390_000_000L)
+        set("aacStartup", startup)
+        val bytes = java.io.ByteArrayOutputStream()
+        Track.capture = bytes
+        val music = ByteArray(22 * 1024 * 4) { (it % 127 + 1).toByte() }
+        val write = type.getDeclaredMethod("writePcm", ByteArray::class.java, Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType, java.lang.Long::class.java).apply { isAccessible = true }
+        repeat(22) { write.invoke(renderer, music, it * 4096, 4096, 1024L * (it + 1)) }
+        // A zero write in the prefix, then one failed write and a short write in the music.
+        Track.writes.addAll(listOf(0, 2048, 2048, 2048, 2048, 1536, -1, 512))
+        now += 260_000_000L
+        type.getDeclaredMethod("maintainPlaybackBuffer").apply { isAccessible = true }.invoke(renderer)
+        assertEquals("H53 mixer waits until the native track is full", capacityFrames * 4, bytes.size())
+        assertEquals(0, Track.writes.size)
+        val prefix = capacityFrames - music.size / 4
+        org.junit.Assert.assertArrayEquals(ByteArray(prefix * 4) + music, bytes.toByteArray())
+        assertEquals(AudioTrack.PLAYSTATE_PLAYING, opened!!.playState)
+        Track.head = prefix + 7680
+        assertNull(position(renderer))
+        Track.head += 48
+        assertEquals(1072L, position(renderer)!!.rtpSample)
+        write.invoke(renderer, music, 0, 4096, 23L * 1024)
+        assertEquals(capacityFrames * 4 + 4096, bytes.size())
+        Track.head = capacityFrames + 480
+        assertEquals(23L * 1024 + 480 - 7680, position(renderer)!!.rtpSample)
+    }
 
     @Test fun theRendererReportsTheAudibleSampleUsingThePlatformsFigureForItsTrack() {
         val renderer = renderer(audible = true, totalLatencyMs = 620) // the 520 ms buffer + 100 ms of output path

@@ -26,6 +26,9 @@ import org.robolectric.shadows.ShadowMediaCodec
 class WirelessAacCodecOwnershipTest {
     @Before fun reset() {
         events.clear()
+        inputWaits.clear()
+        retryAvailable = true
+        submittedPts = null
         infos.clear()
         available = true
         missing = false
@@ -74,6 +77,38 @@ class WirelessAacCodecOwnershipTest {
         assertEquals(listOf("release", "write"), events)
     }
 
+    @Test fun wirelessInputPressureReleasesOutputThenRetriesOnceWithOriginalTimestamp() {
+        feedUnderPressure(wifi = true)
+        assertEquals(listOf(10_000L, 0L), inputWaits)
+        assertEquals(listOf("release", "write", "submitted"), events)
+        assertEquals(123_456L, submittedPts)
+        assertEquals("the worker owns the next drain", 2, infos.size)
+    }
+
+    @Test fun persistentPressureIsBoundedAndUsbDoesNotRetry() {
+        retryAvailable = false
+        feedUnderPressure(wifi = true)
+        assertEquals(listOf(10_000L, 0L), inputWaits)
+        assertNull(submittedPts)
+        inputWaits.clear()
+        feedUnderPressure(wifi = false)
+        assertEquals(listOf(10_000L), inputWaits)
+        assertNull(submittedPts)
+    }
+
+    private fun feedUnderPressure(wifi: Boolean) {
+        val target = renderer(wifi)
+        val codec = MediaCodec.createDecoderByType("audio/mp4a-latm")
+        try {
+            target.javaClass.getDeclaredField("codec").apply { isAccessible = true }.set(target, codec)
+            target.javaClass.getDeclaredMethod("feedCodec", ByteArray::class.java, Long::class.javaPrimitiveType,
+                Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(target, ByteArray(32), 123_456L, 0, 32, true)
+        } finally {
+            codec.release()
+        }
+    }
+
     private fun renderer(wifi: Boolean): Any {
         val context = RuntimeEnvironment.getApplication()
         val report: (String) -> Unit = {}
@@ -109,6 +144,18 @@ class WirelessAacCodecOwnershipTest {
 
     @Implements(MediaCodec::class)
     class Codec : ShadowMediaCodec() {
+        @Implementation fun dequeueInputBuffer(timeoutUs: Long): Int {
+            inputWaits.add(timeoutUs)
+            return if (retryAvailable && "release" in events && timeoutUs == 0L) 0 else MediaCodec.INFO_TRY_AGAIN_LATER
+        }
+
+        @Implementation fun getInputBuffer(index: Int): ByteBuffer = ByteBuffer.allocate(128)
+
+        @Implementation fun queueInputBuffer(index: Int, offset: Int, size: Int, pts: Long, flags: Int) {
+            submittedPts = pts
+            events.add("submitted")
+        }
+
         @Implementation fun dequeueOutputBuffer(info: MediaCodec.BufferInfo, timeoutUs: Long): Int {
             infos.add(info)
             if (!available) return MediaCodec.INFO_TRY_AGAIN_LATER
@@ -138,6 +185,9 @@ class WirelessAacCodecOwnershipTest {
     }
 
     companion object {
+        private val inputWaits = ArrayList<Long>()
+        private var retryAvailable = true
+        private var submittedPts: Long? = null
         private val events = ArrayList<String>()
         private val infos = ArrayList<MediaCodec.BufferInfo>()
         private var available = true

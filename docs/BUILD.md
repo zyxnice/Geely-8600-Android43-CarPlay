@@ -2,6 +2,16 @@
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
+## 59 / 1.2.26-AUDIO
+
+使用 58 主线、Stage B 和原有签名，保留诊断。构建进程不设置 `DIPLAY_AUTH_ASSETS_DIR`，供已有认证的车机保留数据覆盖。Windows 复验时关闭 Kotlin 增量编译，避免旧缓存造成跨文件符号缺失。
+
+~~~powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:assembleGeelyUsb :mobile:assembleDebug :mobile:lintGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' '-Pkotlin.incremental=false' --no-configuration-cache --init-script scripts/geely-audio-59.init.gradle --console=plain
+~~~
+
+核对版本、API 18、v1/v2 签名与 54 和 58 一致、玻璃资产及原生库。声学效果和连接回归另见[测试清单](TESTING.md)。
+
 ## 58 / 1.2.25-GLASS
 
 在 57 主线上构建，使用原签名和 Stage B、开启诊断。当前构建进程不设置 `DIPLAY_AUTH_ASSETS_DIR`。测试包供已配置认证的车机保留数据覆盖安装。

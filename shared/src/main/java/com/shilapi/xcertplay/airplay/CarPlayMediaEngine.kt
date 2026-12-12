@@ -416,7 +416,8 @@ class CarPlayMediaEngine(
                     else -> legacySample
                 }
                 entry["streamConnectionID"] = unsignedPlistInteger(meta.connectionId ?: 0L)
-                entry["timestamp"] = session.syncedNtp()
+                // Even the initial awaiting_playback reply must use one instant for both clocks.
+                entry["timestamp"] = if (playbackPosition != null) session.syncedNtpAt(nowNs) else session.syncedNtp()
                 entry["timestampRawNs"] = nowNs
                 entry["sampleTime"] = sampleTime
                 if (diagnosticsEnabled && meta.type == 102 && meta.format.audioType == "media" &&

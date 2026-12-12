@@ -925,3 +925,137 @@ Windows 父任务已在 `67926c0` 上开始构建和验包；从该提交起产�
 ## Windows54交付（2026-12-10）
 
 固定源67926c0（产品7303ddb，测试73c8649）由Windows构建验包：1050+594项零失败、47跳过，startup13项0跳过，Lint0错误6警告；M5最终同1644项/40跳过。产品、正式测试和实际APK独审均完成。APK0368f045616d已上传OSS并匿名完整下载核SHA，源码已推送开发分支；M5文档头820cc4f及之后交付说明未改产品、测试或recipe。真实单机SocketListener QU对照约5.2秒→2.8秒不外推车上省时。现车仍52，54未装车，音画问题未修复。此前M5阶段的“未构建/未推送/待独审”保留其当时状态，以本节当前交付为准。身份和验证范围见[54发布记录](../../../RELEASE-54-20261210.md)。
+
+## 12 月 11 日：55，连接计时与 ANW 状态轮询（M5，主机取证）
+
+基线 M5 HEAD `820cc4f`，工作区干净。全部是主机上的结果；没有连接、安装或读取车机。
+
+### 现场唯一的一行说明了什么
+
+`18:23:16.530 CONNECTION_DIAGNOSTIC attempt=2 run=1 phase=WIRELESS controllerAgeMs=6049 stage=CarPlayStatus$WirelessActive previousStageObservedMs=3640`（54，pid 7733）。按代码读：第 2 个控制器创建后 6049 毫秒，主线程观察到 `WirelessActive`，距上一次状态观察 3640 毫秒。`WirelessActive` 是 iAP2 隧道就绪、蓝牙引导通道已释放。它不含用户点击到控制器创建这一段，不含首帧，也不含首页让出画面；两个数都在主线程取，带界面排队时间。所以它不是“点了之后多久出画面”，也推不出这个数。
+
+### 本车走哪个蓝牙后端
+
+`CarPlayController` 里只有 `geelyBluetoothEnabled` 为真才创建 `AnwBluetoothBackend`；该值读自 `geely_h52_bluetooth_connection_enabled`，默认 `false`，只有设置页开关写它。`wireless-rfcomm` 在代码里是 `Iap2Session.openWireless` 的 `traceContext`，只在未启用 ANW 时使用（启用时是 `wireless-h52-anw`）；另一处 `wireless-rfcomm-connect` 是线程名，不进应用日志。因此旧日志里的 `wireless-rfcomm` 与“本车走标准 RFCOMM”一致。手上没有同一次连接直接写出 `wireless Bluetooth backend=` 的那一行，所以仍不作定论；55 的计时行在 `bt_begin`、`bt_connected` 和结尾都带 `backend=Android` 或 `backend=H52-ANW`，装车后第一次连接即可确认。
+
+### ANW 轮询多等了多少（先量、后改）
+
+原逻辑：请求被接受后立刻查一次链路状态，没连上就睡 1000 毫秒再查，最多 15 秒。厂商回调（`IAnwSPPDataCallBack`）只有收数据一个事务，没有“已连接”通知，所以发现链路只能靠查询。取消在每次循环开头检查；单次 Binder 调用 3 秒超时；超时或取消后释放自己的槽位。这些都没有动。
+
+入库测试 `AnwBluetoothBackendTest` 用进程内的替身服务（回复没有延迟）让链路在请求后 T 毫秒建好，量 `connect()` 何时返回、查了几次。`EVERY_SECOND` 就是原逻辑，逐字未改。
+
+| 链路建好（请求后） | 原逻辑返回 / 查询次数 | 新逻辑返回 / 查询次数 |
+|---|---|---|
+| 100 ms | 1006 ms / 2 | 251 ms / 2 |
+| 700 ms | 1010 ms / 2 | 763 ms / 4 |
+| 1300 ms | 2015 ms / 3 | 1527 ms / 7 |
+| 2600 ms | 3025 ms / 4 | 3052 ms / 10 |
+
+表里是最终完整主机检查那一次的数；此前单独运行时为 1010/261、1010/771、2017/1544、3027/3062，两次相差在 20 毫秒以内。
+
+假设 H2 成立：多等的是查询间隔。改法是请求后头 2 秒每 250 毫秒查一次，之后回到 1 秒；每次连接最多多查 6 次，是一个固定上限，不随等待时间增长；每次都是收到上一次回复之后才开始睡，慢的服务不会被并发查询。链路在 2 秒之后才建好时两种节奏一样。
+
+这是主机估算：替身服务没有真实的 Binder 延迟和 RFCOMM 建链时间，表里的数只说明间隔本身的代价。ANW 默认关闭，本车很可能走标准后端，那样这一项对本车一次连接没有任何影响。不得写成本车快了多少。真实厂商服务在 250 毫秒间隔下的表现没有验证过；对照文件 `anw-connect-poll-1s.enabled`（放在应用私有 `files/` 或外部 `files/` 目录）恢复原来的 1 秒间隔，用同一个包比较，每次连接读一次。
+
+### 计时记录
+
+`CONNECTION_TIMING` 行写进私有会话日志 `files/logs/diplay.log`（512 KiB，连同 `previous.log`、`previous-2.log` … `previous-7.log` 共约 4 MiB，原有上限未变，没有新增存储），同时进 logcat（标签 `DiPlayTiming`）和取证的连接事件。每次连接一个 `attempt` 编号（进程内递增），`gen` 是宿主的 `restartGeneration`：这条记录所属的控制器的代次（重启时是新控制器的代次，不是被拆掉那个的）。
+
+- 每个事件一行：`CONNECTION_TIMING attempt=7 gen=3 event=bt_connected tMs=1858 backend=Android`。`tMs` 是距这次请求的毫秒数，单调时钟。
+- 结尾三类行：`summary=end`（`outcome`、`totalMs`、`trigger`、`transport`、`backend`、`firstFrameMs`、`textureMs`、`revealMs`，失败时有 `failureClass`）；`summary=marks`（全部事件及时刻，过长分 `part=1of2`）；`summary=spans`（阶段耗时）。
+- `outcome`：`displayed`、`failed`、`cancelled`、`restarted`（拆掉重连，下一次的 `parent` 指回它）、`superseded`（还没有控制器就被新的请求取代）、`closed`、`shutdown`。
+- `trigger`：`user`、`auto_start`、`launch_intent`、`user_retry`、`retry_after_loss`、`display_change`、`internal_retry`、`unspecified`。
+
+事件及其位置：
+
+| 事件 | 取自 |
+|---|---|
+| `request` | 宿主收到请求（点“打开连接”、开机自动连接、意图启动、点重试、断开后重连开始拆旧连接时） |
+| `ctl_created`、`ctl_started` | 控制器构造完成、`start()` |
+| `mfi_ready`、`hotspot_begin`、`hotspot_ready`、`network_attach` | 控制器报告对应状态的线程上 |
+| `listener_ready` | AirPlay TCP 监听已绑定 |
+| `bonjour_begin`、`bonjour_started` | 创建响应器之前、`start()` 返回之后。响应器的探测和宣告在后台继续，这一段不代表手机已能发现 |
+| `bt_begin`、`bt_connected` | 蓝牙连接调用前后，两种后端同一位置 |
+| `iap2_link`、`iap2_identified`、`iap2_authenticated`、`wifi_config_sent`、`start_session_sent` | iAP2 链路打开、识别、认证、发出 Wi-Fi 配置、发出启动会话 |
+| `airplay_first_request` | AirPlay 控制连接上解析出的第一个请求 |
+| `airplay_record`、`iap2_tunnel_ready`、`handoff_done` | RECORD、隧道 iAP2 就绪、`WirelessActive`。都不是画面 |
+| `main_stream_begin` | 主画面流建立；记到建立它的那一轮的记录上 |
+| `main_first_frame` | 该主画面流第一张解码画面交给 surface（解码线程）；按流的 epoch 找记录 |
+| `texture_first_update` | sink 当前的主画面流已有画面时，TextureView 的第一次更新；记到这条流所属的记录上 |
+| `revealed` | 两个首页面板已设为不可见之后（界面线程，视图状态；没有它们的那一帧稍后才画，量不到） |
+| USB：`usb_discover`、`usb_data_paths`、`lockdown_pair`、`carkit_connect`、`iap2_control` | 对应状态 |
+
+读法上的限制：
+
+- 屏幕实际亮出这一帧的时刻软件量不到。`texture_first_update`（视图取到一帧）和 `revealed`（首页面板的可见性已改）是最接近的两个软件代理，都不是画出来的像素；`displayed` 只表示这两个都出现了，`totalMs` 取后到的那个。
+- `totalMs` 从请求算起，包含权限弹窗、选择手机之后的等待等宿主侧时间；断开后重连的起点是开始拆旧连接的时刻，不含之前的退避等待。
+- 阶段耗时是两个事件之差，彼此重叠也有空档（响应器在蓝牙连接期间宣告，手机入网期间 iAP2 还在继续），行内带 `overlap=1`，不能相加，也不等于 `totalMs`。
+- 同一事件只记第一次；重复次数在结尾的 `duplicates`。记录结束后到达的事件一律丢弃，旧属主的迟到回调写不进自己的记录，也到不了下一次连接。画面类事件按主画面流的 epoch 归属：控制器内部重试之后，旧流还在显示的画面、旧解码器的迟到输出、已被取代那一轮的会话晚建的流，都不记到新记录上。
+- 已经显示过的连接之后再断开，不改写那次记录；重连是新的一次。用户停在首页不让画面揭示时，记录不会以 `displayed` 结束，事件行仍然逐条在。
+- Activity 销毁时，队列里已经为它的日志排好的行照常写完，之后写线程才关闭那个日志句柄；销毁线程不等待。只有队列溢出（256 条）时最旧的行才会被丢掉，`droppedCount` 有计数。
+
+### 持久化与脱敏
+
+`DiagnosticRedactor` 原来按关键词整行丢弃（`certificate`、`token`、`pass…`、`ssid` 等）。结尾行带失败类名，类名里含这些词（例如 `CertificateException`）会让整条结尾行消失。现在对计时行按固定字段名和受限字符集（字母、数字、`_ $ + , -`）整行放行；值里不能有 `:`、`.`、`=`、空格，放不进地址、MAC 或自由文本，长十六进制串照旧替换。不符合这个格式的行仍走原规则。计时行不含手机名、MAC、SSID、密码、地址和协议字节。
+
+写入用单独的有界队列（256 条，不与 AAC 诊断共用），调用线程只入队。主线程和解码线程不做文件读写。
+
+### 测试
+
+（本小节和下一小节是审查前那一版的记录，保留原样；修订后的测试、数量和完整检查见文末“独立审查后的修订：复现与验证”。）
+
+- `ConnectionTimelineTest`（11 项）：总时长从请求算起且 RECORD、`WirelessActive`、首帧都不结束记录；并行阶段各自报告、不相加；重复首帧只记第一次、只写一行；取消、失败、重启各有结尾且先到的结尾为准；旧属主的迟到回调写不进自己的记录也到不了下一次；已显示的记录不被之后的断开改写；控制器内部重启生成带 `parent` 的新记录，属主已放弃时不生成；每行不超过 400 字符且只有标签和数字；16 线程同报一个事件只记一次；写入失败不影响调用方；状态映射。
+- `ConnectionTimingLogTest`（4 项，Robolectric）：整次连接写入真实 `SessionLogFile` 后逐行读回，与发出的完全一致（含 `failureClass=CertificateException`）；文件轮转被卡住时调用方照常返回，放开后一行不少；旧 Activity 只释放自己的日志；白名单只对固定字段生效。
+- `HostConnectionTimingTest`（3 项，Robolectric）：宿主的请求在会话日志里开出记录，新的请求把旧的记为 `superseded`；没有控制器时回到首页记为 `cancelled`；真实 `createMediaSink` 的首帧回调只写一次，记录结束后不再写，也到不了下一次。
+- `AnwBluetoothBackendTest` 新增 3 项：上表的测量；2 秒之后两种节奏相同且多查不超过 6 次；早期查询期间取消仍释放槽位。原有 7 项未改断言。
+- `CarPlayConnectionDiagnosticLogTest` 一处反射调用随 `createMediaSink` 多一个参数而更新。
+
+### 完整主机检查（M5，工作区改动，未提交）
+
+`:shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb`，JDK 25，`-PgeelyPerformanceStage=B -PgeelyWifiQuiet=false`，离线：shared 1064 / common 601 零失败、零错误，跳过 4 / 36（与 54 相同）；Lint 0 错误 6 警告（与 54 相同的 6 条）。shared 比 54 的 1050 多 14 项（`ConnectionTimelineTest` 11、`AnwBluetoothBackendTest` 新增 3），common 比 594 多 7 项（`ConnectionTimingLogTest` 4、`HostConnectionTimingTest` 3）。
+
+第一次完整运行有 3 个既有测试失败，原因都是它们按原签名反射调用宿主或控制器的私有方法（`createMediaSink`、`startConnection`、`wirelessSessionListener`），而当时的改动改了这些签名。处理：`startConnection(Boolean)`、`restartCarPlay(String)`、`wirelessSessionListener(Int)` 恢复原签名（触发类型走重载，监听器在创建时取当前记录）；`createMediaSink` 确实多一个参数，更新了 `CarPlayConnectionDiagnosticLogTest` 里的那一处调用。没有放宽任何断言。
+
+mDNS 真网络测试（`InterfaceMdns*`）随完整套件照常运行，仍只用测试名字和 `_diplay-test` 类型；本轮没有改它们，也没有改 `vendor/jmdns`。
+
+### 独立审查后的修订：复现与验证（M5，主机，2026-12-11 同日）
+
+审查快照的短哈希为宿主 `07700572`、`ConnectionTimingLog` `e6325b61`、控制器 `8f0b4677`、`ConnectionTimeline` `63f32b56`；本轮开始时工作区里宿主是 `90ff41f7`、控制器是 `30c30f4f`，另两个相同。四项问题都在实际文件上核实成立。
+
+**P2-1 的调用链**：`restartWireless()` 把控制器的 `timing` 换成后继记录，媒体引擎和 sink 不换。宿主 `createMediaSink` 的两个闭包捕获的是创建时的记录，重试后新流的开始和首帧投给已结束的旧记录、被丢弃。`onSurfaceTextureUpdated` 和 `updateDebugOverlays` 读的是 `controller.connectionAttempt`，而旧流在它的会话关闭之前仍是 sink 的当前流、仍有画面，所以后继记录一产生就被记上 `texture_first_update` 和 `revealed`。
+
+复现（改之前）：`HostInternalRetryTimingTest` 用真实的宿主 Activity、宿主自己创建的 sink、真实控制器的 `restartWireless()`。在未改的代码上，断言“旧流的画面不得结束重试的记录”失败：后继记录在重试后立刻以 `displayed` 结束，没有自己的流开始和首帧。比审查描述的还多一层：不只是缺首帧耗时，而是总时长本身是假的。
+
+改后同一测试通过，并覆盖：旧流仍在显示时新记录不动；旧流结束、新流建立后，旧解码器的迟到回调不记；新流的开始、首帧、揭示、TextureView 更新各一行，结尾带 `firstFrameMs`、`textureMs`、`revealMs` 和 `parent`；已结束的旧记录没有新增行。第二项测试：已被取代的一轮的会话晚建一条流并出画面，sink 确实显示了它，但新旧两条记录都不记；随后新一轮自己的流完整记下。
+
+**P2-2**：`ConnectionTimingLogTest` 把写线程卡在另一个日志的轮转里（闩锁，不靠睡眠决定先后），此时为旧日志排入一整次连接（请求、全部事件、结尾），接上新日志，销毁旧 Activity 的日志，再放行。改之前旧日志里一行都没有（断言失败，期望的是完整记录）；改之后旧日志里是完整且顺序一致的整条记录，新日志里只有之后的行、没有旧记录的任何一行，销毁调用不等待，旧句柄在写完后关闭（之后的写入被拒）。另有溢出一项：关闭项被 300 条新行挤掉后，旧句柄仍被关闭。宿主层一项：真实 `onDestroy`，写线程被卡住，放行后记录完整、句柄已关；把宿主临时改回“直接关闭”时这一项失败，确认它有效，随后恢复。原来那项先 `awaitIdle` 再关闭的测试确实没有覆盖到竞态，已被上面第一项取代。
+
+**口径 3**：`HostConnectionTimingTest` 调真实的 `restartCarPlay`（拆除线程挂起，不启动任何东西）。改之前新记录是 `gen=4`、宿主代次已是 5（断言失败）；改之后新记录 `gen=5`，旧记录以 `gen=4 … outcome=restarted` 结束。
+
+**口径 4**：同一集成测试在每条 `revealed` 行写出的那一刻读首页面板的可见性。改之前两次都是“仍显示”，改之后两次都是“已隐藏”。
+
+**ANW 对照开关的接线**（补上此前没有测试的一段）：`HostConnectionTimingTest` 证明对照文件 `anw-connect-poll-1s.enabled` 只在启用厂商后端时让 `anwLegacyConnectPolling` 为真，默认和标准后端下都为假。控制器把这个值换成轮询节奏的那一行在 `runWireless` 里，主机上跑不到，只读过代码。
+
+**ANW 前后测量，本轮完整检查的数**（同一入库测试，替身服务，不是车上数据）：
+
+| 链路建好（请求后） | 原节奏返回 / 查询次数 | 新节奏返回 / 查询次数 |
+|---|---|---|
+| 100 ms | 1009 ms / 2 | 255 ms / 2 |
+| 700 ms | 1005 ms / 2 | 774 ms / 4 |
+| 1300 ms | 2014 ms / 3 | 1553 ms / 7 |
+| 2600 ms | 3023 ms / 4 | 3067 ms / 10 |
+
+与上文两次相差在 30 毫秒以内，查询次数相同。
+
+**连接计时的“优化前后”**：没有，也做不出来。计时本身不改变连接快慢；一次完整连接从请求到出画面的真实时长只有车上的日志能给出，主机上只验证了记录的归属、完整性和落盘。
+
+**测试数量**：`ConnectionTimelineTest` 14 项（新增 3 项 `MainStreamTiming`：按 epoch 归属、被取代的一轮和无属主的流、另一线程在建立期间报告的流）；`ConnectionTimingLogTest` 5 项（1 项被取代、新增 2 项）；`HostConnectionTimingTest` 4 项（原“sink 闭包”一项随该闭包删除而去掉，新增代次和 ANW 接线两项）；`HostInternalRetryTimingTest` 3 项（新增）。`CarPlayConnectionDiagnosticLogTest` 恢复到与 `820cc4f` 相同。
+
+**完整主机检查（修订后的工作区，未提交）**：同一命令，shared 1067 / common 606 零失败、零错误，跳过 4 / 36；Lint 0 错误 6 警告（同样的 6 条）。此前一次完整运行有 3 项失败：两项是本轮新写的测试自身写错（一处断言把“旧记录丢弃了一次迟到事件”写成了 0，一处夹具没有初始化 `airPlayIdentity`），改的是测试；一项是既有的 `CarPlayAudioControlOriginTest.rawControlLineAndFeedbackLineNameTheSameStream`（53 加入，走回环 UDP、3 秒期限），本轮没有碰它涉及的代码，单独重跑 4 次和随后的完整运行都通过，按负载下的偶发记录，没有改它。
+
+**仍然只是主机模拟、车上未知的**：见 `20-checkpoint.md` 同名小节。
+
+
+### 2026-12-12 56 / PARALLEL
+
+55 显示前替换主流可能混用首帧和纹理时间，实际发送次序也可能与累进阶段不同。56 用实际成功发送事件计时，主流替换时重置画面时间，等待三个画面事件。日志同路径双句柄测试在 55 丢行，56 串行后通过。ANW 查询耗时 32ms、210ms 的两种模拟分别在 2096ms 和 14730ms 确认；额外查询单次慢 900ms 的反例由超时变为 14975ms 确认。预读不使用隧道线程，等待上限 25ms。均为开发机测试，不能据此推算实车提速。新的 config_to_request 替代 55 的 wifi_join，阶段边界与交付数据见 docs/RELEASE-56-20261212.md。

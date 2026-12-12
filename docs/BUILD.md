@@ -2,7 +2,25 @@
 
 本仓库独立维护星越 2019 款 8600 的 Android 4.3 / API18 CarPlay 适配。车测变体是 `mobile` 模块里的 `geelyUsb`，包名 `com.shihab.diplay.repair1.geely8600`。仓库里保留的 automotive、samples 和其他车型实现，不代表本项目支持这些平台。下文所有“构建成功”都不等于实车验收通过。
 
-## 54 / 1.2.21-WIFISTART 测试包（已构建，未装车）
+## 56 / 1.2.23-PARALLEL
+
+使用源码提交 `eec0c7c` 和 `scripts/geely-parallel-56.init.gradle`。这个提交包含 55 的计时功能及 56 的修订。测试包开启诊断，构建进程不设置 `DIPLAY_AUTH_ASSETS_DIR`。已发布 APK 的校验值和测试结果见[56 发布记录](RELEASE-56-20261212.md)。
+
+~~~powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-parallel-56.init.gradle --console=plain
+~~~
+
+## 55 / 1.2.22-CONNECTTIME（已构建，未装车）
+
+以下命令对应 [55 当时的构建快照](RELEASE-55-20261211.md)。55 没有单独的 Git 提交。在 56 的代码上切换版本脚本只会改变版本标识，无法还原 55 的行为。构建进程同样不设置 `DIPLAY_AUTH_ASSETS_DIR`。
+
+```powershell
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-connecttime-55.init.gradle --console=plain
+```
+
+同包 ANW 对照文件 `anw-connect-poll-1s.enabled` 放在应用内部 files 或外部 Android/data/com.shihab.diplay.repair1.geely8600/files，下一次连接时生效，仅影响启用的厂商后端。默认策略与对照的真实收益须读 `CONNECTION_TIMING` 实车记录。
+
+## 54 / 1.2.21-WIFISTART 测试包（12 月 11 日已装车，完整验收待测）
 
 54 的版本身份由 `scripts/geely-wifistart-54.init.gradle` 固定：versionCode 54，versionName `1.2.21-WIFISTART`。它在53之上加快未遇到冲突、未恢复的新mDNS实例探测，改动和边界见 `vendor/jmdns/README.md`。M5完成代码、测试和本地提交，Windows完成全量测试、Lint、实际APK验包、独立审查和OSS分发；完整身份见[54发布记录](RELEASE-54-20261210.md)。主机上的服务发现提速不等于车上整次连接的收益，不含音画同步修复。52、53的recipe和已发布包保留。复现命令：
 

@@ -4,25 +4,15 @@ DiPlay 让星越 2019 款原厂 8600 车机（Android 4.3 / API18）使用 USB �
 
 只适用于这一种车机：GEELY NL5QJ，BOARD `C3ALFUS`，固件 `06.03.08600.H53.00060`。其他固件没有做过兼容验收；博瑞 H52、BYD 和通用 Android 设备不在支持范围内。应用包名为 `com.shihab.diplay.repair1.geely8600`。
 
-## 现在的情况
+## 无线连接测试版 56 · 2026-12-12
 
-车上是 **52 / `1.2.19-NATIVEFIX`**。12月10日用户确认无线画面、声音、触控与持续地图操作正常；iPhone抖音画面配车内声音仍明显声音晚，音画同步未解决。
+[下载 56 / `1.2.23-PARALLEL`](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-56-PARALLEL-20261212-d9c1fd006b5b.apk) · [发布记录](docs/RELEASE-56-20261212.md) · [车测清单](docs/TESTING.md)
 
-**54 / `1.2.21-WIFISTART` 已完成构建、验包和独立审查，已推送开发分支并上传 OSS，未装车。** [下载54测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-54-WIFISTART-20261210-0368f045616d.apk)，身份和验证范围见[54发布记录](docs/RELEASE-54-20261210.md)。新响应器首次探测更早开始；Windows单机真实查询首次应答由约5.2秒降至约2.8秒，车上整次连接能省多少尚未测。音画部分沿用53的诊断，不含抖音延迟修复。
+**车上最近安装的是 54，56 还没装车。** 54 的日志里能看到无线会话持续运行，但缺少从发起连接到画面出现的完整记录。56 会把这段时间记下来，方便区分等热点、等手机和等首帧各花了多久。
 
-**53 / `1.2.20-WIFILINK-AVDIAG` 已构建、验包并上传 OSS，未装车。** [下载53测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-53-WIFILINK-AVDIAG-20261210-e1b45720199d.apk)，完整身份与验证范围见[53发布记录](docs/RELEASE-53-20261210.md)。它减少无线建链中的无用反向DNS查询与重连清理的尾等待，同时增加音频时间线定位日志；实车提速幅度尚未测量。
+56 在原厂热点准备期间就绑定 AirPlay 服务，并预读已选的蓝牙设备。热点就绪后才开始监听和连接手机。已知的全宽窗口首次启动时可以跳过 500 毫秒的尺寸等待。几项准备工作可能重叠，实际能快多少要在车上测。
 
-以下先保留12月9日的历史记录。
-
-2026-12-09 晚的现场记录显示，车上已经换成 **51 / `1.2.18-PERF`**（业务源码 `43819d1`，APK SHA-256 `55f32a8f13a76cd26854f795b2b614c28fc853cd9cedf2a67db864e2dcabc29b`）。当晚采了两段数据，用户都只是在听歌、画面基本不动，反馈是画面和音乐正常、没有断联。连续拖动地图、触控、USB、冷启动和长时间使用都没有在 51 上验收；用户此前反馈的“声音比画面晚”也还没有物理测量。52 已在 Windows 构建、验包并上传 OSS，还没有装车，见下一节。
-
-下面几段是 12 月 8 日 49 的记录，保留作为历史。当时车上装的是测试版 **49 / `1.2.16-STOCK5G`**（业务源码 `c84ec54`），保留数据覆盖安装。原生设置页能读到“5GHz 已生效，主信道149 · 40MHz”，但**用户反馈 49 还没有连上 CarPlay，这一版的连接验收没有通过**。之后用于调试的 ConnectBot 反向通道也断了，暂时拿不到现场日志，CarPlay 连不上的原因还没查清，目前不能断定是 49 的代码引起的。所以 49 不是正式版，只是当前车上的测试包。
-
-47 那一轮用户确认过画面、声音和触控正常；原厂持久 5GHz 方案此前也在重启后验证过音画触控和 4G 上网。这些都是更早的结果，不能拿来证明 49 能连上。原来偶发的无线断联是什么原因、长期是否稳定，也都还没有证明。
-
-App 里的热点写入/恢复、写入后重启及失败回退、原生确认框的取消和 Back 键，在这一轮都没有实车测过（用户这次只测了 CarPlay）。界面上能显示这些按钮，不代表这些动作已经验收。
-
-更多细节见[当前状态](docs/GEELY-8600-STATUS.md)和[12 月 8 日变更记录](docs/CHANGES-20261208.md)。
+这次没有调整音频缓冲。用 iPhone 看抖音、通过车内喇叭播放时，声音滞后的问题仍待解决。历次装车结果见[车机状态](docs/GEELY-8600-STATUS.md)。
 
 ## 52 已装车，音画同步未通过（2026-12-10）
 
@@ -49,10 +39,10 @@ App 里的热点写入/恢复、写入后重启及失败回退、原生确认框
 
 ## 下载与安装
 
-测试包 49：[DiPlay-8600-49-STOCK5G-20261208-4d2de0e4767b.apk](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-49-STOCK5G-20261208-4d2de0e4767b.apk)，6,616,668 字节，SHA-256：
+[下载 56 测试包](https://meice-test.oss-cn-shanghai.aliyuncs.com/geely/apk/DiPlay-8600-56-PARALLEL-20261212-d9c1fd006b5b.apk)，4,197,851 字节。APK 的 SHA-256 为
 
 ```text
-4d2de0e4767bd21c40bcac43d71c9cea8dcefa516fec582749e83a3a44a47338
+d9c1fd006b5be71cf039ad58d74fc0f0acd6cacd7120564ee4982673c2c22fa7
 ```
 
 只能覆盖安装到包名和签名都相同的已有 DiPlay 上，这样认证身份和设置会保留下来。不要为了绕过签名冲突或降级限制先卸载应用。公开的测试包不含独立认证资产、原厂固件或签名私钥。安装前的检查、回退方法和 HUD 设置见[安装说明](docs/INSTALL.md)。
@@ -83,24 +73,29 @@ Wi-Fi 的 5GHz 和 4G SIM 上网是两条链路，维护功能不改 SIM 的 4G 
 
 ## 构建
 
-49 必须带仓库里的固定版本脚本构建：
+56 的源码提交为 `eec0c7c`。在未设置 `DIPLAY_AUTH_ASSETS_DIR` 的 PowerShell 会话中运行以下命令，生成不含认证材料的测试包。
 
 ```powershell
-.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-stock-hotspot-49.init.gradle --console=plain
+.\gradlew.bat :shared:testDebugUnitTest :common:testDebugUnitTest :mobile:lintGeelyUsb :mobile:assembleGeelyUsb '-PgeelyPerformanceStage=B' '-PgeelyWifiQuiet=false' --init-script scripts/geely-parallel-56.init.gradle --console=plain
 ```
 
-49 交付前在 Windows 上完整构建过，单元测试、WSL root 平台测试、独立代码审查和 APK 验包都已通过，具体数字和中途出现过的失败见[变更记录](docs/CHANGES-20261208.md)。环境变量、验包步骤和旧版本的构建方式见[构建说明](docs/BUILD.md)，实车测试项见[车测清单](docs/TESTING.md)，全部文档见[文档导航](docs/README.md)。
+Windows 测试 1,645 项通过、47 项跳过、0 项失败。M5 上的 89 项定向测试全部通过。环境和验包步骤见[构建说明](docs/BUILD.md)，历次发布见[文档导航](docs/README.md)。
 
 ## 实机截图
 
-还没有。计划在 2026-12-09 用户到车旁、停车上电、手机和 ConnectBot 通道恢复后补拍：连接首页，显示/声音/HUD/诊断设置，热点状态页，以及真正连上之后的 CarPlay 主要界面。拍好后再提交到仓库，每张图注明版本、外观模式、拍摄日期和仍未通过的项目。没连上就不放“连接成功”的图，也不会用原型图或旧版截图代替。
+56 尚未装车。待实车测试时补充连接首页、设置、热点状态和 CarPlay 画面，并标注拍摄日期和版本。
 
 ## 历史版本与来源
 
 [43 界面验收](docs/RELEASE-43-20261130.md) · [44 自动连接](docs/AUTO-CONNECT-44-20261201.md) · [原生 UI 实现](docs/APPLE-NATIVE-UI-20261207.md) · [1.1 发布](docs/RELEASE-1.1-20261118.md) · [1.0 发布](docs/RELEASE-1.0-20261113.md) · [USB A 基线](docs/USB-HOST-CDP-ACCEPTANCE-20261108.md)
 
-近期各版本的改动：
+版本记录
 
+- [56（12-12）](docs/RELEASE-56-20261212.md) 并行准备无线连接，修正握手、画面计时、日志轮转和蓝牙轮询。
+- [55（12-11）](docs/RELEASE-55-20261211.md) 增加分段计时和厂商蓝牙轮询对照，未装车。
+- [54（12-10）](docs/RELEASE-54-20261210.md) 缩短新 mDNS 响应器的首次探测等待，12 月 11 日装车。
+- [53（12-10）](docs/RELEASE-53-20261210.md) 减少无线连接和断开时的额外等待，增加音频时间线日志。
+- [52（12-09）](docs/RELEASE-52-20261209.md) 调整播放与取证，12 月 10 日实车验证无线画面、音乐、触控和地图拖动。
 - 44（12-01）：首页常驻，恢复保存的自动连接和所选手机。实车有过自动连上并提交 MAIN 首帧的记录，整机冷启动还没验证。
 - 45（12-04～05）：加入无人值守取证、统一的空间预算、固定的 API18 helper、只抓目标连接报头的抓包，以及可在 Windows 上运行的检查。
 - 最新 UI（12-07～08）：集成批准的原生 Apple 风格首页和设置，修了材质生命周期、诊断面板和大字显示问题，加入默认的石墨简洁模式，也保留玻璃模式。

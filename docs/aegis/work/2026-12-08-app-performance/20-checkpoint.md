@@ -260,3 +260,63 @@ M5 最终构建源 `17fc4d1` 已在 Windows 构建验包，shared1014/common593 
 ## Windows54交付（2026-12-10）
 
 固定源67926c0（产品7303ddb，测试73c8649）由Windows构建验包：1050+594项零失败、47跳过，startup13项0跳过，Lint0错误6警告；M5最终同1644项/40跳过。产品、正式测试和实际APK独审均完成。APK0368f045616d已上传OSS并匿名完整下载核SHA，源码已推送开发分支；M5文档头820cc4f及之后交付说明未改产品、测试或recipe。真实单机SocketListener QU对照约5.2秒→2.8秒不外推车上省时。现车仍52，54未装车，音画问题未修复。此前M5阶段的“未构建/未推送/待独审”保留其当时状态，以本节当前交付为准。身份和验证范围见[54发布记录](../../../RELEASE-54-20261210.md)。
+
+## 55 连接计时与 ANW 轮询（2026-12-11，M5，工作区改动未提交，待 Windows 取回）
+
+起点：M5 HEAD `820cc4f`，工作区干净。Windows 交付头 `a80bd6b` 与它只差交付文档，本轮没有为此动 Git。车上是 54。本轮无车机、提交、推送、上传授权，也不建新配方。需求、架构、计划和假设在编码前写入 `10-intent.md` 的 55 一节。
+
+**做了什么**
+
+- 连接计时：新增 `shared/orchestration/ConnectionTimeline.kt`（模型）和 `common/ConnectionTimingLog.kt`（落盘入口）；`CarPlayController`、`AirPlaySession`（新增 `onFirstControlRequest`）、`CarPlayHostActivity` 在已有的状态、阶段和回调处记事件；`DiagnosticRedactor` 增加计时行白名单。事件、字段和读法见 `90-evidence.md` 12 月 11 日一节。原有 `CONNECTION_DIAGNOSTIC` 行没有改。
+- ANW 轮询：`AnwConnectPolling`，默认请求后头 2 秒每 250 毫秒查一次、之后 1 秒；`CarPlayRuntimeConfig.anwLegacyConnectPolling` 由对照文件 `anw-connect-poll-1s.enabled` 置真，恢复原节奏。15 秒上限、取消、Binder 超时、槽位释放都没有动。没有新增设置界面。
+
+**假设与结果**：H1（计时起点放在请求、首帧与揭示分开记）和 H2（多等的是查询间隔）各一次修改通过，没有触发熔断。为不改动既有反射测试所依赖的签名，`startConnection(Boolean)`、`restartCarPlay(String)`、`wirelessSessionListener(Int)` 保持原样。（最初 `createMediaSink` 多了一个参数；审查后的修订把它恢复成原签名，那一处反射调用也恢复，见下“独立审查后的修订”。）
+
+**没有做、不能写成结论的**
+
+- 没有任何车上数据。主机上量到的只有 ANW 查询间隔本身的代价（替身服务，回复无延迟）；本车很可能走标准 RFCOMM，那样 ANW 这一项对本车不生效。
+- 不得写成连接快了多少。计时本身不改变连接快慢。
+- 屏幕物理亮出画面的时刻量不到，`texture_first_update`、`revealed` 是软件代理。
+- 控制器内部的无线重启（`reconnectIphone`，宿主目前没有调用）：画面事件的归属已在审查后修正并有集成回归（见下）。旧一轮迟到的**状态**回调（`onStatus`、隧道就绪）此时仍可能记到新一轮上，未处理。
+- `AGENTS.md`、`docs/CHANGES-*.md`、构建配方没有更新，留给 Windows 交付时一并处理。
+
+**剩余**：独立审查；Windows 取回补丁后构建、验包；装车后读 `files/logs/diplay.log` 及归档里的 `CONNECTION_TIMING` 行，先确认 `backend=`，再看 `totalMs`、`firstFrameMs`、`revealMs` 和各阶段。
+
+**主机检查（工作区改动上，审查前那一版）**：shared 1064 / common 601 零失败，跳过 4 / 36（没有变化），Lint 0 错误 6 警告。交付物在任务目录：`NATIVE-CONNECTION-TIMING-55-RESULT.json` 和 `NATIVE-CONNECTION-TIMING-55.patch`（相对 `820cc4f` 的 `git diff --binary`，含新增文件）；两者已随下一小节重做。
+
+### 独立审查后的修订（2026-12-11 同日，M5，仍未提交）
+
+Windows 侧独立审查提出 P2-1、P2-2 和口径问题 3、4。基线：本小节开始时的工作区就是上面那一版（11 个已改、5 个未跟踪文件，另存一份用于对照）；宿主和控制器文件与审查快照的短哈希不同，逐项按实际文件核实。四项都成立。根因假设、改法归属在 `10-intent.md` 同名小节，复现与验证在 `90-evidence.md` 同名小节。每项都是先在未改的代码上复现、一次修改通过。
+
+- **P2-1**：画面事件改为按 sink 的主画面流 epoch 归属。新增 `MainStreamTiming`、sink 的 `MainStreamObserver` 和 `readyMainStreamEpoch()`；控制器交给 AirPlay 服务的媒体处理器按轮次包一层（`timedMedia`）。宿主的 `createMediaSink` 恢复原签名，接管后台会话时不再捕获记录。
+- **P2-2**：`ConnectionTimingLog.release` 取代 `detach` ＋ 宿主自己的 `close`：关闭排在该日志已排队的行之后，由写线程执行。
+- **口径 3**：`restartCarPlay` 先递增代次再开记录。
+- **口径 4**：`revealed` 移到两个首页面板设为不可见之后，文字改为“视图状态已变”。
+
+**这一轮新增或改动的文件**（相对上面那一版）：改 `CarPlayHostActivity.kt`、`CarPlayController.kt`、`AndroidMediaSink.kt`（新进入改动清单）、`ConnectionTimeline.kt`、`ConnectionTimingLog.kt`、`ConnectionTimelineTest.kt`、`ConnectionTimingLogTest.kt`、`HostConnectionTimingTest.kt`；新增 `HostInternalRetryTimingTest.kt`；`CarPlayConnectionDiagnosticLogTest.kt` 恢复到与 `820cc4f` 相同，退出改动清单。
+
+**仍然不能写成结论的**（在上面那几条之外）
+
+- 全部是主机 JVM 上的结果（Robolectric）。车上没有任何一行 `CONNECTION_TIMING`；API 18 上的运行没有验证；没有构建 APK。
+- 内部重试的集成回归里，控制器的建链工作被挂起、不碰热点和蓝牙，流的建立走的是控制器给这一轮的媒体处理器加测试替身引擎，画面由 sink 自己的按 epoch 回调产生。它证明的是记录归属，不是车上真的重试过。宿主目前没有调用 `reconnectIphone`，这条路径在现有产品流程里走不到。
+- 所有 Activity 的会话日志句柄指向同一个路径 `files/logs/diplay.log`。“旧 Activity 排队的行只写进旧句柄、不改投新句柄”有测试；这些行在磁盘上落在哪个文件取决于该路径的轮转，新 Activity 先重置日志时它们会出现在新一份 `diplay.log` 里（行内有 `attempt` 编号，不会混淆归属）。
+- 关闭改为排队后，旧 Activity 的句柄不再在 `onDestroy` 那一刻关闭，而是等写线程写完排在前面的计时行；这段时间里旧 Activity 的其他迟到写入仍能写进去。正常情况下是毫秒级，存储卡住时会更长。
+- `revealed`、`texture_first_update`、`displayed` 都是软件代理，不是面板上的像素。
+- 本轮审查的修订尚未经独立复审；复审由 Windows 侧做。
+
+**主机检查（修订后的工作区）**：shared 1067 / common 606 零失败、零错误，跳过 4 / 36（没有变化），Lint 0 错误 6 警告（同样的 6 条）。任务目录里的 `NATIVE-CONNECTION-TIMING-55-RESULT.json` 和 `NATIVE-CONNECTION-TIMING-55.patch` 已按修订后的工作区重做。
+
+**剩余**：Windows 复核本轮修订；取回补丁后构建、验包；装车后的读取步骤不变。
+
+## Windows 接回 55 源码（2026-12-11）
+
+用户授权继续优化连接并补齐实际连接耗时记录。本轮由 M5 原生 Fable 5.2 实现，Windows 接回相对 820cc4f 的最终补丁（SHA-256 6435af0e319bf342e51e591717bb284ccb673100afdb0614cfaaf7a1c66a69a8），与本地 a80bd6b 的三份工作记录无损合并；14 个产品/测试文件实际 SHA 均与 M5 最终结果一致，未暂存、未提交、未推送，未新增配方或 APK。
+
+M5 最终主机回归 shared1067/common606，零失败/错误，40跳过；Lint零错误、6项既有警告。独立复审已核对最终哈希，无未关闭的已证实P1/P2。保留P3：极端存储阻塞并反复销毁Activity时待关闭元数据增长；媒体setup锁可能短暂影响计时读取；当前无产品调用者的reconnectIphone内部重试仍有旧run状态误记边界，未来启用须先修。时间线是软件事件，不是物理面板出光或声学测量，不得宣传车上已快了X秒。ANW只有主机替身服务测量；当前本车后端仍待新日志确认。
+
+本日实际车机已于18:20:22覆盖安装54/1.2.21-WIFISTART，保留数据；截至18:28:57有同一无线连接持续feedback。约6.05秒仅为一轮controller创建到WirelessActive状态观察，未取得该轮MAIN首帧起止日志，不能视为点击到出画面总耗时。55源码尚未构建或装车，下一步为Windows构建验包，再按实际授权安排实车采集。
+
+
+### 2026-12-12 56 / PARALLEL
+
+目标是修复 55 的四项连接问题并并行准备 H53 无线连接。原厂热点和选中设备的读取可以重叠，服务先绑定，监听和蓝牙连接仍在热点就绪后进行。M5 完成 ANW 基础修复，Windows 集成并补充变延迟回归。M5 和 Windows 定向各 89 项通过，Windows 全量零失败、47 项跳过，Lint 0 错误。独立复核、APK 签名和 API18 静态检查、OSS 整包下载校验均通过。56 / d9c1fd006b5b 对应源码提交 `eec0c7c`，尚未装车。见 docs/RELEASE-56-20261212.md。

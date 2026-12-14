@@ -16,8 +16,10 @@
 
 - [构建与验包](BUILD.md) · [车测清单](TESTING.md) · [四段版本号与发布流程](RELEASING.md) · [认证与签名](../SECURITY.md)
 - [版本变更](../CHANGELOG.md)按版本串联各次交付。[实车状态](GEELY-8600-STATUS.md)单独记录安装、车主反馈与未通过项。
-- [1.2.1.61 连接进度车测包](DOWNLOADS.md#test-61) · [待实车验证](TESTING.md#test-61)
-- [1.2.0.59 正式版](RELEASE-59-20261212.md) · [实车验证 · 59](GEELY-8600-STATUS.md) · [历史正式版 1.1](RELEASE-1.1-20261118.md)
+- [1.6.1.68 正式版](RELEASE-68-20261214.md) · [实车验证](GEELY-8600-STATUS.md) · [方向盘按键](AI-TROUBLESHOOTING.md#steering) · [诊断与隐私](PRIVACY.md)
+- [开机热点](adr/ADR-0023-geely-boot-hotspot.md) · [导航报告](adr/ADR-0024-navigation-report-autosave.md) · [滚轮输入](adr/ADR-0025-geely-wheel-input.md)
+- [1.2.1.61 历史车测包](DOWNLOADS.md#test-61) · [连接进度复测](TESTING.md#test-61)
+- [1.2.0.59 历史正式版](RELEASE-59-20261212.md) · [历史正式版 1.1](RELEASE-1.1-20261118.md)
 
 ## 功能说明
 

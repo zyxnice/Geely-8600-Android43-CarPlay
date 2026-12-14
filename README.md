@@ -4,16 +4,18 @@
 
 [下载与校验](docs/DOWNLOADS.md) · [安装与连接](docs/INSTALL.md) · [更新日志](CHANGELOG.md) · [文档](docs/README.md) · [反馈问题](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/issues)
 
-## [下载 1.2.0.59 正式版](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.2.0)
+## [下载 1.6.1.68 正式版](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/tag/v1.6.1.68)
 
-[下载 APK](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/DiPlay-8600-v1.2.0.apk) · [SHA256SUMS.txt](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.2.0/SHA256SUMS.txt) · [更新说明](docs/RELEASE-59-20261212.md) · [历史版本](docs/DOWNLOADS.md#archive)
+[下载 APK](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.6.1.68/DiPlay-8600-v1.6.1.68.apk) · [SHA256SUMS.txt](https://github.com/zyxnice/Geely-8600-Android43-CarPlay/releases/download/v1.6.1.68/SHA256SUMS.txt) · [更新说明](docs/RELEASE-68-20261214.md) · [历史版本](docs/DOWNLOADS.md#archive)
 
 | 版本 | 说明 |
 | --- | --- |
-| **正式版 · 1.2.0.59** | 构建号 59。原发布标签为 `v1.2.0`，应用内显示 `1.2.26-AUDIO`。已安装同一份 59 的车主无需重装。 |
-| [实车验证 · 59](docs/GEELY-8600-STATUS.md) | 2026 年 12 月 12 日从 54 保留数据升级到 59，车主试车通过。 |
+| **正式版 · 1.6.1.68** | 版本码 68。已安装同一份 68 车测包的车主无需重装。 |
+| [实车验证 · 68](docs/GEELY-8600-STATUS.md) | 2026 年 12 月 14 日从 67 保留数据升级。先停止原厂电台再回 CarPlay，无需重启即可切歌。 |
 
-1.2 更新了首页、无线连接和音乐起播，增加连接耗时和播放诊断。无线 CarPlay 已在实车上连接成功。手机播放抖音时，车主仍能感觉到车内扬声器出声偏晚。
+**方向盘操作**　CarPlay 全屏播放时，向内短按右侧音量滚轮可暂停或恢复，上下拨动仍调音量。仪表菜单内保留原厂确认操作。[查看按键说明](docs/AI-TROUBLESHOOTING.md#steering)
+
+原厂热点模式默认尝试随开机开启热点，可在「连接与启动」关闭。导航结束时会尝试在车机本地保存[诊断摘要](docs/PRIVACY.md)。此前反馈的视频声音偏晚仍待复测。
 
 > 先核对车机 **GEELY NL5QJ / C3ALFUS**、固件 `06.03.08600.H53.00060`、Android 4.3（API 18）。首次安装需确认可用的 CarPlay 认证方式。更新请保留应用数据，避免丢失认证和配对。
 

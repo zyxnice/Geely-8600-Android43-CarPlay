@@ -44,6 +44,40 @@ class GeelyNoDuckFocusTest {
         media.release()
     }
 
+    @Test fun radioLossAndRegainNotifyOnlyForLiveMediaFocus() {
+        var gains = 0
+        focus.onGeelyMediaFocusGained = { gains++ }
+        assertEquals(true, focus.hasGeelyMediaFocus)
+        val original = listeners[23]!!
+        original.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        assertEquals(false, focus.hasGeelyMediaFocus)
+        focus.acquireLegacy(navigation, AudioChannel.NAVIGATION, 11)
+        listeners[11]!!.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals(false, focus.hasGeelyMediaFocus)
+        assertEquals(0, gains)
+        original.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+        original.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals(true, focus.hasGeelyMediaFocus)
+        assertEquals(1, gains)
+        focus.release(media)
+        original.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals(false, focus.hasGeelyMediaFocus)
+        assertEquals(1, gains)
+        focus.acquireLegacy(media, AudioChannel.MEDIA, 23)
+        assertEquals(2, gains)
+        original.onAudioFocusChange(AudioManager.AUDIOFOCUS_LOSS)
+        assertEquals(true, focus.hasGeelyMediaFocus)
+    }
+
+    @Test fun returningFromOwnNavigationDoesNotReclaimKeys() {
+        var gains = 0
+        focus.onGeelyMediaFocusGained = { gains++ }
+        focus.acquireLegacy(navigation, AudioChannel.NAVIGATION, 11)
+        focus.release(navigation)
+        listeners[23]!!.onAudioFocusChange(AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals(0, gains)
+    }
+
     @Test fun ownNavigationKeepsMusicAndGuidanceAtTheirExistingGain() {
         focus.acquireLegacy(navigation, AudioChannel.NAVIGATION, 11)
         assertEquals(1f, volumes[media]!!, 0f)

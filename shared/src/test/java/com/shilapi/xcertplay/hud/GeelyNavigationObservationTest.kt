@@ -11,6 +11,81 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeelyNavigationObservationTest {
+    @Test fun `closing the worker with an end still queued saves the processed part once`() {
+        val processing = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val reports = CopyOnWriteArrayList<GeelyNavigationReport>()
+        val observation = GeelyNavigationObservation(onReport = { reports.add(it) }) { message ->
+            if (message.startsWith("geely navigation observation channel=") && "routeFrames=1 " in message) {
+                processing.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            if ("observation closed" in message) closed.countDown()
+        }
+        try {
+            val token = observation.beginChannel()
+            assertTrue(observation.accept(token, route()))
+            assertTrue(processing.await(3, TimeUnit.SECONDS))
+            assertTrue(observation.accept(token, Iap2Frame(0x5201, NavigationTestFrames.tlv(1, 2))))
+            observation.close()
+            release.countDown()
+            assertTrue(closed.await(3, TimeUnit.SECONDS))
+            assertEquals("close", reports.single().reason)
+            assertTrue(reports.single().lines.single().contains("frames=1 "))
+        } finally {
+            release.countDown()
+            observation.close()
+        }
+    }
+
+    @Test fun `disabled field capture cannot enqueue automatic reports`() {
+        val closed = CountDownLatch(1)
+        val reports = CopyOnWriteArrayList<GeelyNavigationReport>()
+        val observation = GeelyNavigationObservation(captureFields = false, onReport = { reports.add(it) }) {
+            if ("observation paused" in it) closed.countDown()
+        }
+        try {
+            val token = observation.beginChannel()
+            observation.accept(token, route())
+            observation.accept(token, Iap2Frame(0x5201, NavigationTestFrames.tlv(1, 0)))
+            observation.pause()
+            assertTrue(closed.await(3, TimeUnit.SECONDS))
+            assertTrue(reports.isEmpty())
+        } finally {
+            observation.close()
+        }
+    }
+
+    @Test fun `field collection follows the real worker without changing HUD output`() {
+        val logs = CopyOnWriteArrayList<String>()
+        val samples = CountDownLatch(1)
+        val output = CopyOnWriteArrayList<Map<String, Any>>()
+        val observation = GeelyNavigationObservation { line ->
+            if (line.startsWith("GEELY_NAV_FIELDS ")) {
+                logs += line
+                if ("msg=5201" in line && "31/2=60" in line) samples.countDown()
+            }
+        }
+        observation.bindCandidateSink { _, frame -> frame?.let { output += it.candidateFields() } }
+        try {
+            val old = observation.beginChannel()
+            val token = observation.beginChannel()
+            val route = route(distance = 250)
+            assertFalse(observation.accept(old, route))
+            observation.accept(token, maneuver())
+            observation.accept(token, Iap2Frame(route.messageId, route.payload +
+                NavigationTestFrames.tlv(31, 0, 60)))
+            assertTrue("No field summary: $logs", samples.await(4, TimeUnit.SECONDS))
+            assertTrue(logs.none { "channel=$old " in it && "msg=" in it })
+            assertTrue(output.isNotEmpty())
+            assertTrue(output.all { it["SEG_REMAIN_DIS"] == 250 && it["ICON"] == 3 &&
+                "LIMITED_SPEED" !in it && "CAMERA_SPEED" !in it })
+        } finally {
+            observation.close()
+        }
+    }
+
     @Test fun `channel replacement rejects queued candidates at the output boundary`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

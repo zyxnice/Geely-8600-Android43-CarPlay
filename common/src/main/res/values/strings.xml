@@ -122,6 +122,7 @@
     <string name="diplay_car_hotspot_off">Car hotspot is off</string>
     <string name="diplay_car_hotspot_off_hint">Turn on the head unit’s hotspot, then try wireless CarPlay again.</string>
     <string name="diplay_configure_hotspot_title">Car hotspot is not configured</string>
+    <string name="geely_hotspot_confirm_title">Confirm before starting an open hotspot</string>
     <string name="diplay_configure_hotspot">Configure car hotspot</string>
     <string name="diplay_configure_hotspot_hint">Read or enter the car hotspot details, then try again.</string>
     <string name="diplay_connect_action">Start connecting</string>
@@ -301,6 +302,10 @@
     <string name="one_time_setup_on_this_car">One-time setup on this car</string>
     <string name="open">Open</string>
     <string name="open_after_the_car_starts">Open after the car starts</string>
+    <string name="geely_boot_hotspot">Start 5 GHz hotspot at boot</string>
+    <string name="geely_boot_hotspot_hint">Only secured hotspots start automatically. Paused for Wi-Fi Direct. Configure 5 GHz first. Wi-Fi may disconnect.</string>
+    <string name="geely_hotspot_confirm">Starting the saved car hotspot may disconnect Wi-Fi. If no password is set, nearby devices can join without one. Start the hotspot?</string>
+    <string name="geely_hotspot_open">The hotspot has no password. Set one or confirm manually in Connection Setup.</string>
     <string name="open_bluetooth">Open Bluetooth</string>
     <string name="open_car_hotspot_settings">Open car hotspot settings</string>
     <string name="open_car_settings">Open car settings</string>

@@ -3,6 +3,11 @@ package com.shilapi.xcertplay.network
 import android.net.wifi.WifiConfiguration
 import com.shilapi.xcertplay.orchestration.ManualHotspotBand
 import com.shilapi.xcertplay.orchestration.ManualHotspotSecurity
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -223,6 +228,11 @@ class CarHotspotToolsTest {
         var stateReads = 0
         var enableRequests = 0
         var acceptRequest = true
+        override var disabledStation = false
+        var restores = 0
+        override fun restoreStationAfterFailure() {
+            restores++
+        }
         var throwOnEnable: SecurityException? = null
         var configurationPassedToSetter: Any? = null
         val expectedConfiguration: CarHotspotConfiguration
@@ -240,6 +250,276 @@ class CarHotspotToolsTest {
             configurationPassedToSetter = configuration.nativeConfiguration
             throwOnEnable?.let { throw it }
             return acceptRequest
+        }
+    }
+
+    @Test fun bootWaitsOnlyForReadinessAndDoesNotRepeatAfterShutdown() {
+        var now = 0L
+        val startup = GeelyHotspotStartup({ now }, { now += it })
+        val access = FakeWifiAccess(configuration(), listOf(11, 13))
+        val result = startup.run(true, { false }) {
+            if (now == 0L) error("Wi-Fi service is starting")
+            if (now < 500L) FakeWifiAccess(null, emptyList()) else access
+        }
+        assertTrue(result is CarHotspotStartResult.Enabled)
+        assertEquals(625L, now)
+        assertEquals(1, access.enableRequests)
+        assertNull(startup.run(true, { false }) { error("duplicate boot") })
+    }
+
+    @Test fun finiteBootWaitLeavesRegularConnectionAvailable() {
+        var now = 0L
+        val startup = GeelyHotspotStartup({ now }, { now += it })
+        val unavailable = FakeWifiAccess(null, emptyList())
+        assertFailure(CarHotspotFailure.CONFIGURATION_UNAVAILABLE,
+            startup.run(true, { false }) { unavailable }!!)
+        assertEquals(2000L, now)
+        val ready = FakeWifiAccess(configuration(), listOf(11, 13))
+        assertTrue(startup.run(false, { false }) { ready } is CarHotspotStartResult.Enabled)
+        assertEquals(1, ready.enableRequests)
+    }
+
+    @Test fun timeoutDoesNotIssueSecondEnableFromWaitingConnectionAndLateSuccessIsReused() {
+        var now = 0L
+        val startup = GeelyHotspotStartup({ now }, { now += it })
+        val slow = FakeWifiAccess(configuration(), listOf(11))
+        assertFailure(CarHotspotFailure.START_TIMED_OUT, startup.run(true, { false }) { slow }!!)
+        assertFailure(CarHotspotFailure.START_TIMED_OUT, startup.run(false, { false }) { slow }!!)
+        assertEquals(1, slow.enableRequests)
+        val late = FakeWifiAccess(configuration(), listOf(13))
+        assertTrue(startup.run(false, { false }) { late } is CarHotspotStartResult.AlreadyEnabled)
+        assertEquals(0, late.enableRequests)
+    }
+
+    @Test fun cancelledWorkerLeavesRemainingBudgetForConnectionWithoutResubmission() {
+        for (state in listOf(11, 12)) {
+            var now = 0L
+            val startup = GeelyHotspotStartup({ now }, { now += it })
+            val initial = FakeWifiAccess(configuration(), listOf(11))
+            assertFailure(CarHotspotFailure.OPERATION_CANCELLED, startup.run(true, { now > 0L }) { initial }!!)
+            val late = FakeWifiAccess(configuration(), listOf(state, 13))
+            assertTrue(startup.run(false, { false }) { late } is CarHotspotStartResult.Enabled)
+            assertEquals(1, initial.enableRequests)
+            assertEquals(0, late.enableRequests)
+            assertEquals(250L, now)
+        }
+    }
+
+    @Test fun stuckEnablingDoesNotDoubleTheWaitForQueuedConnection() {
+        var now = 0L
+        val startup = GeelyHotspotStartup({ now }, { now += it })
+        val slow = FakeWifiAccess(configuration(), listOf(11, 12))
+        assertFailure(CarHotspotFailure.START_TIMED_OUT, startup.run(true, { false }) { slow }!!)
+        assertFailure(CarHotspotFailure.START_TIMED_OUT, startup.run(false, { false }) { slow }!!)
+        assertEquals(CarHotspotTools.DEFAULT_START_TIMEOUT_MILLIS, now)
+        assertEquals(1, slow.enableRequests)
+    }
+
+    @Test fun definitiveFailureOrShutdownDoesNotBlockTheNextConnection() {
+        for (state in listOf(14, 10)) {
+            for (boot in listOf(true, false)) {
+                val startup = GeelyHotspotStartup({ 0L }, {})
+                val failed = FakeWifiAccess(configuration(), listOf(11, state))
+                assertTrue(startup.run(boot, { false }) { failed } is CarHotspotStartResult.Failure)
+                val recovered = FakeWifiAccess(configuration(), listOf(11, 13))
+                assertTrue(startup.run(false, { false }) { recovered } is CarHotspotStartResult.Enabled)
+                assertEquals(1, recovered.enableRequests)
+            }
+        }
+    }
+
+    @Test fun connectionWithoutConfigurationDoesNotConsumeBootPreparation() {
+        val startup = GeelyHotspotStartup({ 0L }, {})
+        val missing = FakeWifiAccess(null, emptyList())
+        assertFailure(CarHotspotFailure.CONFIGURATION_UNAVAILABLE, startup.run(false, { false }) { missing }!!)
+        val available = FakeWifiAccess(configuration(), listOf(11, 13))
+        assertTrue(startup.run(true, { false }) { available } is CarHotspotStartResult.Enabled)
+        assertEquals(1, available.enableRequests)
+    }
+
+    @Test fun concurrentBootAndConnectionShareOneEnableInEitherOrder() {
+        for (bootFirst in listOf(true, false)) {
+            val started = CountDownLatch(1)
+            val joining = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            val startup = GeelyHotspotStartup({ 0L }) {
+                started.countDown()
+                check(resume.await(5, TimeUnit.SECONDS))
+            }
+            val access = FakeWifiAccess(configuration(), listOf(11, 13))
+            val pool = Executors.newFixedThreadPool(2)
+            try {
+                val first = pool.submit<CarHotspotStartResult?> { startup.run(bootFirst, { false }) { access } }
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                val second = pool.submit<CarHotspotStartResult?> {
+                    joining.countDown()
+                    startup.run(!bootFirst, { false }) { access }
+                }
+                assertTrue(joining.await(5, TimeUnit.SECONDS))
+                resume.countDown()
+                assertTrue(first.get(5, TimeUnit.SECONDS) is CarHotspotStartResult.Enabled)
+                val joined = second.get(5, TimeUnit.SECONDS)
+                if (bootFirst) assertTrue(joined is CarHotspotStartResult.AlreadyEnabled) else assertNull(joined)
+                assertEquals(1, access.enableRequests)
+            } finally {
+                resume.countDown()
+                pool.shutdownNow()
+            }
+        }
+    }
+
+    @Test fun queuedCallCannotReopenAfterShutdownFailureOrSuccessButFreshConnectionCan() {
+        for (endState in listOf(10, 14, 13)) {
+            val holding = CountDownLatch(1)
+            val queued = CountDownLatch(1)
+            val resume = CountDownLatch(1)
+            val startup = GeelyHotspotStartup({ 0L }) {
+                holding.countDown()
+                check(resume.await(5, TimeUnit.SECONDS))
+            }
+            val wifi = FakeWifiAccess(configuration(), listOf(11, endState, 11, 11, 13))
+            val pool = Executors.newFixedThreadPool(2)
+            try {
+                val boot = pool.submit<CarHotspotStartResult?> { startup.run(true, { false }) { wifi } }
+                assertTrue(holding.await(3, TimeUnit.SECONDS))
+                val connection = pool.submit<CarHotspotStartResult?> {
+                    startup.run(false, { queued.countDown(); false }) { wifi }
+                }
+                // The cancellation check runs while waiting for the boot worker's lock.
+                assertTrue(queued.await(3, TimeUnit.SECONDS))
+                resume.countDown()
+                boot.get(3, TimeUnit.SECONDS)
+                val result = connection.get(3, TimeUnit.SECONDS)
+                assertEquals("end state $endState", 1, wifi.enableRequests)
+                assertTrue(result is CarHotspotStartResult.Failure)
+                assertTrue(startup.run(false, { false }) { wifi } is CarHotspotStartResult.Enabled)
+                assertEquals(2, wifi.enableRequests)
+            } finally {
+                resume.countDown()
+                pool.shutdownNow()
+            }
+        }
+    }
+
+    @Test fun cancellingQueuedConnectionDoesNotWaitForBootOrPreventReconnect() {
+        for (interrupt in listOf(true, false)) {
+            val holding = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val startup = GeelyHotspotStartup({ 0L }) {
+                holding.countDown()
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+            val ap = FakeWifiAccess(configuration(), listOf(11, 13))
+            val owner = Executors.newSingleThreadExecutor()
+            val controller = Executors.newSingleThreadExecutor()
+            val cancelled = AtomicBoolean()
+            val waiter = AtomicReference<Thread>()
+            try {
+                val boot = owner.submit<CarHotspotStartResult?> { startup.run(true, { false }) { ap } }
+                assertTrue(holding.await(3, TimeUnit.SECONDS))
+                val connection = controller.submit<CarHotspotStartResult?> {
+                    waiter.set(Thread.currentThread())
+                    startup.run(false, cancelled::get) { error("cancelled waiter touched Wi-Fi") }
+                }
+                val until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                val waiting = setOf(Thread.State.BLOCKED, Thread.State.TIMED_WAITING, Thread.State.WAITING)
+                while (waiter.get()?.state !in waiting && System.nanoTime() < until) Thread.sleep(5)
+                assertTrue(waiter.get()?.state in waiting)
+                cancelled.set(true)
+                if (interrupt) controller.shutdownNow() else controller.shutdown()
+                assertTrue("controller shutdown exceeded 2 seconds", controller.awaitTermination(2, TimeUnit.SECONDS))
+                assertFailure(CarHotspotFailure.OPERATION_CANCELLED, connection.get()!!)
+                assertFalse(boot.isDone)
+                release.countDown()
+                assertTrue(boot.get(3, TimeUnit.SECONDS) is CarHotspotStartResult.Enabled)
+                assertTrue(startup.run(false, { false }) { ap } is CarHotspotStartResult.AlreadyEnabled)
+                assertEquals(1, ap.enableRequests)
+            } finally {
+                release.countDown()
+                controller.shutdownNow()
+                owner.shutdownNow()
+            }
+        }
+    }
+
+    @Test fun newConnectionAfterTimeoutCanRetryOnlyIfReallyOff() {
+        var now = 0L
+        val startup = GeelyHotspotStartup({ now }, { now += it })
+        val slow = FakeWifiAccess(configuration(), listOf(11))
+        assertFailure(CarHotspotFailure.START_TIMED_OUT, startup.run(true, { false }) { slow }!!)
+        assertEquals(15_000L, now)
+        now += 2_000L
+        val enabling = FakeWifiAccess(configuration(), listOf(12))
+        assertFailure(CarHotspotFailure.START_TIMED_OUT, startup.run(false, { false }) { enabling }!!)
+        assertEquals(17_000L, now)
+        val off = FakeWifiAccess(configuration(), listOf(11, 13))
+        assertTrue(startup.run(false, { false }) { off } is CarHotspotStartResult.Enabled)
+        assertEquals(1, off.enableRequests)
+        assertEquals(0, enabling.enableRequests)
+    }
+
+    @Test fun openProfileIsNotStartedByBootOrAutomaticConnection() {
+        val open = CarHotspotConfiguration("open", "", ManualHotspotSecurity.OPEN, null, null, Any())
+        val startup = GeelyHotspotStartup({ 0L }, {})
+        for (boot in listOf(true, false)) {
+            val ap = FakeWifiAccess(open, listOf(11, 13))
+            assertTrue(startup.run(boot, { false }) { ap } is CarHotspotStartResult.Failure)
+            assertEquals(0, ap.enableRequests)
+        }
+    }
+
+    @Test fun openPermissionIsForOneConfirmedStartOnly() {
+        val open = CarHotspotConfiguration("open", "", ManualHotspotSecurity.OPEN, null, null, Any())
+        val startup = GeelyHotspotStartup({ 0L }, {})
+        val ap = FakeWifiAccess(open, listOf(11, 13, 13, 11))
+        assertTrue(startup.run(false, { false }, confirmed = true) { ap } is CarHotspotStartResult.Enabled)
+        assertTrue(startup.run(false, { false }) { ap } is CarHotspotStartResult.AlreadyEnabled)
+        assertFailure(CarHotspotFailure.OPEN_REQUIRES_CONFIRMATION, startup.run(false, { false }) { ap }!!)
+        assertEquals(1, ap.enableRequests)
+    }
+
+    @Test fun bootConnectionAndConfirmedSettingsShareOneStart() {
+        val accepted = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val joined = CountDownLatch(2)
+        val startup = GeelyHotspotStartup({ 0L }) {
+            accepted.countDown()
+            check(resume.await(5, TimeUnit.SECONDS))
+        }
+        val ap = FakeWifiAccess(configuration(), listOf(11, 13))
+        val pool = Executors.newFixedThreadPool(3)
+        try {
+            val boot = pool.submit<CarHotspotStartResult?> { startup.run(true, { false }) { ap } }
+            assertTrue(accepted.await(3, TimeUnit.SECONDS))
+            val waiting = listOf(false, true).map { manual ->
+                val observedWait = AtomicBoolean()
+                pool.submit<CarHotspotStartResult?> {
+                    startup.run(false, {
+                        if (observedWait.compareAndSet(false, true)) joined.countDown()
+                        false
+                    }, confirmed = manual) { ap }
+                }
+            }
+            assertTrue(joined.await(3, TimeUnit.SECONDS))
+            resume.countDown()
+            assertTrue(boot.get(3, TimeUnit.SECONDS) is CarHotspotStartResult.Enabled)
+            waiting.forEach { assertTrue(it.get(3, TimeUnit.SECONDS) is CarHotspotStartResult.AlreadyEnabled) }
+            assertEquals(1, ap.enableRequests)
+        } finally {
+            resume.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test fun onlyOwnedConfirmedFirmwareFailureMayRestoreStation() {
+        for (owned in listOf(true, false)) {
+            for (state in listOf(14, 13, 10, 11, 12)) {
+                var now = 0L
+                val startup = GeelyHotspotStartup({ now }, { now += it })
+                val ap = FakeWifiAccess(configuration(), listOf(11, state)).apply { disabledStation = owned }
+                startup.run(true, { false }) { ap }
+                assertEquals(if (owned && state == 14) 1 else 0, ap.restores)
+            }
         }
     }
 

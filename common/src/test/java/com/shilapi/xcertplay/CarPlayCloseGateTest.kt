@@ -3,13 +3,17 @@ package com.shilapi.xcertplay
 import android.view.Surface
 import com.shilapi.xcertplay.airplay.*
 import com.shilapi.xcertplay.media.AndroidMediaSink
+import com.shilapi.xcertplay.network.CarHotspotTools
 import com.shilapi.xcertplay.orchestration.CarPlayController
 import com.shilapi.xcertplay.orchestration.CarPlayRuntimeConfig
+import com.shilapi.xcertplay.orchestration.CarPlayTransport
 import com.shilapi.xcertplay.orchestration.MfiTarget
+import com.shilapi.xcertplay.orchestration.WirelessHotspotMode
 import com.shilapi.xcertplay.transport.Iap2IdentificationConfig
 import com.shilapi.xcertplay.transport.Iap2LocationProvider
 import java.io.IOException
 import java.util.concurrent.ExecutorService
+import java.util.concurrent.locks.ReentrantLock
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -94,6 +98,42 @@ class CarPlayCloseGateTest {
         shutdown { completed++ }
         shadowOf(android.os.Looper.getMainLooper()).idle()
         assertEquals(3, completed)
+    }
+
+    @Test fun hotspotWaiterReleasesTheRealControllerBeforeBootFinishes() {
+        installController(failClose = false, factory = true)
+        val current = controller!!
+        val executor = current.javaClass.getDeclaredField("executor").apply { isAccessible = true }
+            .get(current) as ExecutorService
+        val phase = current.javaClass.getDeclaredField("phase").apply { isAccessible = true }
+        phase.set(current, phase.type.enumConstants!!.single { it.toString() == "WIRELESS" })
+        val start = current.javaClass.getDeclaredMethod("startWirelessHotspot", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }
+        val startup = CarHotspotTools::class.java.getDeclaredField("factoryStartup")
+            .apply { isAccessible = true }.get(CarHotspotTools)
+        val lock = startup.javaClass.getDeclaredField("lock").apply { isAccessible = true }
+            .get(startup) as ReentrantLock
+        // Hold only the boot owner's lock. The executor, connection entry, close and Host gate are real.
+        lock.lock()
+        try {
+            withH53(activity) {
+                executor.submit { start.invoke(current, 0) }
+                val until = System.nanoTime() + 3_000_000_000L
+                while (!lock.hasQueuedThreads() && System.nanoTime() < until) Thread.sleep(5)
+                assertTrue("connection never entered hotspot wait", lock.hasQueuedThreads())
+            }
+            var completed = false
+            shutdown { completed = true }
+            teardown.runAll()
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            assertTrue(current.awaitClosed(0))
+            assertTrue(executor.isTerminated)
+            assertTrue(completed)
+            assertFalse(CarPlayBackgroundSession.isStopping())
+            assertFalse(CarPlayBackgroundSession.hasSession())
+        } finally {
+            lock.unlock()
+        }
     }
 
     /** The real executor can outlive the bounded teardown wait without any resource close failing. */
@@ -189,14 +229,18 @@ class CarPlayCloseGateTest {
             .apply { isAccessible = true }.newInstance(connection, intf, endpoint(4), endpoint(0x85))
     }
 
-    private fun installController(failClose: Boolean) {
+    private fun installController(failClose: Boolean, factory: Boolean = false) {
         val provider = object : Iap2LocationProvider {
             override fun start() = false
             override fun stop() { if (failClose) throw IOException("test resource remains open") }
             override fun latestNmea(): String? = null
         }
         val current = CarPlayController(activity,
-            CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL, identification = Iap2IdentificationConfig(
+            CarPlayRuntimeConfig(mfiTarget = MfiTarget.LOCAL,
+                transport = if (factory) CarPlayTransport.WIRELESS else CarPlayTransport.WIRED,
+                wirelessHotspotMode = if (factory) WirelessHotspotMode.MANUAL else WirelessHotspotMode.WIFI_P2P,
+                useGeelyFactoryHotspot = factory,
+                identification = Iap2IdentificationConfig(
                 name = "test", modelIdentifier = "test", manufacturer = "test", serialNumber = "test",
                 firmwareVersion = "1", hardwareVersion = "1", carPlayUsbInterfaceNumber = 3)),
             AirPlayConfig(deviceName = "test", deviceId = "02:00:00:00:00:02", btMac = "02:00:00:00:00:01",

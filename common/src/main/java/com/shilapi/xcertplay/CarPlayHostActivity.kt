@@ -417,6 +417,7 @@ class CarPlayHostActivity : ComponentActivity() {
     // continues (ADR-0015 R2). Cleared by continue/new-connect/disconnect.
     private var userHoldingHome = false
     private var activityResumed = false
+    private var wheelInput: GeelyWheelInput<AirPlaySession>? = null
     // A deliberate settings sub-page may resume only the session for which it was opened.
     private var settingsPageSession: Long? = null
     private var currentConnectionStatus: CarPlayStatus? = null
@@ -445,6 +446,14 @@ class CarPlayHostActivity : ComponentActivity() {
     private var gestureStartY = 0f
     private val shuttingDown = AtomicBoolean(false)
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var mediaKeySink: AndroidMediaSink? = null
+    private var onGeelyMediaFocusGained: (() -> Unit)? = null
+    private val mediaKeyRecovery = GeelyMediaKeyRecovery(
+        current = ::currentMediaSession,
+        focused = { mediaKeySink === sink && sink?.hasGeelyMediaFocus == true },
+        allowed = { sink?.allowsWheelMediaKey() == true },
+        restore = { CarPlayMediaKeys.restoreGeelyMediaKeys(it) },
+    )
     private val teardownExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val airPlayCommandExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val logLines = ArrayDeque<LogEntry>()
@@ -469,6 +478,7 @@ class CarPlayHostActivity : ComponentActivity() {
     private val pollConfiguration = object : Runnable {
         override fun run() {
             refreshConfiguration()
+            mediaKeyRecovery.retryIfPending()
             mainHandler.postDelayed(this, CONFIGURATION_POLL_INTERVAL_MILLIS)
         }
     }
@@ -851,6 +861,7 @@ class CarPlayHostActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         activityResumed = true
+        wheelInput = GeelyWheelInput.open(this, ::wheelSession, CarPlayMediaKeys::toggleFromWheel)
         homeShell?.header?.tabs?.select(true, animate = false)
         settingsPageSession?.let { originalSession ->
             if (originalSession != CarPlayBackgroundSession.sessionToken()) {
@@ -1120,8 +1131,42 @@ class CarPlayHostActivity : ComponentActivity() {
         return true
     }
 
+    private fun currentMediaSession(): AirPlaySession? {
+        if (shuttingDown.get() || !hasWindowFocus() || !CarPlayBackgroundSession.isOwner(this) ||
+            !shouldRevealProjection()) return null
+        return activeAirPlaySession?.takeIf { controller?.currentAirPlaySession() === it }
+    }
+
+    private fun wheelSession(): AirPlaySession? =
+        currentMediaSession()?.takeIf { sink?.allowsWheelMediaKey() == true }
+
+    private fun observeGeelyMediaFocus(visible: Boolean) {
+        val session = if (visible &&
+            com.shilapi.xcertplay.media.GeelyAudioCapabilities.defaultsToOemRouting(
+                packageName, Build.VERSION.SDK_INT, Build.BOARD, Build.DISPLAY,
+            )) currentMediaSession() else null
+        val next = if (session != null) sink else null
+        if (mediaKeySink === next && mediaKeyRecovery.isBoundTo(session)) return
+        mediaKeySink?.let { previous ->
+            // 新宿主可能已接管同一个仍在运行的 sink。
+            if (previous.onGeelyMediaFocusGained === onGeelyMediaFocusGained) previous.onGeelyMediaFocusGained = null
+        }
+        mediaKeyRecovery.onProjection(null)
+        mediaKeySink = next
+        onGeelyMediaFocusGained = null
+        if (next != null && session != null) {
+            onGeelyMediaFocusGained = { mainHandler.post { mediaKeyRecovery.onFocusGained(session) } }
+            next.onGeelyMediaFocusGained = onGeelyMediaFocusGained
+            mediaKeyRecovery.onProjection(session)
+        }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) {
+            wheelInput?.invalidate()
+            observeGeelyMediaFocus(false)
+        }
         if (hasFocus) {
             refreshConfiguration()
             applyFullscreenMode()
@@ -1138,6 +1183,9 @@ class CarPlayHostActivity : ComponentActivity() {
 
     override fun onPause() {
         activityResumed = false
+        observeGeelyMediaFocus(false)
+        wheelInput?.close()
+        wheelInput = null
         showLiveFps = false
         updateFpsOverlay()
         super.onPause()
@@ -1205,6 +1253,9 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        observeGeelyMediaFocus(false)
+        wheelInput?.close()
+        wheelInput = null
         pendingTiming?.end(ConnectionTimeline.Outcome.SHUTDOWN)
         pendingTiming = null
         // Only a Host that is really closing ends the forensics generation (not a configuration change).
@@ -1439,12 +1490,13 @@ class CarPlayHostActivity : ComponentActivity() {
         else R.string.use_a_usb_data_cable_and_unlock_your_iphone_allow_trust_an,
     )
 
-    private enum class HotspotRecovery { OPEN_SETTINGS, CONFIGURE }
+    private enum class HotspotRecovery { OPEN_SETTINGS, CONFIGURE, CONFIRM_OPEN }
 
     private fun hotspotRecovery(): HotspotRecovery? {
         if (!wirelessEnabled) return null
         val message = (currentConnectionStatus as? CarPlayStatus.Failed)?.message?.lowercase(Locale.US) ?: return null
         return when {
+            ConnectionRecoveryAdvice.requiresHotspotConfirmation(message) -> HotspotRecovery.CONFIRM_OPEN
             "the car hotspot is off" in message -> HotspotRecovery.OPEN_SETTINGS
             "manualhotspotssid is required" in message || "manualhotspotpassphrase" in message ||
                 "manual hotspot ssid does not match" in message -> HotspotRecovery.CONFIGURE
@@ -1460,6 +1512,7 @@ class CarPlayHostActivity : ComponentActivity() {
         val title = getString(when {
             recovery == HotspotRecovery.OPEN_SETTINGS -> R.string.diplay_car_hotspot_off
             recovery == HotspotRecovery.CONFIGURE -> R.string.diplay_configure_hotspot_title
+            recovery == HotspotRecovery.CONFIRM_OPEN -> R.string.geely_hotspot_confirm_title
             failed -> R.string.diplay_connection_failed
             reconnectScheduled -> R.string.diplay_b_retry_pending
             retrying -> R.string.diplay_reopening_carplay
@@ -1476,8 +1529,11 @@ class CarPlayHostActivity : ComponentActivity() {
             it.visibility = if (waiting) View.VISIBLE else View.GONE
         }
         connectionHotspotButton?.let {
-            val text = getString(if (recovery == HotspotRecovery.CONFIGURE) R.string.diplay_configure_hotspot
-                else R.string.open_car_hotspot_settings)
+            val text = getString(when (recovery) {
+                HotspotRecovery.CONFIGURE -> R.string.diplay_configure_hotspot
+                HotspotRecovery.CONFIRM_OPEN -> R.string.open_connection_setup
+                else -> R.string.open_car_hotspot_settings
+            })
             if (it.text != text) it.text = text
             it.visibility = if (recovery != null) View.VISIBLE else View.GONE
         }
@@ -3769,6 +3825,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     if (controllerGeneration != restartGeneration ||
                         !CarPlayBackgroundSession.isOwner(this@CarPlayHostActivity) ||
                         controller?.currentAirPlaySession() !== session) return@runOnUiThread
+                    wheelInput?.invalidate()
                     activeAirPlaySession = session
                     CarPlayBackgroundSession.active = true
                     // Repeated RECORD from the same phone cannot repair its failed tunnel or listener.
@@ -3812,6 +3869,7 @@ class CarPlayHostActivity : ComponentActivity() {
                     if (controllerGeneration != restartGeneration ||
                         !CarPlayBackgroundSession.isOwner(this@CarPlayHostActivity) ||
                         controller?.currentAirPlaySession() != null) return@runOnUiThread
+                    wheelInput?.invalidate()
                     activeAirPlaySession = null
                     CarPlayBackgroundSession.active = false
                     if (hostUiDestroyed || menuOpen) return@runOnUiThread
@@ -3837,6 +3895,11 @@ class CarPlayHostActivity : ComponentActivity() {
             override fun onDebugLog(message: String) {
                 if (!RuntimeDiagnostics.enabled()) return
                 if (DiagnosticRedactor.redact(message) == null) return
+                // Field samples belong to this controller's private log, even with the menu open.
+                if (message.startsWith("GEELY_NAV_FIELDS ")) {
+                    AsyncDiagnosticLog.append(diagnosticLog, message)
+                    return
+                }
                 if (message.startsWith(CarPlayController.CONNECTION_DIAGNOSTIC_PREFIX + " ")) {
                     // Retain old-controller teardown evidence without accepting its UI/session state.
                     AsyncDiagnosticLog.append(diagnosticLog, message)
@@ -4051,6 +4114,7 @@ class CarPlayHostActivity : ComponentActivity() {
             } else null,
             connectionTiming = timing,
             initialMfi = DiPlayBootstrap.takeStartup(),
+            onNavigationReport = { report -> NavigationReportAutoSave.enqueue(appContext, report) },
         )
         controller = next
         observeMainStream(renderer, next)
@@ -4464,6 +4528,7 @@ class CarPlayHostActivity : ComponentActivity() {
     }
 
     private fun showDiPlayHome(page: String = "home", offerTransport: Boolean? = null, choosePhone: Boolean = false) {
+        wheelInput?.invalidate()
         if (page == "home" && offerTransport == null && !choosePhone) {
             if (CarPlayBackgroundSession.hasSession()) {
                 userHoldingHome = true
@@ -5037,6 +5102,12 @@ class CarPlayHostActivity : ComponentActivity() {
         }
         val changed = currentConnectionStatus != status
         currentConnectionStatus = status
+        // A timer queued for an earlier transport error cannot resolve missing user consent.
+        if (hotspotRecovery() == HotspotRecovery.CONFIRM_OPEN) {
+            cancelReconnect()
+            retryingConnection = false
+            reconnectAttempts = 0
+        }
         // An internal wireless retry can replace the attempt without replacing the controller.
         (pendingTiming ?: controller?.connectionAttempt)?.let(homeAttempt::begin)
         homeAttempt.advance(status, wirelessEnabled)
@@ -5082,6 +5153,8 @@ class CarPlayHostActivity : ComponentActivity() {
     private fun failureText(status: CarPlayStatus.Failed): String {
         val message = status.message.lowercase(Locale.US)
         val knownReason = when {
+            ConnectionRecoveryAdvice.requiresHotspotConfirmation(message) ->
+                connectionUiText("无法自动开启热点", "Cannot start the hotspot automatically")
             message.contains("could not claim the ncm") ->
                 connectionUiText("无法占用 iPhone USB 网络接口", "Cannot claim the iPhone USB network interface")
             message.contains("the car hotspot is off") ->
@@ -5244,7 +5317,7 @@ class CarPlayHostActivity : ComponentActivity() {
             when (hotspotRecovery()) {
                 HotspotRecovery.OPEN_SETTINGS -> getString(R.string.diplay_car_hotspot_off_hint)
                 HotspotRecovery.CONFIGURE -> getString(R.string.diplay_configure_hotspot_hint)
-                null -> {
+                HotspotRecovery.CONFIRM_OPEN, null -> {
                     val advice = ConnectionRecoveryAdvice.forFailure(status.message, geelyBluetoothEnabled)
                     connectionUiText(advice.chinese, advice.english)
                 }
@@ -5458,6 +5531,9 @@ class CarPlayHostActivity : ComponentActivity() {
                     HotspotRecovery.CONFIGURE -> add(DiPlayConnectionView.Action(
                         R.string.open_car_hotspot_settings, DiPlayButtonStyle.PRIMARY,
                     ) { showDiPlayHome("connection") })
+                    HotspotRecovery.CONFIRM_OPEN -> add(DiPlayConnectionView.Action(
+                        R.string.open_connection_setup, DiPlayButtonStyle.PRIMARY,
+                    ) { showDiPlayHome("connection") })
                     null -> Unit
                 }
                 add(DiPlayConnectionView.Action(R.string.diplay_retry_connection,
@@ -5478,6 +5554,7 @@ class CarPlayHostActivity : ComponentActivity() {
                 title = getString(when (recovery) {
                     HotspotRecovery.OPEN_SETTINGS -> R.string.diplay_car_hotspot_off
                     HotspotRecovery.CONFIGURE -> R.string.diplay_configure_hotspot_title
+                    HotspotRecovery.CONFIRM_OPEN -> R.string.geely_hotspot_confirm_title
                     null -> R.string.diplay_b_title_failed
                 }),
                 body = connectionUiText("$reason。$advice", "$reason. $advice"),
@@ -5769,6 +5846,8 @@ class CarPlayHostActivity : ComponentActivity() {
         // it does not read as an early fullscreen takeover. Honest readiness = sink current-epoch MAIN
         // rendered frame (not stream-active/timer/cumulative count). See CarPlayWindowChrome / ADR-0014.
         val videoReady = shouldRevealProjection()
+        observeGeelyMediaFocus(videoReady)
+        if (!videoReady) wheelInput?.invalidate()
         if (Build.VERSION.SDK_INT < 20) {
             if (CarPlayWindowChrome.legacyFullscreen(videoReady)) {
                 window.addFlags(android.view.WindowManager.LayoutParams.FLAG_FULLSCREEN)

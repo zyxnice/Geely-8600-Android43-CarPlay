@@ -8,6 +8,7 @@ import com.shilapi.xcertplay.iap2.wire.Iap2Frame
  */
 internal class GeelyNavigationObserver(
     private val log: (String) -> Unit,
+    private val fields: GeelyNavigationFields? = null,
     private val nanoTime: () -> Long = System::nanoTime,
 ) {
     private val route = Iap2RouteState(nanoTime)
@@ -23,11 +24,12 @@ internal class GeelyNavigationObserver(
     var onCandidate: (Long, GeelyNavigationFrame?) -> Unit = { _, _ -> }
     var outputMode: String = "blocked"
 
-    @Synchronized fun beginChannel(channel: Long = generation + 1): Long {
+    @Synchronized fun beginChannel(channel: Long = generation + 1, startedNs: Long = nanoTime()): Long {
         if (closed) return -1L
         generation = channel
         suspended = false
-        route.clear()
+        val wasActive = route.clear()
+        fields?.finish("handoff", wasActive)
         onCandidate(generation, null)
         routeFrames = 0
         maneuverFrames = 0
@@ -36,11 +38,12 @@ internal class GeelyNavigationObserver(
         lastAvailability = null
         val mode = if (outputMode == "blocked") "observe-only" else "trial-monitor"
         log("geely navigation $mode channel=$generation vehicleOutput=$outputMode")
+        fields?.begin(channel, startedNs)
         return generation
     }
 
     /** Returns false for an old/closed channel, including non-navigation callbacks. */
-    @Synchronized fun accept(channel: Long, frame: Iap2Frame): Boolean {
+    @Synchronized fun accept(channel: Long, frame: Iap2Frame, receivedNs: Long = nanoTime()): Boolean {
         if (closed || channel != generation) return false
         if (suspended) return true
         when (frame.messageId) {
@@ -51,19 +54,26 @@ internal class GeelyNavigationObserver(
         val change = route.accept(frame.messageId, frame.payload)
         if (change == Iap2RouteChange.NONE) rejectedFrames++
         report()
+        // Observe the original delta after the HUD decision, even when it supplied no maneuver.
+        fields?.record(frame, receivedNs, route.routeActive || change == Iap2RouteChange.CLEAR)
+        if (change == Iap2RouteChange.CLEAR) fields?.finish("routeEnd", wasActive = true)
         return true
     }
 
     /** This checks local decoder freshness only; it does not clear a physical HUD. */
     @Synchronized fun tick() {
-        if (!closed && !suspended) report()
+        if (!closed && !suspended) {
+            report()
+            fields?.tick(nanoTime())
+        }
     }
 
     @Synchronized fun pause() {
         if (closed) return
-        route.clear()
+        val wasActive = route.clear()
         suspended = true
         onCandidate(generation, null)
+        fields?.finish("pause", wasActive)
         lastAvailability = null
         log("geely navigation observation paused channel=$generation vehicleOutput=$outputMode")
     }
@@ -78,8 +88,9 @@ internal class GeelyNavigationObserver(
     @Synchronized fun close(reason: String = "closed") {
         if (closed) return
         closed = true
-        route.clear()
+        val wasActive = route.clear()
         onCandidate(generation, null)
+        fields?.finish("close", wasActive)
         log("geely navigation observation $reason channel=$generation routeFrames=$routeFrames " +
             "maneuverFrames=$maneuverFrames noGuidanceFrames=$rejectedFrames vehicleOutput=$outputMode")
     }

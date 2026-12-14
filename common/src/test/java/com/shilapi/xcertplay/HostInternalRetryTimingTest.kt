@@ -443,6 +443,21 @@ class HostInternalRetryTimingTest {
         assertEquals(2, progressModel().steps!!.indexOf(DiPlayStep.FAIL))
     }
 
+    @Test fun openHotspotRequiresManualActionInsteadOfAutomaticRetries() = withSessions { _, _ ->
+        statusReporter()(CarPlayStatus.Failed("connection lost"))
+        assertNotNull(get(activity, "pendingReconnect"))
+        statusReporter()(CarPlayStatus.Failed("Geely factory hotspot failed: OPEN_REQUIRES_CONFIRMATION"))
+        assertNull(get(activity, "pendingReconnect"))
+        val model = progressModel()
+        assertEquals(DiPlayHomeState.FAILED, model.state)
+        assertEquals(com.shilapi.xcertplay.host.R.string.open_connection_setup, model.actions.first().title)
+        assertTrue(model.title.contains("确认"))
+        assertTrue(model.body.orEmpty().contains("手动确认"))
+        val before = generation()
+        advance(31_000)
+        assertEquals(before, generation())
+    }
+
     @Test fun wiredPromptsRemainActionableAndKeepProtocolDetailsInDiagnostics() {
         set(activity, "wirelessEnabled", false)
         val report = statusReporter()

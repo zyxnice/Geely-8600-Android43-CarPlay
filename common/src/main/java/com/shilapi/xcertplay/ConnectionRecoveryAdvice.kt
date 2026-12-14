@@ -5,9 +5,16 @@ import java.util.Locale
 /** Suggestions depend on explicit failures, never elapsed time or arbitrary keyword guesses. */
 internal object ConnectionRecoveryAdvice {
     data class Advice(val chinese: String, val english: String)
+    fun requiresHotspotConfirmation(message: String): Boolean =
+        message.contains("Geely factory hotspot failed: OPEN_REQUIRES_CONFIRMATION", ignoreCase = true)
+
     fun forFailure(message: String, factoryBluetooth: Boolean = false): Advice {
         val error = message.lowercase(Locale.US)
         return when {
+            requiresHotspotConfirmation(error) -> Advice(
+                "热点未设密码。请先设置密码，或在连接设置中手动确认开启，再重新连接。",
+                "Set a hotspot password or confirm manually in Connection Setup, then reconnect.",
+            )
             error.contains("h52 anw previous initialization") || error.contains("h52 anw spp initialization failed") -> Advice(
                 "原厂 SPP 初始化失败或状态未确认。请通过原厂界面重启蓝牙；若仍不恢复，重启车机后再试。保存报告可进一步核对初始化结果。",
                 "Factory SPP initialization failed or is unconfirmed. Restart Bluetooth through the factory UI; if necessary restart the head unit, then retry. Save the report for analysis.")

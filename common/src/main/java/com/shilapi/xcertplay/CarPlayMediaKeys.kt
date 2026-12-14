@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import android.view.KeyEvent
+import com.shilapi.xcertplay.airplay.AirPlaySession
 import com.shilapi.xcertplay.airplay.CarPlayMediaButton
 import com.shilapi.xcertplay.compat.systemService
 import com.shilapi.xcertplay.media.CarPlayNowPlaying
@@ -52,6 +53,7 @@ internal object CarPlayMediaKeys {
         if (change == AudioManager.AUDIOFOCUS_LOSS) synchronized(this) { legacyFocusHeld = false }
     }
     private var legacyFocusHeld = false
+    @Volatile private var lastLegacyToggle = -1L
     private var legacyReceiver: BroadcastReceiver? = null
     private var legacyPendingIntent: PendingIntent? = null
     private var legacyRemoteControlClient: RemoteControlClient? = null
@@ -142,16 +144,30 @@ internal object CarPlayMediaKeys {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 if (session == null) session = ModernSession(context, mainHandler, ::send)
                 session?.setMetadata(nowPlaying, artwork)
-            } else {
-                registerLegacyMediaButtons(context)
             }
             regainFocusLocked()
         }
         publishPlaybackStateLocked()
     }
 
+    /** 仅由已确认投屏可见且原厂媒体焦点归属当前会话的 H53 宿主调用。 */
+    @Synchronized
+    fun restoreGeelyMediaKeys(expected: AirPlaySession) {
+        if (controller?.currentAirPlaySession() !== expected || legacyPendingIntent == null) return
+        registerLegacyMediaButtons(appContext ?: return)
+    }
+
+    @Suppress("DEPRECATION")
     private fun registerLegacyMediaButtons(context: Context) {
-        if (legacyReceiver != null) return
+        if (legacyReceiver != null) {
+            // 电台可以在我们仍注册时成为栈顶。H53 重新登记同一 PendingIntent 会将其移回栈顶。
+            val pending = legacyPendingIntent ?: return
+            val audio = context.systemService(AudioManager::class.java, "audio") ?: return
+            runCatching { audio.registerMediaButtonEventReceiver(pending) }
+                .onSuccess { Log.i(TAG, "Geely media button priority requested") }
+                .onFailure { Log.w(TAG, "Geely media button priority request failed", it) }
+            return
+        }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(receiverContext: Context?, intent: Intent?) {
                 if (intent?.action != Intent.ACTION_MEDIA_BUTTON) return
@@ -159,6 +175,7 @@ internal object CarPlayMediaKeys {
                 val event = intent.getParcelableExtra<KeyEvent>(Intent.EXTRA_KEY_EVENT) ?: return
                 val index = CarPlayMediaButton.forKeyCode(event.keyCode) ?: return
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    if (index == CarPlayMediaButton.PLAY_PAUSE) lastLegacyToggle = SystemClock.uptimeMillis()
                     send(index, "legacyKeyEvent")
                 }
             }
@@ -209,7 +226,7 @@ internal object CarPlayMediaKeys {
             return
         }
         val context = appContext ?: return
-        registerLegacyMediaButtons(context)
+        if (legacyReceiver == null) registerLegacyMediaButtons(context)
         // H52 track coordinator owns vendor focus; a second MUSIC focus mutes that route.
         if (AirPlayPersistence.loadGeelyAudioRouting(context)) return
         if (legacyFocusHeld) return
@@ -256,6 +273,19 @@ internal object CarPlayMediaKeys {
         elapsedUpdatedAt = 0L
         artwork = null
         artworkCache.clear()
+    }
+
+    /** 若同一次按压已由标准媒体键处理，保留标准路径，避免再切换一次。 */
+    fun toggleFromWheel(expected: AirPlaySession, downTime: Long, valid: () -> Boolean) {
+        if (lastLegacyToggle >= downTime) {
+            Log.i(TAG, "wheel skipped after legacy toggle")
+            return
+        }
+        val queued = synchronized(this) { controller }
+            ?.sendMediaButton(CarPlayMediaButton.PLAY_PAUSE, expected) {
+                valid() && lastLegacyToggle < downTime
+            } == true
+        Log.i(TAG, "wheel -> CarPlay PLAY_PAUSE queued=$queued")
     }
 
     private fun send(index: Int, source: String) {

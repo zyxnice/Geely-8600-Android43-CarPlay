@@ -25,7 +25,8 @@ internal class Iap2RouteState(private val nanoTime: () -> Long = System::nanoTim
     private data class Maneuver(val type: Int, val drivingSide: Int, val afterRoad: String, val sideKnown: Boolean)
 
     private val maneuvers = mutableMapOf<Int, Maneuver>()
-    private var routeActive = false
+    var routeActive = false
+        private set
     private var activeIndex = -1
     private var distanceMeters = 0
     private var distanceKnown = false
@@ -211,29 +212,6 @@ internal class Iap2RouteState(private val nanoTime: () -> Long = System::nanoTim
         return if (current() != null) Iap2RouteChange.GUIDANCE else Iap2RouteChange.NONE
     }
 
-    private inline fun forEachTlv(data: ByteArray, block: (Int, Int, Int) -> Unit) {
-        var offset = 0
-        while (offset < data.size) {
-            val length = u16(data, offset)
-            block(u16(data, offset + 2), offset + TLV_HEADER_BYTES, length - TLV_HEADER_BYTES)
-            offset += length
-        }
-    }
-
-    private fun validTlvs(data: ByteArray): Boolean {
-        var offset = 0
-        while (offset < data.size) {
-            if (offset + TLV_HEADER_BYTES > data.size) return false
-            val length = u16(data, offset)
-            if (length < TLV_HEADER_BYTES || length > data.size - offset) return false
-            offset += length
-        }
-        return offset == data.size
-    }
-
-    private fun u16(data: ByteArray, offset: Int): Int =
-        ((data[offset].toInt() and 0xff) shl 8) or (data[offset + 1].toInt() and 0xff)
-
     private fun u32(data: ByteArray, offset: Int): Long =
         ((data[offset].toLong() and 0xff) shl 24) or
             ((data[offset + 1].toLong() and 0xff) shl 16) or
@@ -256,5 +234,30 @@ internal class Iap2RouteState(private val nanoTime: () -> Long = System::nanoTim
         private const val STALE_ROUTE_NS = 30_000_000_000L
         private const val EMPTY_LIST_HIDE_NS = 3_000_000_000L
         private const val GEELY_HANDOFF_NS = 1_000_000_000L
+
+        /** Both the decoder and the independent field sampler reject an entire truncated message. */
+        internal fun validTlvs(data: ByteArray): Boolean {
+            var offset = 0
+            while (offset < data.size) {
+                if (data.size - offset < TLV_HEADER_BYTES) return false
+                val length = u16(data, offset)
+                if (length < TLV_HEADER_BYTES || length > data.size - offset) return false
+                offset += length
+            }
+            return true
+        }
+
+        /** Call only after validTlvs has checked this message, including the last field. */
+        internal inline fun forEachTlv(data: ByteArray, block: (Int, Int, Int) -> Unit) {
+            var offset = 0
+            while (offset < data.size) {
+                val length = u16(data, offset)
+                block(u16(data, offset + 2), offset + TLV_HEADER_BYTES, length - TLV_HEADER_BYTES)
+                offset += length
+            }
+        }
+
+        private fun u16(data: ByteArray, offset: Int): Int =
+            ((data[offset].toInt() and 0xff) shl 8) or (data[offset + 1].toInt() and 0xff)
     }
 }

@@ -71,6 +71,17 @@ internal class AudioFocusCoordinator(
     private val geelyTracks = LinkedHashMap<AudioTrack, GeelyFocusKey>()
     private val geelyListeners = LinkedHashMap<GeelyFocusKey, GeelyFocusLease>()
     private val geelyVolumes = LinkedHashMap<GeelyFocusKey, Float>()
+    @Volatile var hasGeelyMediaFocus = false
+        private set
+    @Volatile var onGeelyMediaFocusGained: (() -> Unit)? = null
+
+    // 仅跟踪原厂 CarPlay 媒体通道。导航和电话获得焦点不能代替音乐重新接管按键。
+    private fun updateMediaFocus(key: GeelyFocusKey, held: Boolean) {
+        if (key.channel != AudioChannel.MEDIA || key.streamType != 23 || held == hasGeelyMediaFocus) return
+        hasGeelyMediaFocus = held
+        // 仍持有音频锁，接收方仅向主线程投递通知。
+        if (held) onGeelyMediaFocusGained?.invoke()
+    }
     private val listener = AudioManager.OnAudioFocusChangeListener { change ->
         synchronized(this) {
             runCatching { report("Audio: focus change=$change activeTracks=${active.size}") }
@@ -112,6 +123,7 @@ internal class AudioFocusCoordinator(
     fun release(track: AudioTrack) {
         val geelyKey = geelyTracks.remove(track)
         if (geelyKey != null && geelyTracks.values.none { it == geelyKey }) {
+            updateMediaFocus(geelyKey, false)
             geelyVolumes.remove(geelyKey)
             geelyListeners.remove(geelyKey)?.let { lease ->
                 runCatching { manager?.abandonAudioFocus(lease.listener) }
@@ -162,12 +174,16 @@ internal class AudioFocusCoordinator(
             .getOrDefault(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
         if (result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             // Do not overwrite a loss callback that raced with requestAudioFocus's return.
-            if (lease.callbackVersion.get() == versionBeforeRequest) setGeelyChannelVolume(key, FULL_VOLUME)
+            if (lease.callbackVersion.get() == versionBeforeRequest) {
+                setGeelyChannelVolume(key, FULL_VOLUME)
+                updateMediaFocus(key, true)
+            }
             runCatching {
                 report("Audio: Geely focus requested channel=$channel stream=$streamType gain=$gain granted=true")
             }
         } else {
             if (geelyListeners[key] === lease) geelyListeners.remove(key)
+            updateMediaFocus(key, false)
             setGeelyChannelVolume(key, MUTED_VOLUME)
             runCatching {
                 report("Audio: Geely focus denied channel=$channel stream=$streamType gain=$gain; route muted")
@@ -205,6 +221,7 @@ internal class AudioFocusCoordinator(
             else -> return
         }
         setGeelyChannelVolume(key, volume)
+        updateMediaFocus(key, volume == FULL_VOLUME)
         runCatching {
             report("Audio: Geely focus change channel=${key.channel} stream=${key.streamType} change=$change volume=$volume")
         }
@@ -412,6 +429,23 @@ class AndroidMediaSink(
 
     /** True iff the CURRENT main-screen stream epoch has rendered a usable picture. Main-only. */
     fun mainVideoReady(): Boolean = synchronized(mainReadyLock) { mainReadyEpoch == mainStreamEpoch }
+
+    val hasGeelyMediaFocus: Boolean get() = audioFocusCoordinator.hasGeelyMediaFocus
+
+    /** 投屏前台监听媒体焦点恢复，回调可能来自音频线程。 */
+    var onGeelyMediaFocusGained: (() -> Unit)?
+        get() = audioFocusCoordinator.onGeelyMediaFocusGained
+        set(value) { audioFocusCoordinator.onGeelyMediaFocusGained = value }
+
+    /** 语音、来电和通话期间由原厂处理 OK。暂停时允许没有媒体流，便于下一次按键恢复。 */
+    fun allowsWheelMediaKey(): Boolean {
+        if (microphoneUplinks.isNotEmpty() || synchronized(audioModeLock) { communicationModeStream != null }) return false
+        if (audioRenderers.values.any { it.format.audioType in listOf("telephony", "speechrecognition") }) return false
+        return when (runCatching { audioManager?.mode }.getOrNull()) {
+            AudioManager.MODE_NORMAL, 14 /* H53 MODE_CARPLAYAUDIO */ -> true
+            else -> false
+        }
+    }
 
     /** Retarget the readiness listener (e.g. when a new Activity adopts a running session). */
     fun setMainVideoReadyListener(listener: (() -> Unit)?) { mainVideoReadyListener = listener }

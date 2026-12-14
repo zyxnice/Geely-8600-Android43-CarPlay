@@ -9,8 +9,11 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Environment
 import android.os.Looper
+import com.shilapi.xcertplay.airplay.AirPlaySessionListener
 import com.shilapi.xcertplay.forensics.ForensicsRuntime
 import com.shilapi.xcertplay.forensics.LegacyProducers
+import com.shilapi.xcertplay.hud.GeelyNavigationReport
+import com.shilapi.xcertplay.iap2.wire.Iap2Frame
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -229,6 +232,100 @@ class DiagnosticReportFailureReasonTest {
         unmounted()
         assertUserFacing(hostSave(), "report_failure_storage_not_ready")
         assertEquals("nothing was written", emptyList<String>(), volume.list().orEmpty().toList())
+    }
+
+    private fun replayRoute(diagnostic: (String) -> Unit = {}) {
+        // Exercise the shared module's internal worker without widening its API or attaching a HUD sink.
+        val type = Class.forName("com.shilapi.xcertplay.hud.GeelyNavigationObservation")
+        val submitted = java.util.concurrent.CountDownLatch(1)
+        val save: (GeelyNavigationReport) -> Unit = {
+            NavigationReportAutoSave.enqueue(app, it)
+            submitted.countDown()
+        }
+        val worker = type.getConstructor(Boolean::class.javaPrimitiveType, Function1::class.java, Function1::class.java)
+            .newInstance(true, save, diagnostic)
+        try {
+            val token = type.getMethod("beginChannel", Int::class.javaPrimitiveType).invoke(worker, 1)
+            val accept = type.getMethod("accept", Long::class.javaPrimitiveType, Iap2Frame::class.java)
+            fun send(id: Int, bytes: ByteArray) {
+                assertEquals(true, accept.invoke(worker, token, Iap2Frame(id, bytes)))
+            }
+            send(0x5202, byteArrayOf(0, 6, 0, 1, 0, 1, 0, 5, 0, 3, 2, 0, 5, 0, 8, 0))
+            for (sample in listOf(40, 40, 60)) {
+                send(0x5201, byteArrayOf(0, 5, 0, 1, 1, 0, 8, 0, 3, 82, 79, 65, 68,
+                    0, 6, 0, 13, 0, 1, 0, 6, 0, 31, 0, sample.toByte()))
+            }
+            send(0x5201, byteArrayOf(0, 5, 0, 1, 0))
+            assertTrue("save must be submitted before disconnect", submitted.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        } finally {
+            type.getMethod("close").invoke(worker)
+        }
+    }
+
+    private fun automaticReports() = volume.listFiles().orEmpty().filter {
+        it.name.startsWith(LegacyProducers.REPORT_PREFIX + "导航-")
+    }
+
+    @Test fun automaticSaveHonoursStorageFloorAndTheNextRouteStillSaves() {
+        mounted()
+        runningForensics()
+        ShadowStatFs.registerStats(volume, 4_000_000, 1_000, 1_000)
+        replayRoute()
+        assertTrue(NavigationReportAutoSave.awaitIdle(5_000))
+        assertTrue(automaticReports().isEmpty())
+        assertTrue(failureLogs().any { "entry=navigation kind=LOW_SPACE" in it.msg.orEmpty() })
+        mounted()
+        replayRoute()
+        assertTrue(NavigationReportAutoSave.awaitIdle(5_000))
+        assertEquals(1, automaticReports().size)
+    }
+
+    @Test fun automaticSaveRetriesTransientUnmountWithoutAnotherRoute() {
+        mounted()
+        runningForensics()
+        unmounted()
+        replayRoute()
+        assertFalse(NavigationReportAutoSave.awaitIdle(150))
+        assertTrue(automaticReports().isEmpty())
+        mounted()
+        assertTrue(NavigationReportAutoSave.awaitIdle(6_000))
+        assertEquals(1, automaticReports().size)
+    }
+
+    @Test fun settingsReportKeepsNavigationFieldChangesAcrossLogRotation() {
+        mounted()
+        runningForensics()
+        val host = openHost().get()
+        val log = SessionLogFile(File(app.filesDir, "logs/diplay.log"))
+        log.reset("synthetic navigation replay")
+        ReflectionHelpers.setField(host, "sessionLog", log)
+        val listener = host.javaClass.getDeclaredMethod("createSessionListener", Int::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(host, 0) as AirPlaySessionListener
+        ReflectionHelpers.setField(host, "menuOpen", true)
+        replayRoute(listener::onDebugLog)
+        assertTrue(AsyncDiagnosticLog.awaitIdle(2_000))
+        // There must already be a navigation-only file before the user opens Settings.
+        assertTrue(NavigationReportAutoSave.awaitIdle(5_000))
+        val automatic = automaticReports().singleOrNull()
+        assertNotNull("no automatic report after route end", automatic)
+        val summary = automatic!!.readText()
+        assertTrue(summary, "reason=routeEnd droppedLines=0" in summary && "endOfReport lines=2" in summary)
+        assertTrue(summary, Regex("31/2=40@[0-9]+>60@[0-9]+#3~1").containsMatchIn(summary))
+        assertTrue("msg=5202" in summary)
+        assertFalse("ROAD" in summary || "synthetic navigation replay" in summary)
+        log.reset("next session")
+        val saved = settingsSave()
+        val report = volume.listFiles().orEmpty().singleOrNull {
+            it != automatic && it.name.startsWith(LegacyProducers.REPORT_PREFIX)
+        }
+        assertNotNull(saved.all, report)
+        val lines = report!!.readLines().filter { "GEELY_NAV_FIELDS " in it }
+        assertEquals(1, lines.count { "event=ready" in it })
+        assertEquals(1, lines.count { "msg=5202" in it })
+        val route = lines.single { "msg=5201" in it }
+        assertTrue(route, Regex("31/2=40@[0-9]+>60@[0-9]+#3~1").containsMatchIn(route))
+        assertTrue(route, "3/4#3~0" in route)
+        assertFalse(lines.any { "ROAD" in it })
     }
 
     @Test fun hostSaysSpaceIsLowWhenTheVolumeIsBelowTheFloor() {

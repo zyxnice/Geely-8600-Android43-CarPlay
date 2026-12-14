@@ -37,6 +37,7 @@ import com.shilapi.xcertplay.compat.systemService
 import com.shilapi.xcertplay.compat.appPrivateDir
 import com.shilapi.xcertplay.hud.BydNavigationOutputs
 import com.shilapi.xcertplay.hud.GeelyNavigationObservation
+import com.shilapi.xcertplay.hud.GeelyNavigationReport
 import com.shilapi.xcertplay.iap2.session.Iap2Session
 import com.shilapi.xcertplay.mfi.Iap2MfiAuthenticationClient
 import com.shilapi.xcertplay.mfi.MfiAuthenticationClient
@@ -177,8 +178,10 @@ class CarPlayController(
     /** This connection's timing record; the host created it when the connection was requested. */
     connectionTiming: ConnectionTimeline.Attempt? = null,
     initialMfi: LocalMfiAuthenticationClient.Startup? = null,
+    /** Application-scoped, enqueue only. A final route may outlive its Activity listener. */
+    onNavigationReport: ((GeelyNavigationReport) -> Unit)? = null,
 ) : Closeable {
-    private val geelyNavigation = GeelyNavigationObservation.create(context.applicationContext, ::debugLog)
+    private val geelyNavigation = GeelyNavigationObservation.create(context.applicationContext, ::debugLog, onNavigationReport)
 
     init {
         require(!config.locationReportingEnabled || locationProvider != null) {
@@ -590,11 +593,18 @@ class CarPlayController(
         }
     }
 
-    fun sendMediaButton(index: Int): Boolean {
+    /** 返回入队结果。可选的 canSend 在串行输入线程执行，检查延迟期间是否已失效。 */
+    fun sendMediaButton(
+        index: Int,
+        expected: AirPlaySession? = null,
+        canSend: () -> Boolean = { true },
+    ): Boolean {
         if (closed) return false
         val session = activeSession ?: return false
+        // 延迟确认的滚轮短按只能投递给按下时的会话。
+        if (expected != null && expected !== session) return false
         return inputQueue.command {
-            if (!closed && activeSession === session) session.sendMedia(index)
+            if (!closed && activeSession === session && canSend()) session.sendMedia(index)
         }
     }
 

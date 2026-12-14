@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import com.shilapi.xcertplay.compat.RuntimeDiagnostics
 import com.shilapi.xcertplay.iap2.wire.Iap2Frame
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
@@ -12,13 +13,28 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /** API18/8600 observation with a separate manual trial owner. Decoding never runs on CSM. */
-internal class GeelyNavigationObservation internal constructor(log: (String) -> Unit) {
+internal class GeelyNavigationObservation internal constructor(
+    captureFields: Boolean = true,
+    onReport: ((GeelyNavigationReport) -> Unit)? = null,
+    log: (String) -> Unit,
+) {
     private val diagnostic: (String) -> Unit = { message ->
         try { log(message) } catch (error: Exception) {
             warn("navigation diagnostic callback failed", error)
         }
     }
-    private val observer = GeelyNavigationObserver(log = diagnostic)
+    private val observer = GeelyNavigationObserver(
+        log = diagnostic,
+        fields = if (captureFields && RuntimeDiagnostics.enabled()) {
+            GeelyNavigationFields(diagnostic, onReport?.let { save ->
+                { report ->
+                    try { save(report) } catch (error: Exception) {
+                        warn("navigation report enqueue failed", error)
+                    }
+                }
+            })
+        } else null,
+    )
     private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue<Runnable>(128), { task ->
             Thread(task, "diplay-geely-navigation-observer").apply { isDaemon = true }
@@ -63,7 +79,8 @@ internal class GeelyNavigationObservation internal constructor(log: (String) -> 
         val token = ++generation
         ingressFrames = 0
         lastIngressReportNs = null
-        submit { observer.beginChannel(token) }
+        val startedNs = System.nanoTime()
+        submit { observer.beginChannel(token, startedNs) }
         return token
     }
 
@@ -86,7 +103,7 @@ internal class GeelyNavigationObservation internal constructor(log: (String) -> 
             if (isCurrent(channel)) {
                 // Log on the observer worker, never on the phone's control receiver.
                 ingressReport?.let(diagnostic)
-                observer.accept(channel, frame)
+                observer.accept(channel, frame, receivedNs)
             }
         }
         return true
@@ -153,8 +170,12 @@ internal class GeelyNavigationObservation internal constructor(log: (String) -> 
             }
         }
 
-        fun create(context: Context, log: (String) -> Unit): GeelyNavigationObservation? =
-            if (isEnabled(context)) GeelyNavigationObservation(log).also {
+        fun create(
+            context: Context,
+            log: (String) -> Unit,
+            onReport: ((GeelyNavigationReport) -> Unit)? = null,
+        ): GeelyNavigationObservation? =
+            if (isEnabled(context)) GeelyNavigationObservation(GeelyHudTrialSettings.available(context), onReport, log).also {
                 it.attachOutput(GeelyHudTrialOutput(context, it.diagnostic, it::currentGeneration))
             } else null
     }

@@ -38,27 +38,39 @@ object CarHotspotTools {
         readState(androidAccess(context))?.let(::stateFromRaw)
     }.getOrNull()
 
-    fun start(
-        context: Context,
-        timeoutMillis: Long = DEFAULT_START_TIMEOUT_MILLIS,
-        pollIntervalMillis: Long = DEFAULT_POLL_INTERVAL_MILLIS,
-        pause: (Long) -> Unit = { Thread.sleep(it) },
-        cancelled: () -> Boolean = { false },
-    ): CarHotspotStartResult = start(
-        androidAccess(context), timeoutMillis, pollIntervalMillis, pause, cancelled,
-    )
+    /** Settings dialog only. The user's permission to open an unsecured AP lasts for this request. */
+    fun startAfterUserConfirmation(context: Context, cancelled: () -> Boolean): CarHotspotStartResult {
+        if (GeelyFactoryHotspot.enabled(context)) {
+            return checkNotNull(startFactory(context, false, cancelled, confirmed = true))
+        }
+        return start(
+            androidAccess(context), DEFAULT_START_TIMEOUT_MILLIS, DEFAULT_POLL_INTERVAL_MILLIS,
+            Thread::sleep, cancelled,
+        )
+    }
 
-    @Synchronized
-    internal fun startGeelyFactory(context: Context, cancelled: () -> Boolean): CarHotspotStartResult {
+    private val factoryStartup = GeelyHotspotStartup()
+
+    /** Worker thread only. Null means a connection or earlier boot task already took responsibility. */
+    fun prepareGeelyAtBoot(context: Context, cancelled: () -> Boolean): CarHotspotStartResult? =
+        startFactory(context, true, cancelled)
+
+    internal fun startGeelyFactory(context: Context, cancelled: () -> Boolean): CarHotspotStartResult =
+        checkNotNull(startFactory(context, false, cancelled))
+
+    private fun startFactory(
+        context: Context,
+        boot: Boolean,
+        cancelled: () -> Boolean,
+        confirmed: Boolean = false,
+    ): CarHotspotStartResult? {
         if (!GeelyFactoryHotspot.enabled(context)) {
             return CarHotspotStartResult.Failure(CarHotspotFailure.OPERATION_FAILED)
         }
         return try {
-            start(
-                androidAccess(context, useSavedGeelyAp = true, cancelled = cancelled),
-                DEFAULT_START_TIMEOUT_MILLIS, DEFAULT_POLL_INTERVAL_MILLIS, Thread::sleep, cancelled,
-                earlyFactoryChecks = true,
-            )
+            factoryStartup.run(boot, cancelled, confirmed) {
+                androidAccess(context, useSavedGeelyAp = true, cancelled = cancelled)
+            }
         } catch (error: Exception) {
             CarHotspotStartResult.Failure(error.toHotspotFailure())
         }
@@ -133,6 +145,10 @@ object CarHotspotTools {
         cancelled: () -> Boolean = { false },
         nowMillis: () -> Long = SystemClock::elapsedRealtime,
         earlyFactoryChecks: Boolean = false,
+        pendingDeadline: Long? = null,
+        allowEnable: Boolean = pendingDeadline == null,
+        requireSecured: Boolean = false,
+        onPending: () -> Unit = {},
     ): CarHotspotStartResult {
         require(timeoutMillis >= 0L)
         require(pollIntervalMillis > 0L)
@@ -150,11 +166,23 @@ object CarHotspotTools {
             return CarHotspotStartResult.Failure(error.toHotspotFailure())
         } ?: return CarHotspotStartResult.Failure(CarHotspotFailure.STATE_UNAVAILABLE)
 
+        if (pendingDeadline != null && (initialState == CarHotspotState.ENABLING ||
+                (initialState == CarHotspotState.DISABLED && !allowEnable))) {
+            // Join the original attempt, without starting a second wait or authorizing another write.
+            val remaining = pendingDeadline - nowMillis()
+            if (remaining <= 0L) return CarHotspotStartResult.Failure(CarHotspotFailure.START_TIMED_OUT)
+            return awaitEnabled(
+                access, configuration, remaining, pollIntervalMillis, pause, cancelled, nowMillis, earlyFactoryChecks,
+            )
+        }
         when (initialState) {
             CarHotspotState.ENABLED -> return CarHotspotStartResult.AlreadyEnabled(configuration)
-            CarHotspotState.ENABLING -> return awaitEnabled(
-                access, configuration, timeoutMillis, pollIntervalMillis, pause, cancelled, nowMillis, earlyFactoryChecks,
-            )
+            CarHotspotState.ENABLING -> {
+                onPending()
+                return awaitEnabled(
+                    access, configuration, timeoutMillis, pollIntervalMillis, pause, cancelled, nowMillis, earlyFactoryChecks,
+                )
+            }
             CarHotspotState.DISABLING ->
                 return CarHotspotStartResult.Failure(CarHotspotFailure.STATE_TRANSITION_IN_PROGRESS)
             CarHotspotState.FAILED ->
@@ -164,6 +192,11 @@ object CarHotspotTools {
                 return CarHotspotStartResult.Failure(CarHotspotFailure.STATE_UNAVAILABLE)
         }
 
+        // A previous caller finished while we were queued. Respect a subsequent shutdown.
+        if (!allowEnable) return CarHotspotStartResult.Failure(CarHotspotFailure.OPERATION_CANCELLED)
+        if (requireSecured && configuration.security == ManualHotspotSecurity.OPEN) {
+            return CarHotspotStartResult.Failure(CarHotspotFailure.OPEN_REQUIRES_CONFIRMATION)
+        }
         if (cancelled()) return CarHotspotStartResult.Failure(CarHotspotFailure.OPERATION_CANCELLED)
         val accepted = try {
             access.requestEnable(configuration)
@@ -173,6 +206,7 @@ object CarHotspotTools {
         if (!accepted) {
             return CarHotspotStartResult.Failure(CarHotspotFailure.REQUEST_REJECTED)
         }
+        onPending()
         if (cancelled()) return CarHotspotStartResult.Failure(CarHotspotFailure.OPERATION_CANCELLED)
 
         // setWifiApEnabled(true) only accepts an asynchronous request. It is not proof that the AP
@@ -273,6 +307,7 @@ enum class CarHotspotState {
 
 enum class CarHotspotFailure {
     CONFIGURATION_UNAVAILABLE,
+    OPEN_REQUIRES_CONFIRMATION,
     UNSUPPORTED_CONFIGURATION,
     OPERATION_CANCELLED,
     PERMISSION_DENIED,
@@ -315,6 +350,8 @@ internal interface CarHotspotWifiAccess {
     fun readConfiguration(): CarHotspotConfiguration?
     fun readState(): Int?
     fun requestEnable(configuration: CarHotspotConfiguration): Boolean
+    val disabledStation: Boolean get() = false
+    fun restoreStationAfterFailure() {}
 }
 
 @SuppressLint("PrivateApi")
@@ -323,6 +360,20 @@ private class AndroidCarHotspotWifiAccess(
     private val useSavedGeelyAp: Boolean,
     private val cancelled: () -> Boolean,
 ) : CarHotspotWifiAccess {
+    override var disabledStation = false
+        private set
+
+    @Suppress("DEPRECATION")
+    override fun restoreStationAfterFailure() {
+        // Never disrupt an AP that came up after our last poll or a user-initiated transition.
+        if (wifiManager.wifiState != WifiManager.WIFI_STATE_DISABLED ||
+            readState()?.let(CarHotspotTools::stateFromRaw) != CarHotspotState.FAILED
+        ) return
+        if (!wifiManager.setWifiEnabled(true)) {
+            Log.w("DiPlayGeelyWifi", "Could not restore station Wi-Fi after AP failure")
+        }
+    }
+
     override fun readConfiguration(): CarHotspotConfiguration? {
         val native = WifiManager::class.java.getMethod("getWifiApConfiguration").invoke(wifiManager)
             as? WifiConfiguration ?: return null
@@ -343,6 +394,8 @@ private class AndroidCarHotspotWifiAccess(
         if (state != null) return state
 
         val enabled = WifiManager::class.java.getMethod("isWifiApEnabled").invoke(wifiManager) as Boolean
+        // A false boolean cannot distinguish an idle AP from a transition on the H53.
+        if (useSavedGeelyAp && !enabled) return null
         return if (enabled) CarHotspotTools.AOSP_STATE_ENABLED else CarHotspotTools.AOSP_STATE_DISABLED
     }
 
@@ -361,7 +414,9 @@ private class AndroidCarHotspotWifiAccess(
             stationActive = stationState == WifiManager.WIFI_STATE_ENABLED ||
                 stationState == WifiManager.WIFI_STATE_ENABLING,
             cancelled = cancelled,
-            setStationEnabled = wifiManager::setWifiEnabled,
+            setStationEnabled = { enabled ->
+                wifiManager.setWifiEnabled(enabled).also { if (it) disabledStation = !enabled }
+            },
             // H53 Settings supplies null: the framework uses the saved profile without replacing it.
             enableSavedAp = { method.invoke(wifiManager, null, true) == true },
             restoreFailure = { Log.w("DiPlayGeelyWifi", "Station Wi-Fi could not be restored after rejected AP request") },

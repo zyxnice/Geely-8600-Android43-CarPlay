@@ -519,6 +519,12 @@ class DiPlayActivity : ComponentActivity() {
                 AirPlayPersistence.loadAutoStartOnBoot(this), compact = true) {
                 AirPlayPersistence.saveAutoStartOnBoot(this, it)
             }
+            if (GeelyFactoryHotspot.enabled(this)) {
+                toggle(card, getString(R.string.geely_boot_hotspot), getString(R.string.geely_boot_hotspot_hint),
+                    AirPlayPersistence.loadBootHotspot(this), compact = true) {
+                    AirPlayPersistence.saveBootHotspot(this, it)
+                }
+            }
             toggle(card, getString(R.string.diplay_car_bluetooth),
                 getString(R.string.diplay_use_paired_car_phones),
                 AirPlayPersistence.loadGeelyBluetoothConnectionEnabled(this), compact = true) {
@@ -861,9 +867,14 @@ class DiPlayActivity : ComponentActivity() {
     }
 
     private fun confirmEnableCarHotspot() {
+        val warning = if (GeelyFactoryHotspot.enabled(this)) {
+            R.string.geely_hotspot_confirm
+        } else {
+            R.string.hotspot_tools_enable_warning
+        }
         AlertDialog.Builder(this)
             .setTitle(getString(R.string.hotspot_tools_enable_title))
-            .setMessage(getString(R.string.hotspot_tools_enable_warning))
+            .setMessage(getString(warning))
             .setPositiveButton(getString(R.string.hotspot_tools_enable_confirm)) { _, _ ->
                 submitCarHotspotAction(CarHotspotAction.ENABLE)
             }
@@ -910,11 +921,7 @@ class DiPlayActivity : ComponentActivity() {
                         CarHotspotTools.read(appContext),
                     )
                     CarHotspotAction.ENABLE -> CarHotspotActionResult.Start(
-                        CarHotspotTools.start(
-                            appContext,
-                            timeoutMillis = CarHotspotTools.DEFAULT_START_TIMEOUT_MILLIS,
-                            cancelled = cancelled::get,
-                        ),
+                        CarHotspotTools.startAfterUserConfirmation(appContext, cancelled::get),
                     )
                     CarHotspotAction.READ_STATE -> CarHotspotActionResult.State(
                         CarHotspotTools.readState(appContext),
@@ -1021,6 +1028,7 @@ class DiPlayActivity : ComponentActivity() {
     private fun hotspotFailureMessage(failure: CarHotspotFailure): String = getString(when (failure) {
         CarHotspotFailure.CONFIGURATION_UNAVAILABLE -> R.string.hotspot_tools_configuration_unavailable
         CarHotspotFailure.UNSUPPORTED_CONFIGURATION -> R.string.hotspot_tools_configuration_unsupported
+        CarHotspotFailure.OPEN_REQUIRES_CONFIRMATION -> R.string.geely_hotspot_open
         CarHotspotFailure.PERMISSION_DENIED -> R.string.hotspot_tools_permission_denied
         CarHotspotFailure.STATE_UNAVAILABLE -> R.string.hotspot_tools_state_unavailable
         CarHotspotFailure.STATE_TRANSITION_IN_PROGRESS -> R.string.hotspot_tools_transition_in_progress
@@ -2219,6 +2227,7 @@ class DiPlayActivity : ComponentActivity() {
                         AirPlayPersistence.loadGeelyBluetoothDiagnosticsEnabled(appContext),
                     ))
                     appendLine("Startup settings: openAfterBoot=${AirPlayPersistence.loadAutoStartOnBoot(appContext)} " +
+                        "bootHotspot=${GeelyFactoryHotspot.enabled(appContext) && AirPlayPersistence.shouldPrepareBootHotspot(appContext)} " +
                         "connectWhenOpened=${DiPlayPreferences.autoConnect(appContext)}")
                     appendLine()
                     WirelessDisconnectReport.appendTo(this, appContext)

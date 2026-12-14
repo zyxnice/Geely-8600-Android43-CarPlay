@@ -4,6 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConnectionRecoveryAdviceTest {
+    @Test fun privateHotspotAdviceRequiresManualConfirmationForOpenProfile() {
+        val advice = ConnectionRecoveryAdvice.forFailure("Geely factory hotspot failed: OPEN_REQUIRES_CONFIRMATION")
+        assertTrue(advice.chinese.contains("手动确认"))
+    }
     @Test fun missingHotspotConfigurationHasSetupAdvice() {
         assertTrue(ConnectionRecoveryAdvice.forFailure("manualHotspotSsid is required in manual hotspot mode").chinese.contains("读取车机热点信息"))
     }

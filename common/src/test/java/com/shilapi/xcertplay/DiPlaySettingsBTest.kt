@@ -139,6 +139,26 @@ class DiPlaySettingsBTest {
         assertEquals(!boot, AirPlayPersistence.loadAutoStartOnBoot(activity))
     }
 
+    @Test fun hotspotDefaultsOnAndKeepsItsOwnSettingWhenReopeningConnection() {
+        val activity = open()
+        assertFalse(views(activity.window.decorView).filterIsInstance<DiPlayRow>()
+            .any { it.label.text.toString() == activity.getString(R.string.geely_boot_hotspot) })
+        val boot = AirPlayPersistence.loadAutoStartOnBoot(activity)
+        withH53(activity) {
+            category(activity, R.string.diplay_display)
+            category(activity, R.string.diplay_connection_startup)
+            val control = rowSwitch(activity, R.string.geely_boot_hotspot)
+            assertTrue(control.isChecked)
+            assertTrue(control.isClickable)
+            control.performClick()
+            assertFalse(AirPlayPersistence.loadBootHotspot(activity))
+            category(activity, R.string.diplay_display)
+            category(activity, R.string.diplay_connection_startup)
+            assertFalse(rowSwitch(activity, R.string.geely_boot_hotspot).isChecked)
+            assertEquals(boot, AirPlayPersistence.loadAutoStartOnBoot(activity))
+        }
+    }
+
     @Test fun displaySegmentsAndSwitchesWriteTheirOriginalKeys() {
         val activity = open()
         category(activity, R.string.diplay_display)

@@ -297,6 +297,8 @@ internal class DiPlaySwitch(context: Context) : CompoundButton(context) {
     private var animator: ValueAnimator? = null
 
     init {
+        // API 18 can leave this custom CompoundButton non-clickable even with a checked listener.
+        isClickable = true
         background = null
         text = ""
         buttonDrawableCompat()

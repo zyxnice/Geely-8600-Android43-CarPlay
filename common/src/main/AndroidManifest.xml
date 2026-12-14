@@ -90,6 +90,9 @@
             </intent-filter>
         </service>
 
+        <service android:name="com.shilapi.xcertplay.BootHotspotService"
+            android:exported="false" />
+
         <receiver
             android:name="com.shilapi.xcertplay.BootReceiver"
             android:enabled="true"

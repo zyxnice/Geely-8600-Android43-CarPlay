@@ -77,6 +77,7 @@ object AirPlayPersistence {
     private const val KEY_HIDE_BOTTOM_BAR = "hide_bottom_bar"
     private const val KEY_SAFE_AREA_DRAW_OUTSIDE = "safe_area_draw_outside"
     private const val KEY_AUTO_START_ON_BOOT = "auto_start_on_boot"
+    private const val KEY_BOOT_HOTSPOT = "geely_boot_hotspot"
     private const val KEY_LOCATION_REPORTING_ENABLED = "location_reporting_enabled"
     private const val KEY_MFI_TARGET = "mfi_target"
     private const val KEY_MFI_I2C_PATH = "mfi_i2c_path"
@@ -391,6 +392,20 @@ object AirPlayPersistence {
     fun saveDebugLogsEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_DEBUG_LOGS_ENABLED, enabled)
+            .apply()
+    }
+
+    // H53 only. Both new installs and upgrades without a saved choice opt in at the next boot.
+    fun loadBootHotspot(context: Context): Boolean =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_BOOT_HOTSPOT, true)
+
+    /** Keep the saved switch intact while Wi-Fi Direct needs the station radio. */
+    fun shouldPrepareBootHotspot(context: Context): Boolean =
+        loadBootHotspot(context) && loadWirelessHotspotMode(context) == WirelessHotspotMode.MANUAL
+
+    fun saveBootHotspot(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_BOOT_HOTSPOT, enabled)
             .apply()
     }
 

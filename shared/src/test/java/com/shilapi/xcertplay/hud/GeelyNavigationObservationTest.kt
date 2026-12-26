@@ -11,6 +11,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GeelyNavigationObservationTest {
+    @Test fun `field collection follows the real worker without changing HUD output`() {
+        val logs = CopyOnWriteArrayList<String>()
+        val samples = CountDownLatch(1)
+        val output = CopyOnWriteArrayList<Map<String, Any>>()
+        val observation = GeelyNavigationObservation { line ->
+            if (line.startsWith("GEELY_NAV_FIELDS ")) {
+                logs += line
+                if ("msg=5201" in line && "31/2=60" in line) samples.countDown()
+            }
+        }
+        observation.bindCandidateSink { _, frame -> frame?.let { output += it.candidateFields() } }
+        try {
+            val old = observation.beginChannel()
+            val token = observation.beginChannel()
+            val route = route(distance = 250)
+            assertFalse(observation.accept(old, route))
+            observation.accept(token, maneuver())
+            observation.accept(token, Iap2Frame(route.messageId, route.payload +
+                NavigationTestFrames.tlv(31, 0, 60)))
+            assertTrue("No field summary: $logs", samples.await(4, TimeUnit.SECONDS))
+            assertTrue(logs.none { "channel=$old " in it && "msg=" in it })
+            assertTrue(output.isNotEmpty())
+            assertTrue(output.all { it["SEG_REMAIN_DIS"] == 250 && it["ICON"] == 3 &&
+                "LIMITED_SPEED" !in it && "CAMERA_SPEED" !in it })
+        } finally {
+            observation.close()
+        }
+    }
+
     @Test fun `channel replacement rejects queued candidates at the output boundary`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

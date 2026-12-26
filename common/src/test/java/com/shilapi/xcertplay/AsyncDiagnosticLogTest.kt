@@ -5,6 +5,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AsyncDiagnosticLogTest {
+    @Test fun navigationFieldChangesSurviveThePrivateLogWriter() {
+        val folder = Files.createTempDirectory("diplay-nav-fields").toFile()
+        val target = SessionLogFile(folder.resolve("diplay.log"))
+        val sample = "GEELY_NAV_FIELDS channel=2 msg=5201 startNs=11900650901005 seq=1 " +
+            "fromMs=100 toMs=1200 frames=3 malformed=0 omitted=0 reason=periodic " +
+            "part=1/1 31/2=40@100>60@1200#3~1 3/17#1~0"
+        try {
+            target.reset("session")
+            AsyncDiagnosticLog.append(target, sample)
+            assertTrue(AsyncDiagnosticLog.awaitIdle(2_000))
+            assertTrue(target.file.readLines().last().endsWith(sample))
+        } finally {
+            target.close()
+            folder.deleteRecursively()
+        }
+    }
+
     @Test fun longAacWindowsKeepEveryFieldAndStreamIdentityInBoundedFileParts() {
         val folder = Files.createTempDirectory("diplay-aac-log").toFile()
         val target = SessionLogFile(folder.resolve("aac.log"))

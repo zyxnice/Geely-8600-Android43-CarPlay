@@ -3837,6 +3837,11 @@ class CarPlayHostActivity : ComponentActivity() {
             override fun onDebugLog(message: String) {
                 if (!RuntimeDiagnostics.enabled()) return
                 if (DiagnosticRedactor.redact(message) == null) return
+                // Field samples belong to this controller's private log, even with the menu open.
+                if (message.startsWith("GEELY_NAV_FIELDS ")) {
+                    AsyncDiagnosticLog.append(diagnosticLog, message)
+                    return
+                }
                 if (message.startsWith(CarPlayController.CONNECTION_DIAGNOSTIC_PREFIX + " ")) {
                     // Retain old-controller teardown evidence without accepting its UI/session state.
                     AsyncDiagnosticLog.append(diagnosticLog, message)

@@ -234,16 +234,16 @@ class DiagnosticReportFailureReasonTest {
         assertEquals("nothing was written", emptyList<String>(), volume.list().orEmpty().toList())
     }
 
-    private fun replayRoute(diagnostic: (String) -> Unit = {}) {
+    private fun replayRoute(diagnostic: (String) -> Unit = {}, limits: Boolean = false) {
         // Exercise the shared module's internal worker without widening its API or attaching a HUD sink.
         val type = Class.forName("com.shilapi.xcertplay.hud.GeelyNavigationObservation")
-        val submitted = java.util.concurrent.CountDownLatch(1)
+        val submitted = java.util.concurrent.CountDownLatch(if (limits) 2 else 1)
         val save: (GeelyNavigationReport) -> Unit = {
             NavigationReportAutoSave.enqueue(app, it)
             submitted.countDown()
         }
-        val worker = type.getConstructor(Boolean::class.javaPrimitiveType, Function1::class.java, Function1::class.java)
-            .newInstance(true, save, diagnostic)
+        val worker = type.getConstructor(Boolean::class.javaPrimitiveType, Function1::class.java,
+            Boolean::class.javaPrimitiveType, Function1::class.java).newInstance(true, save, limits, diagnostic)
         try {
             val token = type.getMethod("beginChannel", Int::class.javaPrimitiveType).invoke(worker, 1)
             val accept = type.getMethod("accept", Long::class.javaPrimitiveType, Iap2Frame::class.java)
@@ -264,6 +264,21 @@ class DiagnosticReportFailureReasonTest {
 
     private fun automaticReports() = volume.listFiles().orEmpty().filter {
         it.name.startsWith(LegacyProducers.REPORT_PREFIX + "导航-")
+    }
+
+    @Test fun limitEvidenceAndOriginalReportBothReachStorage() {
+        mounted()
+        runningForensics()
+        replayRoute(limits = true)
+        assertTrue(NavigationReportAutoSave.awaitIdle(5_000))
+        assertEquals(1, automaticReports().size)
+        val report = volume.listFiles().orEmpty().single {
+            it.name.startsWith(LegacyProducers.REPORT_PREFIX + "限速-")
+        }.readLines()
+        assertTrue(report.any { "reason=limit-routeEnd droppedLines=0" in it })
+        assertTrue(report.any { "field=31/2 rawNumber=60" in it })
+        assertFalse(report.any { "ROAD" in it })
+        assertEquals("endOfReport lines=" + (report.size - 3), report.last())
     }
 
     @Test fun automaticSaveHonoursStorageFloorAndTheNextRouteStillSaves() {

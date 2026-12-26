@@ -7,11 +7,11 @@ import java.util.ArrayDeque
 class GeelyNavigationReport internal constructor(
     /** Estimated wall time of this channel's monotonic origin, in Unix milliseconds. */
     val channelStartMillis: Long,
-    /** routeEnd for an explicit end, or pause, handoff or close for interrupted guidance. */
+    /** Route lifecycle event, or limit- prefixed event for separate unverified evidence segments. */
     val reason: String,
     /** Oldest summary lines evicted from this report, independent of the per-window omitted counts. */
     val droppedLines: Int,
-    /** Existing GEELY_NAV_FIELDS pages in receipt order, without raw iAP2 data. */
+    /** Field summaries or sanitized limit evidence in receipt order, without raw iAP2 data. */
     val lines: List<String>,
 )
 
@@ -35,12 +35,14 @@ internal class GeelyNavigationFields(
     private var retainedChars = 0
     private var dropped = 0
     private var includeRoute = false
+    internal var limits: GeelyLimitTrace? = null
 
     fun begin(channel: Long, startedNs: Long) {
         this.channel = channel
         this.startedNs = startedNs
         channelStartMillis = System.currentTimeMillis() - (System.nanoTime() - startedNs) / 1_000_000L
         sequence = 0
+        limits?.begin(channel, startedNs, channelStartMillis)
         emit("GEELY_NAV_FIELDS channel=$channel event=ready startNs=$startedNs")
     }
 
@@ -57,6 +59,7 @@ internal class GeelyNavigationFields(
     }
 
     fun finish(reason: String, wasActive: Boolean) {
+        limits?.finish(reason)
         // A periodic tick may already have drained the last window before a disconnect.
         flush(reason)
         val snapshot = if (wasActive && pages.isNotEmpty()) {
@@ -86,6 +89,11 @@ internal class GeelyNavigationFields(
         window.frames++
         window.lastMs = atMs
         val data = frame.payload
+        if (activeOrEnding || window === maneuver) {
+            limits?.record(frame.messageId, data, receivedNs)
+        } else {
+            limits?.discardEarly()
+        }
         if (!Iap2RouteState.validTlvs(data)) {
             window.malformed++
             return
@@ -103,6 +111,7 @@ internal class GeelyNavigationFields(
     }
 
     fun tick(nowNs: Long) {
+        limits?.tick(nowNs)
         val first = windowNs ?: return
         if (nowNs - first >= 2_000_000_000L) flush("periodic")
     }

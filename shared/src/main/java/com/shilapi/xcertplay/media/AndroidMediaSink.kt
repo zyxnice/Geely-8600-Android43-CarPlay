@@ -1155,6 +1155,9 @@ private class VideoDecoder(
                 recoveryPolicy.onKeyFrameQueued(presentationTimeUs, queuedNs)
             }
             referenceChain.onQueued()
+            if (submittedFrameCounter != null && config.codec == VideoCodec.H264 && RuntimeDiagnostics.enabled()) {
+                LimitFrameSampler.offer(frame, annexB, config.codecData, width, height)
+            }
         } else {
             traceDrop(frame, "codec_capacity")
             recover("video frame exceeded codec input capacity")

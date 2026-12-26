@@ -15,7 +15,8 @@ import java.util.Locale
 internal object NavigationReportAutoSave {
     private const val TAG = "DiPlayNavReport"
     private data class Pending(val app: Context, val report: GeelyNavigationReport, val endedAt: Long)
-    private val writer = BoundedDiagnosticWriter<Pending>(maxPending = 2, threadName = "diplay-nav-report") {
+    // Leave room for a checkpoint and both end reports during a transient storage retry.
+    private val writer = BoundedDiagnosticWriter<Pending>(maxPending = 4, threadName = "diplay-nav-report") {
         save(it)
     }
 
@@ -28,7 +29,8 @@ internal object NavigationReportAutoSave {
     private fun save(pending: Pending) {
         val report = pending.report
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US).format(Date(pending.endedAt))
-        val name = LegacyProducers.REPORT_PREFIX + "导航-$stamp.txt"
+        val category = if (report.reason.startsWith("limit-")) "限速" else "导航"
+        val name = LegacyProducers.REPORT_PREFIX + "$category-$stamp.txt"
         val content = buildString {
             appendLine("DiPlay navigation diagnostics")
             appendLine("channelStartEpochMs=${report.channelStartMillis} endedAtEpochMs=${pending.endedAt} " +

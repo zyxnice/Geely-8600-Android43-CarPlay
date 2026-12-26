@@ -6,6 +6,8 @@
 
 摘要不含原始报文、路名、坐标或认证材料，不自动上传。有存储权限的其他应用可能读取这些文件，卸载应用后文件仍可能保留。请在分享前检查内容。手动导出的完整诊断报告包含更多信息。详见[导航报告设计](adr/ADR-0024-navigation-report-autosave.md)。
 
+1.7.0.69 车测包另存 `DiPlay-诊断报告-限速-*.txt`，导航期间约每两分钟分段。内容包括时间、部分扩展数值、限速措辞的分类与数值、疑似限速牌内部的 24×16 黑白图样及屏幕位置。处理主屏视频关键帧时只在内存中解码，不写入完整画面。可能误选其他标志。报告沿用本地共享存储和容量限制，不自动上传。详见[限速车测证据设计](adr/ADR-0026-limit-evidence.md)。
+
 ## General diagnostics
 
 DiPlay's product flow uses local authentication and a direct USB/Wi-Fi connection to the iPhone. No account, remote authentication service or automatic diagnostic upload is used. The iPhone's CarPlay apps have their own internet and privacy behavior.

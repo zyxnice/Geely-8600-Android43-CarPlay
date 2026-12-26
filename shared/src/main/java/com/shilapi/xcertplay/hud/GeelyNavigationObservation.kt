@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit
 internal class GeelyNavigationObservation internal constructor(
     captureFields: Boolean = true,
     onReport: ((GeelyNavigationReport) -> Unit)? = null,
+    captureLimits: Boolean = false,
     log: (String) -> Unit,
 ) {
     private val diagnostic: (String) -> Unit = { message ->
@@ -26,15 +27,19 @@ internal class GeelyNavigationObservation internal constructor(
     private val observer = GeelyNavigationObserver(
         log = diagnostic,
         fields = if (captureFields && RuntimeDiagnostics.enabled()) {
-            GeelyNavigationFields(diagnostic, onReport?.let { save ->
-                { report ->
+            val enqueue = onReport?.let { save ->
+                { report: GeelyNavigationReport ->
                     try { save(report) } catch (error: Exception) {
                         warn("navigation report enqueue failed", error)
                     }
                 }
-            })
+            }
+            GeelyNavigationFields(diagnostic, enqueue).apply {
+                if (captureLimits && enqueue != null) limits = GeelyLimitTrace(enqueue)
+            }
         } else null,
     )
+    private val observeLane = captureLimits && captureFields && RuntimeDiagnostics.enabled()
     private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
         ArrayBlockingQueue<Runnable>(128), { task ->
             Thread(task, "diplay-geely-navigation-observer").apply { isDaemon = true }
@@ -88,7 +93,8 @@ internal class GeelyNavigationObservation internal constructor(
         if (closed || channel < 0 || channel != generation) return false
         // Other CSM consumers keep running even if optional observation has failed closed.
         if (frame.messageId != Iap2RouteState.ROUTE_GUIDANCE_UPDATE &&
-            frame.messageId != Iap2RouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE) return true
+            frame.messageId != Iap2RouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE &&
+            !(observeLane && frame.messageId == 0x5204)) return true
         ingressFrames++
         val receivedNs = System.nanoTime()
         val previous = lastIngressReportNs
@@ -175,7 +181,9 @@ internal class GeelyNavigationObservation internal constructor(
             log: (String) -> Unit,
             onReport: ((GeelyNavigationReport) -> Unit)? = null,
         ): GeelyNavigationObservation? =
-            if (isEnabled(context)) GeelyNavigationObservation(GeelyHudTrialSettings.available(context), onReport, log).also {
+            if (isEnabled(context)) GeelyNavigationObservation(
+                GeelyHudTrialSettings.available(context), onReport, captureLimits = true, log = log,
+            ).also {
                 it.attachOutput(GeelyHudTrialOutput(context, it.diagnostic, it::currentGeneration))
             } else null
     }

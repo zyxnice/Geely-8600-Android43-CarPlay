@@ -49,6 +49,10 @@ internal class GeelyNavigationObserver(
         when (frame.messageId) {
             Iap2RouteState.ROUTE_GUIDANCE_UPDATE -> routeFrames++
             Iap2RouteState.ROUTE_GUIDANCE_MANEUVER_UPDATE -> maneuverFrames++
+            0x5204 -> {
+                if (route.routeActive) fields?.limits?.record(frame.messageId, frame.payload, receivedNs)
+                return true
+            }
             else -> return true
         }
         val change = route.accept(frame.messageId, frame.payload)

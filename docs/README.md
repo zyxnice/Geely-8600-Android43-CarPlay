@@ -14,6 +14,7 @@
 
 ## 开发与发布
 
+- [DiPlay 2.0 产品需求与功能待办](GEELY-2.0-REQUIREMENTS.md) · [HUD 导航限速研究](GEELY-2.0-HUD-SPEED-LIMIT.md)
 - [构建与验包](BUILD.md) · [车测清单](TESTING.md) · [四段版本号与发布流程](RELEASING.md) · [认证与签名](../SECURITY.md)
 - [版本变更](../CHANGELOG.md)按版本串联各次交付。[实车状态](GEELY-8600-STATUS.md)单独记录安装、车主反馈与未通过项。
 - [1.2.1.61 连接进度车测包](DOWNLOADS.md#test-61) · [待实车验证](TESTING.md#test-61)
